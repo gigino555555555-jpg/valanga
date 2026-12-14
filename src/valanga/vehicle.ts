@@ -111,6 +111,49 @@ export function makeCar() {
 }
 /** size the collision and the roof rack follow. 1 is the model as shipped. */
 function userScale() { return Math.max(0.2, car.obj.scale.x || 1); }
+
+type Hull = { minX: number; maxX: number; minZ: number; maxZ: number };
+let hull: Hull | null = null;
+const _hullBox = new THREE.Box3();
+const _hullOne = new THREE.Box3();
+const _hullInv = new THREE.Matrix4();
+/** footprint of the body in the truck's own XZ, scale removed. Cones and glass stay out of it. */
+function carHull(): Hull {
+  if (hull) return hull;
+  _hullBox.makeEmpty();
+  const root = car.body ?? car.obj;
+  root.updateWorldMatrix(true, true);
+  car.obj.updateWorldMatrix(true, false);
+  _hullInv.copy(car.obj.matrixWorld).invert();
+  root.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh || !m.geometry) return;
+    if (m.name === 'lens' || m.name === 'tail' || m.name === 'xray' || m.name === 'obj-outline') return;
+    if (m.userData.xray || m.userData.objOutline) return;
+    if (m.geometry.type === 'ConeGeometry') return;
+    if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
+    const bb = m.geometry.boundingBox;
+    if (!bb) return;
+    _hullOne.copy(bb).applyMatrix4(m.matrixWorld).applyMatrix4(_hullInv);
+    _hullBox.union(_hullOne);
+  });
+  hull = _hullBox.isEmpty()
+    ? { minX: -1.075, maxX: 1.075, minZ: -2.27, maxZ: 2.27 }
+    : { minX: _hullBox.min.x, maxX: _hullBox.max.x, minZ: _hullBox.min.z, maxZ: _hullBox.max.z };
+  return hull;
+}
+/** metres from (x, z) to the truck's footprint. 0 when you are standing inside it. */
+export function distToCarEdge(x: number, z: number) {
+  const b = carHull();
+  const sc = userScale();
+  const dx = x - car.pos.x, dz = z - car.pos.z;
+  const h = car.heading;
+  const lx = (dx * Math.cos(h) - dz * Math.sin(h)) / sc;
+  const lz = (dx * Math.sin(h) + dz * Math.cos(h)) / sc;
+  const ox = lx < b.minX ? b.minX - lx : lx > b.maxX ? lx - b.maxX : 0;
+  const oz = lz < b.minZ ? b.minZ - lz : lz > b.maxZ ? lz - b.maxZ : 0;
+  return Math.hypot(ox, oz) * sc;
+}
 function placeCar(snap = false) {
   const sc = userScale();
   const h = car.heading, fx = Math.sin(h), fz = Math.cos(h), rx = Math.cos(h), rz = -Math.sin(h);

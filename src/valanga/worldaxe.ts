@@ -8,6 +8,7 @@ import { attachXray } from './xray';
 
 let obj: THREE.Group | null = null;
 
+export function axeObject() { return obj; }
 export function axeWaiting() {
   return !!level.axe && !G.flags.gotAxe && G.inv.count('axe') === 0;
 }

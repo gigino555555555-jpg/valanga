@@ -28,7 +28,8 @@ import { preloadMapPreviews } from './mapassets';
 import { populate, updateFires, updateSnares, fires, logs, spawnLog, pickups, spawnFire, retireFire } from './entities';
 import { populateAnimals, updateAnimals, updateRaiders } from './actors';
 import { makeCar, car, setLights } from './vehicle';
-import { initWorldAxe, syncAxe } from './worldaxe';
+import { initWorldAxe, syncAxe, axeObject } from './worldaxe';
+import { registerObjectiveHighlight, bootObjectiveHighlights, updateObjectiveHighlights } from './objectives';
 import { createPlayer, updatePlayer, P, hurt, wound, setCarTrunk, tesana } from './player';
 import { initBlood, updateBlood } from './blood';
 import { initEnts, updateEnts } from './spawns';
@@ -148,6 +149,7 @@ async function boot() {
   showTitle((cont) => {
     if (cont && !loadGame()) notify('Non sono riuscito a caricare la partita salvata: ne inizia una nuova.', 'bad');
     else if (cont) notify(`Bentornato: giorno ${G.day}.`, 'good');
+    bootObjectiveHighlights();
     if (cont) { camTarget.copy(P.pos); whiteT = 4; grade.uniforms.uWhite.value = 0; }
     started = true;
     sfx.start();
@@ -166,6 +168,8 @@ async function boot() {
   makeCar(); setCarTrunk();
   createPlayer();
   initWorldAxe(scene);
+  registerObjectiveHighlight('FIND_AXE', axeObject(), { optional: false, thickness: 0.025 });
+  registerObjectiveHighlight('INSPECT_VEHICLE', car.obj, { optional: false, thickness: 0.045 });
   const warm = spawnFire(1e6, 1e6);
   warm.obj.position.set(P.pos.x + 1.2, P.pos.y, P.pos.z + 1.2);
   warm.light.pos.set(P.pos.x + 1.2, P.pos.y + 0.9, P.pos.z + 1.2);
@@ -287,6 +291,7 @@ async function boot() {
     camera.updateMatrixWorld();
     updateTreeLod(camera);
     syncAxe(dbg.on);
+    if (playing) updateObjectiveHighlights(rdt, camera, P.pos);
     // effects
     const W = G.weather;
     snow.mat.uniforms.uTime.value = G.t;

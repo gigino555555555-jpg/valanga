@@ -3,6 +3,7 @@
 // and the player stays in the centre of the small one.
 import { G } from './state';
 import { axePoint } from './worldaxe';
+import { survivalPhase } from './objectives';
 import { heightAt, onRiver, POI, PLAY, HUTS, roadAt, waterDepth } from './terrain';
 import { trees, buildings, pathDist } from './world';
 import { fires } from './entities';
@@ -98,9 +99,16 @@ function arrow(ctx: CanvasRenderingContext2D, x: number, y: number, h: number, s
   ctx.beginPath(); ctx.moveTo(size, 0); ctx.lineTo(-size * 0.7, size * 0.65); ctx.lineTo(-size * 0.35, 0); ctx.lineTo(-size * 0.7, -size * 0.65); ctx.closePath();
   ctx.fill(); ctx.stroke(); ctx.restore();
 }
-function markAxe(ctx: CanvasRenderingContext2D, cx: number, cy: number, s: number, px: number, pz: number, rad: number) {
-  const a = axePoint(); if (!a) return;
-  let [sx, sy] = toScreen(a.x - px, a.z - pz, s);
+function markObjective(ctx: CanvasRenderingContext2D, cx: number, cy: number, s: number, px: number, pz: number, rad: number) {
+  const phase = survivalPhase();
+  let xw = 0, zw = 0, icon = '';
+  if (phase === 'FIND_AXE') {
+    const a = axePoint(); if (!a) return;
+    xw = a.x; zw = a.z; icon = '🪓';
+  } else if (phase === 'INSPECT_VEHICLE') {
+    xw = car.pos.x; zw = car.pos.z; icon = '🚙';
+  } else return;
+  let [sx, sy] = toScreen(xw - px, zw - pz, s);
   const d = Math.hypot(sx, sy);
   const edge = d > rad - 16;
   if (edge && d > 0.001) { sx = sx / d * (rad - 16); sy = sy / d * (rad - 16); }
@@ -111,7 +119,7 @@ function markAxe(ctx: CanvasRenderingContext2D, cx: number, cy: number, s: numbe
   ctx.lineWidth = 2;
   ctx.beginPath(); ctx.arc(x, y, 9 + pulse * 3, 0, Math.PI * 2); ctx.stroke();
   ctx.font = '15px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillText('🪓', x, y);
+  ctx.fillText(icon, x, y);
   if (edge) {
     const ang = Math.atan2(sy, sx);
     ctx.fillStyle = '#ffc43c';
@@ -171,7 +179,7 @@ export function updateMinimap(px: number, pz: number, heading: number, show: boo
     mctx.fillStyle = '#9aa6b2'; mctx.fillRect(0, 0, W, W);
     drawMap(mctx, c, c, s, px, pz);
     drawIcons(mctx, c, c, s, px, pz, rad - 6, false);
-    markAxe(mctx, c, c, s, px, pz, rad - 6);
+    markObjective(mctx, c, c, s, px, pz, rad - 6);
     mctx.restore();
     arrow(mctx, c, c, heading, 9);
     north(mctx, c, c, rad);
@@ -186,7 +194,7 @@ export function updateMinimap(px: number, pz: number, heading: number, show: boo
     drawMap(bctx, c, c, s, 0, 0);
     bctx.fillStyle = '#fff';
     drawIcons(bctx, c, c, s, 0, 0, W / 2, true);
-    markAxe(bctx, c, c, s, 0, 0, W / 2 - 8);
+    markObjective(bctx, c, c, s, 0, 0, W / 2 - 8);
     bctx.restore();
     const [sx, sy] = toScreen(px, pz, s);
     arrow(bctx, c + sx, c + sy, heading, 11);

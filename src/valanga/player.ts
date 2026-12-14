@@ -13,7 +13,7 @@ import { pickups, removePickup, logs, spawnLog, containers, fires, spawnFire, sh
 import { animals, damageAnimal, ACFG, raiders, damageRaider, alertRaiders, breath, spawnWolfPack, rollZone, lineClear } from './actors';
 import { bloodDrop } from './blood';
 import { floorAt } from './terrain';
-import { car, driveCar, carReady, setLights, carIdle, layoutLogs } from './vehicle';
+import { car, driveCar, carReady, setLights, carIdle, layoutLogs, distToCarEdge } from './vehicle';
 import { moveAxes, take, press, inp } from './input';
 import { angleDiff, clamp, smooth } from './util';
 import { sfx } from './audio';
@@ -31,6 +31,8 @@ import { clipBuildingMove, buildingWalkY } from './buildings';
 import { cookBusy, beginCook, pressCook, cookHint } from './cook';
 import { stillFoliage } from './foliagewind';
 import { attachXray } from './xray';
+import { noteOpen, openNote, survivalPhase, completeObjectiveHighlight } from './objectives';
+import { repairPrompt } from './repair';
 let lipHold = 0;
 const noop = new Proxy({}, { get: () => () => undefined });
 export const tesana = { get gameplay() {
@@ -711,76 +713,78 @@ function findInteraction() {
 		run: () => climbDrop(P)
 	};
 	if (climbMode() !== "ground") return null;
-	// car
-	const dc = car.pos.distanceTo(p);
-	if (dc < 4.6) {
-		const kind = ropeKind();
-		if (kind === "log" && car.logs.length < 6) best.push({
-			label: `Carica il tronco sul cassone (${car.logs.length}/6)`,
-			d: dc - 2,
-			run: loadLog
-		});
-		if (heldCrate && car.crates.length < 6) best.push({
-			label: `Carica la cassa sul cassone (${car.crates.length}/6)`,
-			d: dc - 2,
-			run: loadCrate
-		});
-		if (!kind && !P.carrying && !heldCrate) {
-			if (!carReady()) {
-				const need = [];
-				if (!G.car.battery) need.push(G.inv.count("battery") ? "" : "batteria");
-				if (G.car.parts < 2) need.push(G.inv.count("parts") ? "" : `pezzi di ricambio ${G.car.parts}/2`);
-				if (!G.car.fuelIn) need.push(G.inv.count("fuel") ? "" : "benzina");
-				const can = !G.car.battery && G.inv.count("battery") || G.car.parts < 2 && G.inv.count("parts") || !G.car.fuelIn && G.inv.count("fuel");
-				best.push({
-					label: can ? "Ripara il fuoristrada" : "Fuoristrada guasto — serve: " + need.filter(Boolean).join(", "),
-					d: dc,
-					run: repairCar
+	// car — only within 3.2 m of the body, and nothing about it until the axe is in hand
+	const edge = distToCarEdge(p.x, p.z);
+	if (edge <= 3.2 && !noteOpen()) {
+		const phase = survivalPhase();
+		if (phase !== "FIND_AXE") {
+			if (!G.flags.noteRead && !G.flags.fire && !G.flags.repaired) best.push({
+				label: "Ispeziona il mezzo",
+				d: -1,
+				run: () => openNote()
+			});
+			else {
+				const kind = ropeKind();
+				if (kind === "log" && car.logs.length < 6) best.push({
+					label: `Carica il tronco sul cassone (${car.logs.length}/6)`,
+					d: edge - 2,
+					run: loadLog
 				});
-			} else {
-				best.push({
-					label: "Guida il fuoristrada",
-					d: dc,
-					run: enterCar
+				if (heldCrate && car.crates.length < 6) best.push({
+					label: `Carica la cassa sul cassone (${car.crates.length}/6)`,
+					d: edge - 2,
+					run: loadCrate
+				});
+				if (!kind && !P.carrying && !heldCrate) {
+					if (!carReady()) best.push({
+						label: repairPrompt(),
+						d: edge,
+						run: repairCar
+					});
+					else best.push({
+						label: "Guida il fuoristrada",
+						d: edge,
+						run: enterCar
+					});
+				}
+				if (car.logs.length) best.push({
+					label: `Scarica un tronco (${car.logs.length}/6)`,
+					d: edge + .3,
+					run: unloadLog,
+					key: "R"
+				});
+				if (car.crates.length) best.push({
+					label: `Scarica una cassa (${car.crates.length}/6)`,
+					d: edge + .35,
+					run: unloadCrate
+				});
+				if (!P.carrying && !kind) best.push({
+					label: "Apri il bagagliaio",
+					d: edge + .5,
+					run: () => openContainer(carTrunk),
+					key: "B"
+				});
+				if (G.flags.repaired && G.inv.count("fuel") && car.fuel < 80) best.push({
+					label: "Rifornisci (tanica)",
+					d: edge + .2,
+					run: () => {
+						G.inv.remove("fuel", 1);
+						car.fuel = Math.min(100, car.fuel + 60);
+						notify("Serbatoio rifornito.", "good");
+					}
+				});
+				if (G.flags.repaired && G.inv.count("kit") && car.hp < 100) best.push({
+					label: "Usa kit riparazione",
+					d: edge + .2,
+					run: () => {
+						G.inv.remove("kit", 1);
+						car.hp = Math.min(100, car.hp + 40);
+						P.anim.oneShot("Fix", .2, 1);
+						P.lock = 2;
+					}
 				});
 			}
 		}
-		if (car.logs.length) best.push({
-			label: `Scarica un tronco (${car.logs.length}/6)`,
-			d: dc + .3,
-			run: unloadLog,
-			key: "R"
-		});
-		if (car.crates.length) best.push({
-			label: `Scarica una cassa (${car.crates.length}/6)`,
-			d: dc + .35,
-			run: unloadCrate
-		});
-		if (!P.carrying && !kind) best.push({
-			label: "Apri il bagagliaio",
-			d: dc + .5,
-			run: () => openContainer(carTrunk),
-			key: "B"
-		});
-		if (G.flags.repaired && G.inv.count("fuel") && car.fuel < 80) best.push({
-			label: "Rifornisci (tanica)",
-			d: dc + .2,
-			run: () => {
-				G.inv.remove("fuel", 1);
-				car.fuel = Math.min(100, car.fuel + 60);
-				notify("Serbatoio rifornito.", "good");
-			}
-		});
-		if (G.flags.repaired && G.inv.count("kit") && car.hp < 100) best.push({
-			label: "Usa kit riparazione",
-			d: dc + .2,
-			run: () => {
-				G.inv.remove("kit", 1);
-				car.hp = Math.min(100, car.hp + 40);
-				P.anim.oneShot("Fix", .2, 1);
-				P.lock = 2;
-			}
-		});
 	}
 	if (rope.on && P.carrying) {
 		best.push({
@@ -808,6 +812,7 @@ function findInteraction() {
 				G.flags.gotAxe = true;
 				giveItem("axe", 1);
 				setHeld("axe");
+				completeObjectiveHighlight("FIND_AXE");
 			}
 		});
 		for (const pk of pickups) {
@@ -2336,8 +2341,11 @@ export function updatePlayer(dt) {
 		}
 	}
 	if (!G.flags.foundCar && car.pos.distanceTo(P.pos) < 14) {
-		G.flags.foundCar = true;
-		notify("Un fuoristrada abbandonato! Servono batteria, 2 pezzi di ricambio e benzina.", "good");
+		const phase = survivalPhase();
+		if (phase !== "FIND_AXE" && phase !== "INSPECT_VEHICLE") {
+			G.flags.foundCar = true;
+			notify("Un fuoristrada abbandonato! Servono batteria, 2 pezzi di ricambio e benzina.", "good");
+		}
 	}
 	// ---- survival ----
 	applyFallDamage(takeClimbFall());

@@ -26,7 +26,7 @@ export const G = {
   uiOpen: '' as '' | 'inv' | 'craft' | 'fire' | 'pause',
   insideB: null as null | { name: string; shelter: number },
   nearFire: 0, nearShelter: false,
-  flags: { fire: false, shelter: false, foundCar: false, cabin: false, repaired: false, drove: false } as Record<string, boolean>,
+  flags: { fire: false, shelter: false, foundCar: false, cabin: false, repaired: false, drove: false, vehicleInspected: false, noteRead: false } as Record<string, boolean>,
   car: { battery: false, parts: 0, fuelIn: false },
   deathCause: '',
   isTouch: false,

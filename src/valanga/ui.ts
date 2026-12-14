@@ -1,9 +1,9 @@
-import { level } from './leveldata';
 import { G } from './state';
 import { ITEMS, Grid, Stack, RECIPES, WearSlot } from './items';
 import { P, useStack, dropStack, unwear, canCraft, craft, nearLogs, nearFireObj, setHeld, toggleTorch } from './player';
 import { inp, press, take } from './input';
 import { car, carReady } from './vehicle';
+import { noteOpen, closeNote, survivalPhase } from './objectives';
 import { sfx } from './audio';
 import type { Container } from './entities';
 import { buildBusy, cancelBuild, hutFire } from './build';
@@ -113,11 +113,13 @@ export function updateHUD() {
   // prompt
   const key = G.isTouch ? 'Azione' : 'E';
   hud.prompt.innerHTML = (P.prompt ? `<div><span class="key">${key}</span>${P.prompt}</div>` : '') + (P.prompt3 ? `<div><span class="key">B</span>${P.prompt3}</div>` : '') + (P.prompt2 ? `<div class="p2">${G.isTouch ? P.prompt2.replace('Spazio / clic', 'Attacca').replace('Spazio', 'Attacca') : P.prompt2}</div>` : '');
-  hud.prompt.style.display = G.mode === 'play' && !G.uiOpen ? 'block' : 'none';
-  // objectives
+  hud.prompt.style.display = G.mode === 'play' && !G.uiOpen && !noteOpen() ? 'block' : 'none';
+  // objectives — one step at a time until the letter is closed
   const F = G.flags, o: [string, boolean][] = [];
-  if (level.axe && !F.gotAxe && G.inv.count('axe') === 0) o.push(['Recupera la tua Ascia', false]);
-  else if (!F.fire) {
+  const phase = survivalPhase();
+  if (phase === 'FIND_AXE') o.push(["Recupera l'ascia", false]);
+  else if (phase === 'INSPECT_VEHICLE') o.push(['Ispeziona il mezzo', false]);
+  else if (phase === 'SURVIVAL_CAMPFIRE') {
     o.push([`Legna da ardere ${Math.min(4, G.inv.count('firewood'))}/4`, G.inv.count('firewood') >= 4]);
     o.push([`Pietre ${Math.min(3, G.inv.count('stone'))}/3`, G.inv.count('stone') >= 3]);
     o.push(['Accendi un falò (Crafting)', false]);
@@ -543,6 +545,14 @@ function syncCookCard() {
   if (fil) fil.style.width = Math.max(0, Math.min(100, v.k * 100)).toFixed(1) + '%';
 }
 export function uiKeys() {
+  if (noteOpen()) {
+    const shut = take('close');
+    const use = take('interact');
+    if (shut || use) closeNote();
+    take('inv');
+    take('craft');
+    return;
+  }
   if (G.uiOpen === 'fire') { take('inv'); take('craft'); return; }
   if (take('inv')) toggle('inv');
   if (take('craft')) toggle('craft');
