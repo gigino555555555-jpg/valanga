@@ -495,7 +495,8 @@ export function updateAnimals(dt, player) {
 		// tracks
 		const movedA = Math.hypot(a.pos.x - px, a.pos.z - pz);
 		a.stepD += movedA;
-		if (movedA > 0.004 && dist < 50) stampSegment(px, pz, a.pos.x, a.pos.z, .12 * c.scale + .05, .85, false);
+		const rut = a.type === "boar" ? 0.38 : .12 * c.scale + .05;
+		if (movedA > 0.004 && dist < 50) stampSegment(px, pz, a.pos.x, a.pos.z, rut, a.type === "boar" ? 1 : .85, true);
 		if (a.stepD > .7 * c.scale && dist < 50) {
 			a.stepD = 0;
 			if (a.speed > Math.max(1.8, (c.walk || 1) * 1.45) && snowThick(a.pos.x, a.pos.z) > .14) tossClumps(a.pos.x, a.pos.z, a.heading, 1, .65 + Math.min(.5, a.speed / 5), Math.random() < .5 ? 1 : -1);

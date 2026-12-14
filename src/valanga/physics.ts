@@ -56,11 +56,12 @@ function bedAt(self: Log, x: number, z: number, y: number) {
   }
   return { bed, onLog };
 }
-function stampBed(l: Log, b: Body, amount: number) {
+function stampBed(l: Log, b: Body, _amount: number) {
+  void _amount;
   const p = l.obj.position;
   const dx = Math.cos(b.yaw), dz = -Math.sin(b.yaw);
-  stampSegment(p.x - dx * HL, p.z - dz * HL, p.x + dx * HL, p.z + dz * HL, 0.28, amount, true);
-  if (p.distanceTo(b.lastStamp) > 0.05) stampSegment(b.lastStamp.x, b.lastStamp.z, p.x, p.z, 0.28, amount, true);
+  stampSegment(p.x - dx * HL, p.z - dz * HL, p.x + dx * HL, p.z + dz * HL, R, 1, true);
+  if (p.distanceTo(b.lastStamp) > 0.05) stampSegment(b.lastStamp.x, b.lastStamp.z, p.x, p.z, R, 1, true);
   b.lastStamp.copy(p);
 }
 

@@ -7,7 +7,7 @@ import { gameDelta } from './time';
 
 // One world-fixed snow field. It is filled during LOADING and never recentered:
 // footprints only edit texels, and snowfall eases those texels back to the baked snow.
-const N = 4096;
+const N = 2048;
 const SEG = 256;
 const HMAX = 1.2;
 const data = new Uint8Array(N * N);
@@ -26,6 +26,7 @@ let geo: THREE.PlaneGeometry;
 let dirty = false;
 let sinceUp = 0;
 let snowReady = false;
+const box = { on: false, x0: 0, y0: 0, x1: 0, y1: 0 };
 export const persistent: { x: number; z: number; r: number }[] = [];
 
 const IRR = 2.399963229728653;
@@ -135,7 +136,7 @@ export function makeSnowLayer(scene: THREE.Scene) {
     float pit = smoothstep(0.005, 0.045, lap);
     float crest = smoothstep(0.005, 0.03, -lap);
     diffuseColor.rgb *= 1.0 + crest * 0.3;
-    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.369, 0.463, 0.588), pit * 0.6);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.325, 0.420, 0.549), pit * 0.72);
   }`);
   mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
@@ -210,10 +211,18 @@ export function focusSnow(_cx: number, _cz: number) { void _cx; void _cz; }
 function writeH(k: number) {
   const t = snow[k] / HMAX;
   data[k] = t <= 0 ? 0 : t >= 1 ? 255 : Math.round(t * 255);
+  const i = k % N, j = (k / N) | 0;
+  if (!box.on) { box.x0 = box.x1 = i; box.y0 = box.y1 = j; box.on = true; }
+  else {
+    if (i < box.x0) box.x0 = i;
+    if (i > box.x1) box.x1 = i;
+    if (j < box.y0) box.y0 = j;
+    if (j > box.y1) box.y1 = j;
+  }
 }
 function carveDepth(base: number) {
-  const d = base * 0.78;
-  return d < 0.06 ? 0.06 : d > 0.34 ? 0.34 : d;
+  const d = base * 0.88;
+  return d < 0.14 ? 0.14 : d > 0.45 ? 0.45 : d;
 }
 function digAt(k: number, amount: number) {
   if (amount <= 0.004) return;
@@ -226,23 +235,20 @@ function digAt(k: number, amount: number) {
   activeTrackTexels.add(k);
   dirty = true;
 }
-function bermAt(k: number, wx: number, wz: number, amount: number) {
+function bermAt(k: number, lip: number) {
   const base = baseSnowData[k];
-  if (base < 0.02 || amount <= 0.04) return;
-  if (snow[k] < base - 0.012) return;
-  const n = noise2(wx * 4.6 + 1.3, wz * 4.6 - 2.8);
-  const r = Math.pow(clamp(1 - Math.abs(n * 2), 0, 1), 1.8);
-  const lip = (0.05 + 0.04 * r) * (amount > 1 ? 1 : amount);
-  const raised = base + lip;
+  if (base < 0.02 || lip <= 0.02) return;
+  if (snow[k] < base - 0.02) return;
+  const raised = base + 0.08 * (lip > 1 ? 1 : lip);
   if (snow[k] >= raised - 1e-4) return;
   snow[k] = raised;
   writeH(k);
   activeTrackTexels.add(k);
   dirty = true;
 }
-function quintic(t: number) {
-  const x = t < 0 ? 0 : t > 1 ? 1 : t;
-  return x * x * x * (x * (x * 6 - 15) + 10);
+function smoothstep(e0: number, e1: number, x: number) {
+  const t = x <= e0 ? 0 : x >= e1 ? 1 : (x - e0) / (e1 - e0);
+  return t * t * (3 - 2 * t);
 }
 function range(x0: number, z0: number, x1: number, z1: number, pad: number) {
   const u0 = Math.max(0, Math.floor(((Math.min(x0, x1) - pad - minX) / span) * N));
@@ -258,17 +264,13 @@ function distSeg(px: number, pz: number, ax: number, az: number, bx: number, bz:
   return Math.hypot(px - (ax + abx * t), pz - (az + abz * t));
 }
 function paint(u0: number, u1: number, v0: number, v1: number, falloff: (wx: number, wz: number) => number, amount: number, berm: boolean) {
-  let bestK = -1, bestE = 1e9;
   for (let j = v0; j <= v1; j++) for (let i = u0; i <= u1; i++) {
-    const [wx, wz] = texelCenter(i, j);
-    const e = falloff(wx, wz);
+    const e = falloff(...texelCenter(i, j));
     const k = texIndex(i, j);
     if (k < 0) continue;
-    if (e < bestE) { bestE = e; bestK = k; }
-    if (e < 1) digAt(k, amount * (1 - quintic(e)));
-    else if (berm && e < 1.42) bermAt(k, wx, wz, amount * (1 - quintic((e - 1) / 0.42)));
+    if (e <= 1) digAt(k, amount * (1 - smoothstep(0.68, 1, e)));
+    else if (berm && e < 1.16) bermAt(k, 1 - smoothstep(1, 1.16, e));
   }
-  if (bestK >= 0 && bestE >= 1 && bestE < 1.2) digAt(bestK, amount * (1 - quintic(Math.min(1, bestE))));
 }
 /** press the snow: r radius in metres, amount 0..1; berm adds a ridge around it. */
 export function stamp(x: number, z: number, r: number, amount = 1, berm = true) {
@@ -278,8 +280,7 @@ export function stamp(x: number, z: number, r: number, amount = 1, berm = true) 
 export function stampOval(x: number, z: number, h: number, hw: number, hl: number, amount = 1, berm = true, _instant = false) {
   void _instant;
   hw = Math.max(0.05, hw); hl = Math.max(0.08, hl);
-  const flank = berm ? 0.42 : 0;
-  const R = Math.max(hw, hl) * (1 + flank);
+  const R = Math.max(hw, hl) + 0.2;
   const rg = range(x, z, x, z, R);
   const sh = Math.sin(h), ch = Math.cos(h);
   paint(rg.u0, rg.u1, rg.v0, rg.v1, (wx, wz) => {
@@ -293,7 +294,7 @@ export function stampSegment(x0: number, z0: number, x1: number, z1: number, rad
   radius = Math.max(0.05, radius);
   const len = Math.hypot(x1 - x0, z1 - z0);
   if (len > 40) { stampOval(x1, z1, 0, radius, radius, amount, berm); return; }
-  const rg = range(x0, z0, x1, z1, radius * 1.42);
+  const rg = range(x0, z0, x1, z1, radius + 0.2);
   paint(rg.u0, rg.u1, rg.v0, rg.v1, (wx, wz) => distSeg(wx, wz, x0, z0, x1, z1) / radius, amount, berm);
 }
 function heldOpen(k: number) {
@@ -331,11 +332,26 @@ export function updateSnowLayer(dt: number, _cx: number, _cz: number, _refill: n
   }
   sinceUp += dt;
   if (dirty && sinceUp >= 0.033) {
-    tex.needsUpdate = true;
+    uploadDirty();
     dirty = false;
     sinceUp = 0;
   }
   updateClumps(dt);
+}
+function uploadDirty() {
+  const r = G.renderer;
+  const props = r ? r.properties.get(tex) as { __webglTexture?: WebGLTexture } : null;
+  const glTex = props && props.__webglTexture;
+  if (!r || !glTex || !box.on) { tex.needsUpdate = true; box.on = false; return; }
+  const gl = r.getContext() as WebGL2RenderingContext;
+  r.state.bindTexture(gl.TEXTURE_2D, glTex);
+  const x0 = box.x0, y0 = box.y0, w = box.x1 - x0 + 1, h = box.y1 - y0 + 1;
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+  gl.pixelStorei(gl.UNPACK_ROW_LENGTH, N);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, x0, y0, w, h, gl.RED, gl.UNSIGNED_BYTE, data, y0 * N + x0);
+  gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+  box.on = false;
 }
 
 // ---- snow clods thrown to the side of a boot, a paw or a dragged log ----

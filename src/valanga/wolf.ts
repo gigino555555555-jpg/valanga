@@ -342,11 +342,9 @@ function wolfSnow(a: Animal, clip: string, moved: number, dt: number, dist: numb
   const eff = snowThick(ax, az) * (1 - trailAt(ax, az) * 0.85);
   const speed = dt > 1e-4 ? moved / dt : a.speed;
   if (eff > 0.22 && speed > 0.2) {
-    const e6 = Math.min(eff, 0.6);
-    const width = 0.45 + Math.min(0.1, e6 * 0.16);
-    const amount = Math.min(1, (eff - 0.15) * 2.4) * Math.min(1, speed / 0.6);
-    if (m.has) stampSegment(m.px, m.pz, b.x, b.z, width * 0.5, amount, true);
-    else stampOval(b.x, b.z, a.heading, width * 0.5, width * 0.5, amount, true);
+    const amount = 1;
+    if (m.has) stampSegment(m.px, m.pz, b.x, b.z, 0.38, amount, true);
+    else stampOval(b.x, b.z, a.heading, 0.38, 0.38, amount, true);
     m.px = b.x; m.pz = b.z; m.has = true;
     if (speed > 2.3 && dist < 36) {
       m.toss += moved;
@@ -367,7 +365,7 @@ function wolfSnow(a: Animal, clip: string, moved: number, dt: number, dist: numb
   const s = m.side ? 1 : -1;
   const px = b.x + Math.cos(a.heading) * 0.16 * s;
   const pz = b.z - Math.sin(a.heading) * 0.16 * s;
-  stampOval(px, pz, a.heading, 0.07, 0.13, 1, true);
+  stampOval(px, pz, a.heading, 0.16, 0.26, 1, true);
   G.tracks.add(px, pz, a.heading, 1, 0.24, 0.3, 0.55);
   if (dist < 28 && G.quality > 0) for (let i = 0; i < 2; i++) G.smoke.emit({ x: px, y: a.pos.y + 0.06, z: pz, vx: (Math.random() - 0.5) * 0.7, vy: 0.35 + Math.random() * 0.4, vz: (Math.random() - 0.5) * 0.7, grav: 3, max: 0.45, s0: 0.04, s1: 0.16, r: 0.95, g: 0.97, b: 1, a: 0.32, drag: 1.4 });
 }

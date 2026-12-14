@@ -1431,11 +1431,7 @@ function trunkLieY(x, z, dir, len) {
 /** packed print the length of the tree — a rut, not a trench that swallows the log */
 function stampFall(x, z, dir, len, s) {
 	const fx = Math.sin(dir), fz = Math.cos(dir);
-	const mx = x + fx * len * .5, mz = z + fz * len * .5;
-	const th = snowThick(mx, mz);
-	const pd = Math.max(th, .06) * .92;
-	const amount = Math.min(.88, Math.max(.4, Math.min(.22, pd * .9) / pd));
-	stampSegment(x, z, x + fx * len, z + fz * len, .34 + s * .4, amount, true);
+	stampSegment(x, z, x + fx * len, z + fz * len, Math.max(0.28, Math.min(0.42, 0.32 * (s || 1))), 1, true);
 }
 /** clods thrown off both sides of the bole the moment it hits the snow */
 function sprayFall(x, z, dir, len) {
@@ -2097,6 +2093,16 @@ export function updatePlayer(dt) {
 				splash(P.pos.x, surf, P.pos.z, 8, 1.1 + Math.min(2, drop * 0.12));
 				if (drop > 1.2) applyFallDamage(drop * 0.35);
 			} else applyFallDamage(drop);
+			if (!onStructure && !swimming) {
+				const local = snowThick(P.pos.x, P.pos.z);
+				if (local > 0.1) {
+					const sink = Math.min(local, Math.max(0.14, Math.min(0.45, local * 0.88)));
+					const cover = Math.max(0, surfaceY(P.pos.x, P.pos.z) - heightAt(P.pos.x, P.pos.z));
+					const bed = support + cover;
+					const sunk = support + Math.max(0, local - sink);
+					nextY = Math.max(support, Math.min(bed, sunk));
+				}
+			}
 			P.pos.y = nextY;
 		}
 		if (wd > .12 && P.speed > .25) {
@@ -2121,7 +2127,7 @@ export function updatePlayer(dt) {
 			const rx = Math.cos(P.heading), rz = -Math.sin(P.heading);
 			const fxp = P.pos.x + rx * 0.16 * side + fx * 0.05;
 			const fzp = P.pos.z + rz * 0.16 * side + fz * 0.05;
-			stampOval(fxp, fzp, P.heading, 0.09, 0.24, 1, true);
+			stampOval(fxp, fzp, P.heading, 0.24, 0.3, 1, true);
 			if (eff > .1) tossClumps(fxp, fzp, P.heading, eff > .32 ? 2 : 1, .55 + Math.min(1, P.speed / 5), P.stepSide ? 1 : -1);
 			if (roadAt(fxp, fzp)[0] < .45 && wd < .05) G.tracks.add(fxp, fzp, P.heading, 0, .36, .44, deep / 2);
 			if (!G.insideB) sfx.step(deep / 2);
@@ -2153,8 +2159,8 @@ export function updatePlayer(dt) {
 			}
 		}
 		// in deeper snow the shins plough a channel that opens continuously as the body moves through
-		if (eff > .22 && P.speed > .2 && !G.insideB) {
-			stampSegment(ox, oz, P.pos.x, P.pos.z, 0.06, Math.min(1, (eff - .15) * 2.4) * Math.min(1, P.speed / .6), true);
+		if (eff > .16 && P.speed > .2 && !G.insideB) {
+			stampSegment(ox, oz, P.pos.x, P.pos.z, 0.38, 1, true);
 			if (eff > .28 && P.speed > .35 && Math.random() < dt * 5) tossClumps(P.pos.x, P.pos.z, P.heading, 1, .65 + Math.min(.5, eff), Math.random() < .5 ? 1 : -1);
 		}
 		if (eff > .42 && P.speed > .3 && !G.insideB && Math.random() < dt * (G.quality === 0 ? 6 : 16)) {
