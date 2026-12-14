@@ -24,6 +24,7 @@ import { softDot, smokeTex } from './materials';
 import { patchFog, makeLights, updateEnv, env, bindSkyBake } from './env';
 import { bootRagdoll } from './ragdoll';
 import { loadAll, loadProps } from './models';
+import { preloadMapPreviews } from './mapassets';
 import { populate, updateFires, updateSnares, fires, logs, spawnLog, pickups, spawnFire, retireFire } from './entities';
 import { populateAnimals, updateAnimals, updateRaiders } from './actors';
 import { makeCar, car, setLights } from './vehicle';
@@ -155,7 +156,8 @@ async function boot() {
     tesana.gameplay.levelStart({ levelId: 'valle', levelIndex: 0 });
   });
   setLoading(0);
-  await loadAll((f) => setLoading(f * 0.95));
+  await loadAll((f) => setLoading(f * 0.9));
+  await preloadMapPreviews((f) => setLoading(0.9 + f * 0.05));
   populate();
   populateAnimals();
   initEnts(scene);

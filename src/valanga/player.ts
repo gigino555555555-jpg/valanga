@@ -21,7 +21,7 @@ import { launchLog } from './physics';
 import { ripple, waveY, splash } from './water';
 import { gameDelta, TIME_SCALE } from './time';
 import { hookLog, unhookRope, rope, ropeKind } from './rope';
-import { props, takeProp, removeProp, dropCols } from './custom';
+import { props, takeProp, removeProp, placeKey, takenPlaces } from './custom';
 import { stampOval, trailAt, surfaceY, focusSnow, tossClumps } from './snowlayer';
 import { snowThick } from './terrain';
 import { buildBusy, updateBuild, buildPrimary, buildSecondary, startHutPlacing, hutFire, huts, hutDist } from './build';
@@ -846,12 +846,15 @@ function findInteraction() {
 			run: () => climbStart(wallFace, P)
 		});
 		for (const pr of props) {
-			if (!pr.def.opts.pickable || pr.taken) continue;
+			if (pr.taken || !pr.obj.parent) continue;
+			const asItem = pr.place.pickup === true && !!pr.place.item && !!ITEMS[pr.place.item];
+			const asModel = !asItem && pr.place.pickup !== false && !!pr.def.opts.pickable;
+			if (!asItem && !asModel) continue;
 			const d = pr.obj.position.distanceTo(p);
 			if (d < 2.2) best.push({
-				label: `Raccogli ${pr.def.name}`,
+				label: asItem ? `Raccogli ${ITEMS[pr.place.item].name}` : `Raccogli ${pr.def.name}`,
 				d: score(pr.obj.position.x, pr.obj.position.z),
-				run: () => pickProp(pr)
+				run: () => asItem ? pickPlacedItem(pr) : pickProp(pr)
 			});
 		}
 		for (const c of containers) {
@@ -941,6 +944,17 @@ export function setCarTrunk() {
 		pos: car.pos,
 		looted: true
 	};
+}
+function pickPlacedItem(pr) {
+	const id = pr.place.item;
+	if (!id || !ITEMS[id]) return;
+	giveItem(id, 1);
+	pr.taken = true;
+	takenPlaces.add(placeKey(pr.place));
+	removeProp(pr);
+	P.anim.oneShot("PickUp", .12, 1.8);
+	P.lock = .55;
+	sfx.pick();
 }
 function pickProp(pr) {
 	if (!takeProp(pr)) {
@@ -2006,7 +2020,8 @@ export function updatePlayer(dt) {
 		P.pos.z += step.z;
 		const p = {
 			x: P.pos.x,
-			z: P.pos.z
+			z: P.pos.z,
+			y: P.pos.y
 		};
 		resolve(p, .35);
 		const rr = Math.hypot(p.x, p.z);

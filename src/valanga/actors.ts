@@ -469,7 +469,8 @@ export function updateAnimals(dt, player) {
 		a.pos.z += Math.cos(a.heading) * a.speed * dt;
 		const p = {
 			x: a.pos.x,
-			z: a.pos.z
+			z: a.pos.z,
+			y: a.pos.y
 		};
 		if (resolve(p, .3 * c.scale)) {
 			a.heading += .6 * dt * 10 * (i % 2 ? 1 : -1);
@@ -913,7 +914,8 @@ export function updateRaiders(dt, player) {
 		r.pos.z += Math.cos(r.heading) * r.speed * dt;
 		const p = {
 			x: r.pos.x,
-			z: r.pos.z
+			z: r.pos.z,
+			y: r.pos.y
 		};
 		resolve(p, .35);
 		r.pos.x = p.x;

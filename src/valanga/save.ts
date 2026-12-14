@@ -13,7 +13,7 @@ import { BED_LOGS } from './leveldata';
 import { wakeLog } from './physics';
 import { raiders, removeRaider } from './actors';
 import { entOf } from './spawns';
-import { props, removeProp, takenPlaces } from './custom';
+import { props, removeProp, takenPlaces, placeKey } from './custom';
 import { huts, buildHut } from './build';
 import { cookSave, cookLoad } from './cook';
 
@@ -198,7 +198,7 @@ export function loadGame(): boolean {
   for (const id of Array.isArray(s.taken) ? s.taken : []) {
     if (typeof id !== 'string') continue;
     takenPlaces.add(id);
-    const pr = props.find((x) => x.place.id === id); if (pr) { pr.taken = true; removeProp(pr); }
+    const pr = props.find((x) => placeKey(x.place) === id || x.place.id === id); if (pr) { pr.taken = true; removeProp(pr); }
   }
   return true;
 }

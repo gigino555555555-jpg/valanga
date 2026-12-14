@@ -6,7 +6,7 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { clone as skClone } from 'three/addons/utils/SkeletonUtils.js';
 import { G } from './state';
 import { heightAt, snowThick, waterDepth } from './terrain';
-import { addCircle, resolve } from './collide';
+import { addCircle, resolve, addPoly } from './collide';
 import { surfaceY, stampOval } from './snowlayer';
 import type { Tree } from './world';
 import { addBox, Col } from './collide';
@@ -15,6 +15,7 @@ import { ITEMS, Grid } from './items';
 import { mulberry32 } from './util';
 import { level, ModelDef, ModelPlace } from './leveldata';
 import { attachExplorable, updateBuildingCuts, syncBuildingCollision } from './buildings';
+import { collisionOf, EDITOR_ASSETS } from './mapassets';
 
 export interface Prop {
   place: ModelPlace; def: ModelDef; obj: THREE.Group; size: THREE.Vector3;
@@ -167,7 +168,51 @@ function footprint(pr: Prop) {
   const c = Math.abs(Math.cos(e.y)), s = Math.abs(Math.sin(e.y));
   return { hx: (c * sx + s * sz) / 2, hz: (s * sx + c * sz) / 2, top: pr.size.y * pr.obj.scale.y };
 }
-/** (re)make the collider of a solid model after it is placed or moved */
+const NO_POLY = new Set(EDITOR_ASSETS.filter((a) => !a.poly).map((a) => a.id));
+export function placeKey(p: ModelPlace) {
+  return `${p.id}@${(p.p[0] ?? 0).toFixed(2)},${(p.p[2] ?? 0).toFixed(2)}`;
+}
+export function wantsContainer(pr: Prop) {
+  if (pr.place.pickup === true) return false;
+  if (pr.place.container === true) return true;
+  if (pr.place.container === false) return false;
+  return !!pr.def.opts.container;
+}
+/** map props use the mesh itself. Pines, the placeable poplar and the broken dead tree do not. */
+function wantsPoly(pr: Prop) {
+  if (pr.place.noCol || pr.taken || !pr.obj.parent || pr.place.explorable) return false;
+  if (pr.def.opts.tree || pr.def.opts.physics) return false;
+  if (NO_POLY.has(pr.def.id)) return false;
+  return pr.def.id.startsWith('lib_') || pr.def.id.startsWith('ed_');
+}
+function bakePoly(pr: Prop, local: Float32Array) {
+  pr.obj.updateMatrixWorld(true);
+  const e = pr.obj.matrixWorld.elements;
+  const n = Math.floor(local.length / 9);
+  const data = new Float32Array(n * 9);
+  const tx = (x: number, y: number, z: number) => [
+    e[0] * x + e[4] * y + e[8] * z + e[12],
+    e[1] * x + e[5] * y + e[9] * z + e[13],
+    e[2] * x + e[6] * y + e[10] * z + e[14],
+  ];
+  for (let i = 0; i < n; i++) {
+    const s = i * 9;
+    const a = tx(local[s], local[s + 1], local[s + 2]);
+    const b = tx(local[s + 3], local[s + 4], local[s + 5]);
+    const c = tx(local[s + 6], local[s + 7], local[s + 8]);
+    const o = i * 9;
+    data[o] = a[0]; data[o + 1] = a[2];
+    data[o + 2] = b[0]; data[o + 3] = b[2];
+    data[o + 4] = c[0]; data[o + 5] = c[2];
+    data[o + 6] = Math.min(a[1], b[1], c[1]);
+    data[o + 7] = Math.max(a[1], b[1], c[1]);
+    const e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2];
+    const e2x = c[0] - a[0], e2y = c[1] - a[1], e2z = c[2] - a[2];
+    const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+    data[o + 8] = ny / (Math.hypot(nx, ny, nz) || 1);
+  }
+  return addPoly(data, n, 'prop');
+}
 export function refreshCol(pr: Prop) {
   dropCols(pr);
   const o = pr.def.opts;
@@ -183,7 +228,12 @@ export function refreshCol(pr: Prop) {
     pr.treeRef = t; pr.col = t.col;
     return;
   }
-  if (pr.place.explorable) return;
+  if (pr.place.explorable || pr.place.noCol) return;
+  if (!pr.obj.parent || pr.taken) return;
+  if (wantsPoly(pr)) {
+    const local = collisionOf(pr.def.id);
+    if (local && local.length >= 9) { pr.col = bakePoly(pr, local); return; }
+  }
   if (!o.solid || o.physics || o.pickable || pr.taken || !pr.obj.parent) return;
   if (pr.shape && !o.house) {
     const e = new THREE.Euler().setFromQuaternion(pr.obj.quaternion, 'YXZ'), c = Math.cos(e.y), sn = Math.sin(e.y);
@@ -227,18 +277,35 @@ export async function spawnProp(place: ModelPlace): Promise<Prop | null> {
   }
   sceneRef.add(obj);
   props.push(pr);
-  if (def.opts.container) {
-    const rnd = mulberry32(Math.floor(Math.abs((place.p[0] ?? 0) * 31 + (place.p[2] ?? 0) * 17)) + 7);
-    const grid = new Grid(5, 4, def.name);
-    const pool = LOOTS[def.opts.loot] ?? LOOTS.mix;
-    const n = 2 + Math.floor(rnd() * 3);
-    for (let i = 0; i < n; i++) { const id = pool[Math.floor(rnd() * pool.length)]; grid.add(id, 1 + Math.floor(rnd() * 2)); }
-    pr.cont = { name: 'model', grid, obj, pos: obj.position, looted: false, loose: false, state: 'ground' };
+  if (place.explorable) attachExplorable(pr);
+  syncPropRole(pr);
+  return pr;
+}
+export function syncPropRole(pr: Prop) {
+  if (pr.cont) {
+    const i = containers.indexOf(pr.cont);
+    if (i >= 0) containers.splice(i, 1);
+    pr.cont = undefined;
+  }
+  if (wantsContainer(pr)) {
+    const rnd = mulberry32(Math.floor(Math.abs((pr.place.p[0] ?? 0) * 31 + (pr.place.p[2] ?? 0) * 17)) + 7);
+    const grid = new Grid(6, 5, pr.def.name);
+    let ids: string[] = [];
+    if (pr.place.random) {
+      const all = Object.keys(ITEMS);
+      const n = 2 + Math.floor(rnd() * 3);
+      for (let i = 0; i < n; i++) ids.push(all[Math.floor(rnd() * all.length)]);
+    } else if (pr.place.lootItems?.length) ids = pr.place.lootItems.filter((id) => !!ITEMS[id]);
+    else {
+      const pool = LOOTS[pr.def.opts.loot] ?? LOOTS.mix;
+      const n = 2 + Math.floor(rnd() * 3);
+      for (let i = 0; i < n; i++) ids.push(pool[Math.floor(rnd() * pool.length)]);
+    }
+    for (const id of ids) if (ITEMS[id]) grid.add(id, 1);
+    pr.cont = { name: 'model', grid, obj: pr.obj, pos: pr.obj.position, looted: false, loose: false, state: 'ground' };
     containers.push(pr.cont);
   }
   refreshCol(pr);
-  if (place.explorable) attachExplorable(pr);
-  return pr;
 }
 export function dropCols(pr: Prop) { if (pr.col) pr.col.active = false; for (const c of pr.extra) c.active = false; pr.extra = []; pr.col = null; }
 export function removeProp(pr: Prop) {

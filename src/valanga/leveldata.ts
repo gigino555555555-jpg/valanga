@@ -14,7 +14,20 @@ export interface TreeAdd { type: 'pine' | 'dead' | 'poplar'; p: (number | null)[
 export interface PropEdit { l: number; k: string; i: number; ox: number; oz: number; p?: number[]; q?: number[]; s?: number[]; del?: boolean }
 export interface ModelOpts { height: number; solid: boolean; pickable: boolean; container: boolean; loot: string; physics: boolean; house: boolean; cut: number; tree: boolean }
 export interface ModelDef { id: string; name: string; file: string; opts: ModelOpts }
-export interface ModelPlace { id: string; p: (number | null)[]; q: number[]; s: number[]; explorable?: boolean }
+export interface ModelPlace {
+  id: string; p: (number | null)[]; q: number[]; s: number[];
+  explorable?: boolean;
+  /** the placed copy does not stop the player */
+  noCol?: boolean;
+  /** picked up as one inventory item. Mutually exclusive with container. */
+  pickup?: boolean;
+  item?: string;
+  /** searched like a crate. Mutually exclusive with pickup. */
+  container?: boolean;
+  /** contents are a random draw from every item in the game */
+  random?: boolean;
+  lootItems?: string[];
+}
 export const defaultOpts = (): ModelOpts => ({ height: 0, solid: true, pickable: false, container: false, loot: 'mix', physics: false, house: false, cut: 2.4, tree: false });
 /** a painted road: t 0 mud, 1 gravel, 2 asphalt; w width in metres; g grassy verges; p flat x,z pairs */
 export interface RoadStroke { t: number; w: number; g: boolean; p: number[] }
@@ -168,7 +181,20 @@ export function adopt(src: unknown) {
       d.models.defs.push({ id: m.id, name: typeof m.name === 'string' ? m.name : m.id, file: m.file, opts: o as unknown as ModelOpts });
     }
     if (Array.isArray(j.models.placed)) d.models.placed = j.models.placed.filter((a) => a && typeof a.id === 'string' && Array.isArray(a.p) && Array.isArray(a.q) && Array.isArray(a.s))
-      .map((a) => ({ id: a.id, p: a.p, q: a.q, s: a.s, ...(a.explorable === true ? { explorable: true as const } : {}) }));
+      .map((a) => {
+        const o: ModelPlace = { id: a.id, p: a.p, q: a.q, s: a.s };
+        if (a.explorable === true) o.explorable = true;
+        if (a.noCol === true) o.noCol = true;
+        if (a.pickup === true) o.pickup = true;
+        if (a.pickup === false) o.pickup = false;
+        if (typeof a.item === 'string') o.item = a.item;
+        if (a.container === true) o.container = true;
+        if (a.container === false) o.container = false;
+        if (a.random === true) o.random = true;
+        if (a.random === false) o.random = false;
+        if (Array.isArray(a.lootItems)) o.lootItems = a.lootItems.filter((x: unknown) => typeof x === 'string');
+        return o;
+      });
   }
   if (Array.isArray(j.roads)) d.roads = j.roads.filter((r) => r && typeof r.t === 'number' && typeof r.w === 'number' && Array.isArray(r.p) && r.p.length >= 2 && r.p.every((n) => typeof n === 'number' && isFinite(n)))
     .map((r) => ({ t: Math.max(0, Math.min(2, Math.round(r.t))), w: Math.max(1, Math.min(30, r.w)), g: r.g !== false, p: r.p.slice(0, r.p.length & ~1) }));

@@ -586,7 +586,7 @@ export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: 
       a.pos.z += (wz / wd) * fix;
     }
   } else a.speed = speed;
-  const p = { x: a.pos.x, z: a.pos.z };
+  const p = { x: a.pos.x, z: a.pos.z, y: a.pos.y };
   const flying = a.state === 'leap' && (a.hop ?? 0) < LEAP_AIR_AT;
   if (a.col) a.col.active = false;
   if (!flying) resolve(p, 0.45);

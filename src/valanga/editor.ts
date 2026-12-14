@@ -11,7 +11,9 @@ import { repaintMinimap } from './minimap';
 import { addWall, removeWall, syncWall, wallAxes } from './rockwall';
 import { beginSculpt, extendSculpt, endSculpt, undoSculpt, clearSculpt, SHAPES, onSculptChanged, brushOutline } from './terraform';
 import { beginGrass, extendGrass, endGrass, undoGrass, clearGrass } from './grass';
-import { props, Prop, spawnProp, removeProp, refreshCol, saveLocal, dropLocal, readLocal, forgetTemplates, LOOT_NAMES } from './custom';
+import { props, Prop, spawnProp, removeProp, refreshCol, saveLocal, dropLocal, readLocal, forgetTemplates, LOOT_NAMES, syncPropRole, wantsContainer } from './custom';
+import { ITEMS } from './items';
+import { EDITOR_ASSETS, previewOf } from './mapassets';
 import { BUILDING_GROUPS, BUILDING_LIB, attachExplorable, detachExplorable, refreshBuildingCut, setEditorInterior } from './buildings';
 import { surfaceY } from './snowlayer';
 import { addCircle } from './collide';
@@ -628,6 +630,7 @@ function select(it: Item | null) {
   (root.querySelector('#dz-selname') as HTMLElement).textContent = it ? it.name : '';
   (root.querySelector('#dz-selnote') as HTMLElement).textContent = it?.note ?? '';
   fillSel();
+  fillRole();
   if (wallTool) renderWallList();
   if (deckTool) renderDeckList();
 }
@@ -1254,8 +1257,9 @@ function buildUI() {
     <div class="dz-body">
       <section data-p="map">
         <div class="dz-help">Trascina per muoverti · tasto destro (o Shift) per ruotare la visuale · rotella per lo zoom · WASD/frecce per scorrere · Q/E per girare · clic su qualsiasi elemento per sceglierlo</div>
-        <div class="dz-btns"><button id="dz-addp">+ Abete</button><button id="dz-addd">+ Albero secco</button><button id="dz-addaxe">+ Ascia del giocatore</button></div>
-        <div class="dz-btns">${LIBRARY.map((l) => `<button data-lib="${l.id}">+ ${l.name}</button>`).join('')}<button id="dz-addfire">+ Falò</button></div>
+        <div class="dz-btns"><button id="dz-addp" data-prev="tree_pine">+ Abete</button><button id="dz-addd" data-prev="tree_dead">+ Albero secco</button><button id="dz-addaxe" data-prev="prev_axe">+ Ascia del giocatore</button></div>
+        <div class="dz-btns">${LIBRARY.map((l) => `<button data-lib="${l.id}" data-prev="${l.id}">+ ${esc(l.name)}</button>`).join('')}<button id="dz-addfire" data-prev="prev_fire">+ Falò</button></div>
+        <div class="dz-help">Passa il mouse su un oggetto per vederlo prima di piazzarlo.</div>
         <details class="dz-clear dz-scale"><summary>Dimensione della mappa</summary>
           <label class="dz-row"><span>Scala</span><select id="dz-mscale"><option value="1">1× · 500 m</option><option value="1.5">1,5× · 750 m</option><option value="2">2× · 1 km</option><option value="3">3× · 1,5 km</option><option value="4">4× · 2 km</option></select></label>
           <div class="dz-btns"><button id="dz-mapply">Applica e ricarica</button></div>
@@ -1430,6 +1434,17 @@ function buildUI() {
           <div id="dz-tf"></div>
           <label class="dz-row"><span>Scala uniforme</span><input type="checkbox" id="dz-uni" checked></label>
           <label class="dz-row" id="dz-explrow" style="display:none"><span>È un edificio esplorabile</span><input type="checkbox" id="dz-expl"></label>
+          <div id="dz-role" style="display:none">
+            <label class="dz-check"><input type="checkbox" id="dz-nocol"> No collisione</label>
+            <label class="dz-check"><input type="checkbox" id="dz-pick"> Oggetto raccoglibile</label>
+            <label class="dz-row" id="dz-pickbox" style="display:none"><span>Diventa</span><select id="dz-pickitem"></select></label>
+            <label class="dz-check"><input type="checkbox" id="dz-cont"> È un contenitore</label>
+            <div id="dz-contbox" style="display:none">
+              <label class="dz-check"><input type="checkbox" id="dz-rand"> A caso</label>
+              <div class="dz-help">Se “A caso” è spento, scegli cosa si trova rovistando. Una sola scelta per il raccoglibile; nel contenitore puoi segnarne più di uno.</div>
+              <div class="dz-loot" id="dz-loot"></div>
+            </div>
+          </div>
           <div class="dz-btns"><button id="dz-ground">A terra</button><button id="dz-dup">Duplica</button><button id="dz-focus">Centra (F)</button><button id="dz-del" class="warn">Elimina (Canc)</button></div>
         </div>
     </div>
@@ -1523,6 +1538,80 @@ function buildUI() {
     else { detachExplorable(pr); refreshCol(pr); }
     markDirty();
   };
+  const pickItem = q<HTMLSelectElement>('#dz-pickitem');
+  pickItem.innerHTML = Object.values(ITEMS).map((it) => `<option value="${it.id}">${esc(it.name)}</option>`).join('');
+  const lootBox = q<HTMLElement>('#dz-loot');
+  lootBox.innerHTML = Object.values(ITEMS).map((it) => `<label class="dz-check"><input type="checkbox" data-loot="${it.id}"> ${esc(it.name)}</label>`).join('');
+  const role = () => sel?.model;
+  q<HTMLInputElement>('#dz-nocol').onchange = () => {
+    const pr = role(); if (!pr) return;
+    pr.place.noCol = q<HTMLInputElement>('#dz-nocol').checked;
+    syncPropRole(pr); markDirty();
+  };
+  q<HTMLInputElement>('#dz-pick').onchange = () => {
+    const pr = role(); if (!pr) return;
+    const on = q<HTMLInputElement>('#dz-pick').checked;
+    pr.place.pickup = on;
+    if (on) { pr.place.container = false; pr.place.random = false; if (!pr.place.item) pr.place.item = pickItem.value || 'rope'; }
+    syncPropRole(pr); markDirty(); fillRole();
+  };
+  pickItem.onchange = () => {
+    const pr = role(); if (!pr) return;
+    pr.place.item = pickItem.value;
+    pr.place.pickup = true;
+    markDirty();
+  };
+  q<HTMLInputElement>('#dz-cont').onchange = () => {
+    const pr = role(); if (!pr) return;
+    const on = q<HTMLInputElement>('#dz-cont').checked;
+    pr.place.container = on;
+    if (on) { pr.place.pickup = false; if (pr.place.random == null && !pr.place.lootItems?.length) pr.place.random = true; }
+    syncPropRole(pr); markDirty(); fillRole();
+  };
+  q<HTMLInputElement>('#dz-rand').onchange = () => {
+    const pr = role(); if (!pr) return;
+    pr.place.random = q<HTMLInputElement>('#dz-rand').checked;
+    pr.place.container = true;
+    syncPropRole(pr); markDirty(); fillRole();
+  };
+  lootBox.addEventListener('change', (ev) => {
+    const pr = role(); if (!pr) return;
+    const t = ev.target as HTMLInputElement;
+    if (!t.dataset?.loot) return;
+    const cur = new Set(pr.place.lootItems ?? []);
+    if (t.checked) cur.add(t.dataset.loot); else cur.delete(t.dataset.loot);
+    pr.place.lootItems = [...cur];
+    pr.place.random = false;
+    pr.place.container = true;
+    syncPropRole(pr); markDirty();
+    (q<HTMLInputElement>('#dz-rand')).checked = false;
+  });
+  const prev = document.createElement('div');
+  prev.className = 'dz-prev';
+  prev.innerHTML = '<img alt=""><b></b>';
+  document.body.appendChild(prev);
+  const prevImg = prev.querySelector('img') as HTMLImageElement;
+  const prevName = prev.querySelector('b') as HTMLElement;
+  const showPrev = (btn: HTMLElement) => {
+    const id = btn.dataset.prev; if (!id) return;
+    const src = previewOf(id);
+    if (!src) return;
+    prevImg.src = src;
+    prevName.textContent = (btn.textContent || '').replace(/^\+\s*/, '');
+    const r = btn.getBoundingClientRect();
+    prev.style.display = 'block';
+    const w = 292;
+    prev.style.left = Math.max(8, r.left - w - 8) + 'px';
+    prev.style.top = Math.max(8, Math.min(window.innerHeight - 230, r.top)) + 'px';
+  };
+  root.addEventListener('pointerover', (ev) => {
+    const btn = (ev.target as HTMLElement).closest('button[data-prev]') as HTMLElement | null;
+    if (btn) showPrev(btn);
+  });
+  root.addEventListener('pointerout', (ev) => {
+    const btn = (ev.target as HTMLElement).closest('button[data-prev]');
+    if (btn) prev.style.display = 'none';
+  });
   q('#dz-int').onclick = () => {
     const b = q<HTMLButtonElement>('#dz-int');
     b.classList.toggle('on');
@@ -2033,6 +2122,7 @@ const LIBRARY: { id: string; name: string; file: string; opts: Partial<ModelDef[
   { id: 'lib_roccia2', name: 'Roccia', file: 'assets/models/rock_bare.glb', opts: {}, spin: true },
   { id: 'lib_sacco', name: 'Sacco a pelo', file: 'assets/models/sleeping_bag.glb', opts: { solid: false, pickable: true }, spin: false },
   { id: 'lib_staccionata', name: 'Staccionata', file: 'assets/models/fence.glb', opts: { height: 1 }, spin: false },
+  ...EDITOR_ASSETS.map((a) => ({ id: a.id, name: a.name, file: a.file, opts: (a.height ? { height: a.height } : {}) as Partial<ModelDef['opts']>, spin: false })),
 ];
 function renderBuildings() {
   const box = root.querySelector('#dz-blist') as HTMLElement; if (!box) return;
@@ -2109,7 +2199,35 @@ function applyProxy() {
   sel.set(proxy.matrix.clone()); flushBounds(); sel.record(); markDirty(); fillSel();
   if (sel.done) { const it = sel; clearTimeout(doneT); doneT = window.setTimeout(() => { if (sel === it) it.done?.(); }, 450); }
 }
-  function fillSel() {
+function fillRole() {
+  const box = root.querySelector('#dz-role') as HTMLElement | null;
+  const pr = sel?.model;
+  if (!box) return;
+  box.style.display = pr ? 'block' : 'none';
+  if (!pr) return;
+  const place = pr.place;
+  const pick = root.querySelector('#dz-pick') as HTMLInputElement;
+  const cont = root.querySelector('#dz-cont') as HTMLInputElement;
+  const nocol = root.querySelector('#dz-nocol') as HTMLInputElement;
+  const rand = root.querySelector('#dz-rand') as HTMLInputElement;
+  const contOn = wantsContainer(pr);
+  const pickOn = !contOn && (place.pickup === true || (place.pickup !== false && pr.def.opts.pickable && !pr.def.opts.container));
+  if (document.activeElement !== nocol) nocol.checked = !!place.noCol;
+  if (document.activeElement !== pick) pick.checked = pickOn;
+  if (document.activeElement !== cont) cont.checked = contOn;
+  (root.querySelector('#dz-pickbox') as HTMLElement).style.display = pick.checked ? '' : 'none';
+  (root.querySelector('#dz-contbox') as HTMLElement).style.display = cont.checked ? '' : 'none';
+  const selItem = root.querySelector('#dz-pickitem') as HTMLSelectElement;
+  if (place.item && [...selItem.options].some((o) => o.value === place.item) && document.activeElement !== selItem) selItem.value = place.item;
+  if (document.activeElement !== rand) rand.checked = !!place.random;
+  const chosen = new Set(place.lootItems ?? []);
+  root.querySelectorAll<HTMLInputElement>('#dz-loot input').forEach((el) => {
+    if (document.activeElement === el) return;
+    el.checked = chosen.has(el.dataset.loot || '');
+    el.disabled = !!place.random;
+  });
+}
+function fillSel() {
   if (!sel) return;
   const e = new THREE.Euler().setFromQuaternion(proxy.quaternion, 'YXZ');
   const D = THREE.MathUtils.radToDeg;
