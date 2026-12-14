@@ -215,6 +215,14 @@ function chainVisible(o: THREE.Object3D | null) {
   return true;
 }
 
+/** the truck stays dark until the axe is in hand; only the current step pulses */
+function highlightNow(id: string) {
+  const phase = survivalPhase();
+  if (id === 'FIND_AXE') return phase === 'FIND_AXE';
+  if (id === 'INSPECT_VEHICLE') return phase === 'INSPECT_VEHICLE';
+  return true;
+}
+
 function inSight(h: HL, camera: THREE.Camera, player: THREE.Vector3) {
   if (h.done || !chainVisible(h.root)) return false;
   h.root.updateWorldMatrix(true, false);
@@ -231,7 +239,7 @@ function inSight(h: HL, camera: THREE.Camera, player: THREE.Vector3) {
 export function updateObjectiveHighlights(dt: number, camera: THREE.Camera, player: THREE.Vector3) {
   for (const h of highlights.values()) {
     if (h.done || !h.shells.length) { if (h.mat.opacity !== 0) hide(h); continue; }
-    if (!inSight(h, camera, player)) { hide(h); continue; }
+    if (!highlightNow(h.id) || !inSight(h, camera, player)) { hide(h); continue; }
     h.t += dt;
     let k = 0;
     if (h.phase === 0) {
