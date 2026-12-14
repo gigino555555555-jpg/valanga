@@ -10,7 +10,7 @@ import { angleDiff, clamp, mulberry32 } from './util';
 import { sfx } from './audio';
 import { fires } from './entities';
 import { spots } from './world';
-import { stampSegment, tossClumps, snowStandY, carveMove, bootRadius } from './snowlayer';
+import { stamp, tossClumps } from './snowlayer';
 import { buildWolf, armWolf, stepWolf, directPack, noteWolfDeath, noteWolfHit, dropWolf } from './wolf';
 const R = mulberry32(31);
 export const ACFG: Record<string, any> = {
@@ -484,8 +484,7 @@ export function updateAnimals(dt, player) {
 		a.pos.x = p.x;
 		a.pos.z = p.z;
 		const hop = a.type === "rabbit" && a.speed > .5 ? Math.abs(Math.sin(G.t * 12 + i)) * .25 : 0;
-		const groundBaseY = heightAt(a.pos.x, a.pos.z);
-		a.pos.y = (a.type === "boar" ? snowStandY(a.pos.x, a.pos.z, groundBaseY) : groundBaseY) + hop;
+		a.pos.y = heightAt(a.pos.x, a.pos.z) + hop;
 		a.obj.rotation.y = a.heading;
 		const n = normalAt(a.pos.x, a.pos.z);
 		a.obj.rotation.x = clamp(-(n.z * Math.cos(a.heading) + n.x * Math.sin(a.heading)) * .8, -.4, .4) * 0 + (a.type === "rabbit" && a.speed > .5 ? -Math.sin(G.t * 12 + i) * .2 : 0);
@@ -494,24 +493,10 @@ export function updateAnimals(dt, player) {
 			else a.anim.play("Idle", .3, 1);
 		}
 		// tracks
-		const movedA = Math.hypot(a.pos.x - px, a.pos.z - pz);
-		a.stepD += movedA;
-		if (a.type === "boar") {
-			a.hoofAcc = (a.hoofAcc || 0) + movedA;
-			if (a.hoofAcc >= 0.05 && dist < 50) {
-				a.hoofAcc = 0;
-				a.hoofSide = a.hoofSide ? 0 : 1;
-				const s = a.hoofSide ? 1 : -1;
-				const rx = Math.cos(a.heading), rz = -Math.sin(a.heading);
-				const x1 = a.pos.x + rx * 0.14 * s, z1 = a.pos.z + rz * 0.14 * s;
-				const mark = s > 0 ? a.hoofR : a.hoofL;
-				if (mark) carveMove(mark.x, mark.z, x1, z1, bootRadius(a.pos.x, a.pos.z));
-				const next = { x: x1, z: z1 };
-				if (s > 0) a.hoofR = next; else a.hoofL = next;
-			}
-		} else if (movedA > 0.004 && dist < 50) stampSegment(px, pz, a.pos.x, a.pos.z, .12 * c.scale + .05, .85, true);
+		a.stepD += Math.hypot(a.pos.x - px, a.pos.z - pz);
 		if (a.stepD > .7 * c.scale && dist < 50) {
 			a.stepD = 0;
+			stamp(a.pos.x, a.pos.z, .12 * c.scale + .05, .85);
 			if (a.speed > Math.max(1.8, (c.walk || 1) * 1.45) && snowThick(a.pos.x, a.pos.z) > .14) tossClumps(a.pos.x, a.pos.z, a.heading, 1, .65 + Math.min(.5, a.speed / 5), Math.random() < .5 ? 1 : -1);
 			if (dist < 30 && G.quality > 0) for (let i = 0; i < 2; i++) G.smoke.emit({
 				x: a.pos.x,
@@ -940,9 +925,9 @@ export function updateRaiders(dt, player) {
 		const aiming = gun && r.state === "chase" && r.speed < .3 && r.aim > -1.2;
 		r.anim.play(aiming && r.anim.acts.Aim ? "Aim" : r.speed > 2.5 ? "Jog" : r.speed > .3 ? "Walk" : "Idle", .2, r.speed > 2.5 ? r.speed / 3.6 : r.speed > .3 ? Math.max(.7, r.speed / 1.4) : 1);
 		r.stepD += Math.hypot(r.pos.x - px, r.pos.z - pz);
-		if (Math.hypot(r.pos.x - px, r.pos.z - pz) > 0.004) stampSegment(px, pz, r.pos.x, r.pos.z, .3, .9, false);
 		if (r.stepD > .75) {
 			r.stepD = 0;
+			stamp(r.pos.x, r.pos.z, .3, .9);
 			if (r.speed > 2.2 && snowThick(r.pos.x, r.pos.z) > .14) tossClumps(r.pos.x, r.pos.z, r.heading, 1, .7, Math.random() < .5 ? 1 : -1);
 			G.tracks.add(r.pos.x, r.pos.z, r.heading, 0, .3, .42, .5);
 		}

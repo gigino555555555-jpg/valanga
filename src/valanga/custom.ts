@@ -7,7 +7,7 @@ import { clone as skClone } from 'three/addons/utils/SkeletonUtils.js';
 import { G } from './state';
 import { heightAt, snowThick, waterDepth } from './terrain';
 import { addCircle, resolve, addPoly } from './collide';
-import { surfaceY, stampSegment } from './snowlayer';
+import { surfaceY, stampOval } from './snowlayer';
 import type { Tree } from './world';
 import { addBox, Col } from './collide';
 import { containers, Container } from './entities';
@@ -371,7 +371,7 @@ export function updateProps(dt: number, px: number, pz: number, py: number) {
       if (sp > 0.05) pr.obj.rotation.y += (pr.vel.x * 0.4 - pr.vel.z * 0.2) * dt * 0.3;
       // it ploughs a furrow where it slides
       if (grounded && Math.hypot(p.x - pr.lastStamp.x, p.z - pr.lastStamp.z) > 0.2) {
-        stampSegment(pr.lastStamp.x, pr.lastStamp.z, p.x, p.z, Math.max(0.12, Math.min(f.hx, f.hz) * 0.9), 0.55, true);
+        stampOval(p.x, p.z, sp > 0.05 ? Math.atan2(pr.vel.x, pr.vel.z) : 0, Math.max(f.hx, f.hz) * 0.8, Math.max(f.hx, f.hz) * 0.9, 0.55);
         pr.lastStamp.copy(p);
       }
       pr.still = grounded && sp < 0.05 ? pr.still + dt : 0;

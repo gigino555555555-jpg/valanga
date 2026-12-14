@@ -52,32 +52,6 @@ function hill(x: number, z: number, cx: number, cz: number, r: number, h: number
   const t = smooth(r, 0, d);
   return t * t * h * (0.85 + fbm(x * 0.06 - cz, z * 0.06 + cx, 3) * 0.9);
 }
-/** 0 in the open snow, 1 on a frozen shore or where the valley floor becomes the mountain ring */
-export function groundEdgeMask(x: number, z: number) {
-  const ld = lakeDist(x, z);
-  const shore = 1 - smooth(0, 8, Math.abs(ld));
-  const xd = x / MAPK, zd = z / MAPK;
-  const r = Math.hypot(xd * 0.95, zd);
-  const foot = r > 175 && r < 270 ? smooth(175, 200, r) * (1 - smooth(235, 270, r)) : 0;
-  return shore > foot ? shore : foot;
-}
-function smoothGroundEdges() {
-  const src = H.slice();
-  const wts = [1, 2, 1, 2, 4, 2, 1, 2, 1];
-  for (let j = 1; j < N - 1; j++) {
-    const row = j * N;
-    for (let i = 1; i < N - 1; i++) {
-      const x = -WORLD + i * CELL, z = -WORLD + j * CELL;
-      const m = groundEdgeMask(x, z);
-      if (m < 0.04) continue;
-      let acc = 0, n = 0;
-      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) acc += src[(j + dj) * N + (i + di)] * wts[n++];
-      const avg = acc / 16;
-      const h = src[row + i];
-      H[row + i] = h * (1 - m) + avg * m;
-    }
-  }
-}
 function rawHeight(wx: number, wz: number) {
   // shape in design space (scale 1)
   const x = wx / MAPK, z = wz / MAPK;
@@ -152,7 +126,6 @@ export function buildHeights() {
         if (ld < 1.5) H[j * N + i] = Math.min(H[j * N + i], lv - 0.3 * smooth(1.5, -1, ld));
       }
   }
-  smoothGroundEdges();
 }
 const lakeLv: number[] = [];
 // ---- sculpted ground: H = H0 (generated) + DL (the creator's brush); WL = water level per cell (-1e9 = dry)
@@ -272,30 +245,8 @@ export function floorAt(x: number, z: number) {
   return y;
 }
 const inFloor = (x: number, z: number) => { for (const f of floors) if (x > f.minX - 0.4 && x < f.maxX + 0.4 && z > f.minZ - 0.4 && z < f.maxZ + 0.4) return true; return false; };
-let snowFieldAt: ((x: number, z: number) => number) | null = null;
-/** the static snow heightmap, once LOADING has filled it. null falls back to the analytic cover. */
-export function bindSnowField(fn: ((x: number, z: number) => number) | null) { snowFieldAt = fn; }
 /** continuous snow thickness in metres (0.05 light .. 0.38 deep, up to ~0.95 in wind drifts) */
 export function snowThick(x: number, z: number) {
-  if (snowFieldAt) {
-    let t = snowFieldAt(x, z);
-    if (!Number.isFinite(t)) t = 0;
-    t = clamp(t, 0, 0.95);
-    if (DL.length > 1) {
-      const lf = liftAt(x, z);
-      if (lf > 0.2) t *= 1 - smooth(0.3, 2.4, lf) * 0.85;
-      if (lf < -0.2 && waterDepth(x, z) > 0.02) return 0;
-    }
-    if (roadU.uRoadOn.value) {
-      const r = roadAt(x, z);
-      const road = smooth(0.25, 0.7, r[0]), verge = r[1] * (1 - road);
-      const film = 0.012 + Math.max(0, fbm(x * 0.21 + 3.1, z * 0.21 - 7.7, 2)) * 0.03;
-      t = t * (1 - road) + film * road;
-      t = t * (1 - verge * 0.75) + verge * 0.75 * Math.min(t, 0.05 + film);
-    }
-    if (floors.length && inFloor(x, z)) return 0;
-    return onRiver(x, z) ? 0 : t;
-  }
   const n = fbm(x * 0.03 + 50, z * 0.03 - 20, 3) + (heightAt(x, z) > 8 ? 0.12 : 0) + fbm(x * 0.15, z * 0.15, 2) * 0.05;
   // wind drifts: patches where the snow piles up past the knees
   const dn = fbm(x * 0.02 - 31.7, z * 0.02 + 77.3, 3) + fbm(x * 0.09 + 5, z * 0.09 - 9, 2) * 0.06;

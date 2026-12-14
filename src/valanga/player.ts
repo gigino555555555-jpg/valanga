@@ -22,7 +22,7 @@ import { ripple, waveY, splash } from './water';
 import { gameDelta, TIME_SCALE } from './time';
 import { hookLog, unhookRope, rope, ropeKind } from './rope';
 import { props, takeProp, removeProp, placeKey, takenPlaces } from './custom';
-import { stampOval, stampSegment, trailAt, surfaceY, focusSnow, tossClumps, snowStandY, carveMove, bootRadius } from './snowlayer';
+import { stampOval, trailAt, surfaceY, focusSnow, tossClumps } from './snowlayer';
 import { snowThick } from './terrain';
 import { buildBusy, updateBuild, buildPrimary, buildSecondary, startHutPlacing, hutFire, huts, hutDist } from './build';
 import { pushOutOfWalls, deckAt, pushOutOfFills } from './rockwall';
@@ -52,10 +52,6 @@ export const P: any = {
 	pendingHit: null,
 	stepD: 0,
 	stepSide: 0,
-	bootSide: 0,
-	bootAcc: 0,
-	bootL: null,
-	bootR: null,
 	breathT: 0,
 	noise: 0,
 	axe: null,
@@ -1435,7 +1431,11 @@ function trunkLieY(x, z, dir, len) {
 /** packed print the length of the tree — a rut, not a trench that swallows the log */
 function stampFall(x, z, dir, len, s) {
 	const fx = Math.sin(dir), fz = Math.cos(dir);
-	stampSegment(x, z, x + fx * len, z + fz * len, Math.max(0.28, Math.min(0.42, 0.32 * (s || 1))), 1, true);
+	const mx = x + fx * len * .5, mz = z + fz * len * .5;
+	const th = snowThick(mx, mz);
+	const pd = Math.max(th, .06) * .92;
+	const amount = Math.min(.88, Math.max(.4, Math.min(.22, pd * .9) / pd));
+	stampOval(mx, mz, dir, .34 + s * .4, len * .5, amount);
 }
 /** clods thrown off both sides of the bole the moment it hits the snow */
 function sprayFall(x, z, dir, len) {
@@ -2097,10 +2097,6 @@ export function updatePlayer(dt) {
 				splash(P.pos.x, surf, P.pos.z, 8, 1.1 + Math.min(2, drop * 0.12));
 				if (drop > 1.2) applyFallDamage(drop * 0.35);
 			} else applyFallDamage(drop);
-			if (!onStructure && !swimming) {
-				const groundBaseY = heightAt(P.pos.x, P.pos.z);
-				nextY = snowStandY(P.pos.x, P.pos.z, Math.max(groundBaseY, support));
-			}
 			P.pos.y = nextY;
 		}
 		if (wd > .12 && P.speed > .25) {
@@ -2112,18 +2108,6 @@ export function updatePlayer(dt) {
 		}
 		// footprints + crunch
 		const moved = Math.hypot(P.pos.x - ox, P.pos.z - oz);
-		P.bootAcc = (P.bootAcc || 0) + moved;
-		if (P.bootAcc >= 0.05 && !G.insideB && wd < 0.2) {
-			P.bootAcc = 0;
-			P.bootSide = P.bootSide ? 0 : 1;
-			const side = P.bootSide ? 1 : -1;
-			const rx = Math.cos(P.heading), rz = -Math.sin(P.heading);
-			const x1 = P.pos.x + rx * 0.14 * side, z1 = P.pos.z + rz * 0.14 * side;
-			const mark = side > 0 ? P.bootR : P.bootL;
-			if (mark && mark.on) carveMove(mark.x, mark.z, x1, z1, bootRadius(P.pos.x, P.pos.z));
-			const next = { x: x1, z: z1, on: 1 };
-			if (side > 0) P.bootR = next; else P.bootL = next;
-		}
 		P.stepD += moved;
 		const ph = P.anim.phase, lp = P.lastPhase;
 		P.lastPhase = ph;
@@ -2132,11 +2116,20 @@ export function updatePlayer(dt) {
 		if (gaitOn && (crossL || crossR) || P.stepD > 1.6) {
 			P.stepD = 0;
 			P.stepSide = crossR ? 1 : 0;
-			const side = P.stepSide ? 1 : -1;
-			const fx = Math.sin(P.heading), fz = Math.cos(P.heading);
-			const rx = Math.cos(P.heading), rz = -Math.sin(P.heading);
-			const fxp = P.pos.x + rx * 0.14 * side + fx * 0.05;
-			const fzp = P.pos.z + rz * 0.14 * side + fz * 0.05;
+			const foot = crossR ? P.bones.RightFoot : P.bones.LeftFoot;
+			let fxp, fzp;
+			if (foot) {
+				P.obj.updateMatrixWorld(true);
+				foot.getWorldPosition(_v);
+				fxp = _v.x + Math.sin(P.heading) * .08;
+				fzp = _v.z + Math.cos(P.heading) * .08;
+			} else {
+				const s = P.stepSide ? 1 : -1;
+				fxp = P.pos.x + Math.cos(P.heading) * .14 * s;
+				fzp = P.pos.z - Math.sin(P.heading) * .14 * s;
+			}
+			// boot print: an oval along the walking direction, wider and longer the deeper the snow
+			stampOval(fxp, fzp, P.heading, .075 + Math.min(eff, .6) * .14, .15 + Math.min(eff, .6) * .16, 1);
 			if (eff > .1) tossClumps(fxp, fzp, P.heading, eff > .32 ? 2 : 1, .55 + Math.min(1, P.speed / 5), P.stepSide ? 1 : -1);
 			if (roadAt(fxp, fzp)[0] < .45 && wd < .05) G.tracks.add(fxp, fzp, P.heading, 0, .36, .44, deep / 2);
 			if (!G.insideB) sfx.step(deep / 2);
@@ -2168,7 +2161,11 @@ export function updatePlayer(dt) {
 			}
 		}
 		// in deeper snow the shins plough a channel that opens continuously as the body moves through
-		if (eff > .28 && P.speed > .35 && !G.insideB && Math.random() < dt * 5) tossClumps(P.pos.x, P.pos.z, P.heading, 1, .65 + Math.min(.5, eff), Math.random() < .5 ? 1 : -1);
+		if (eff > .22 && P.speed > .2 && !G.insideB) {
+			const e6 = Math.min(eff, .6);
+			stampOval(P.pos.x, P.pos.z, P.heading, .14 + e6 * .42, .2 + e6 * .3, Math.min(1, (eff - .15) * 2.4) * Math.min(1, P.speed / .6));
+			if (eff > .28 && P.speed > .35 && Math.random() < dt * 5) tossClumps(P.pos.x, P.pos.z, P.heading, 1, .65 + Math.min(.5, eff), Math.random() < .5 ? 1 : -1);
+		}
 		if (eff > .42 && P.speed > .3 && !G.insideB && Math.random() < dt * (G.quality === 0 ? 6 : 16)) {
 			const px = P.pos.x + Math.sin(P.heading) * .45, pz = P.pos.z + Math.cos(P.heading) * .45;
 			G.smoke.emit({

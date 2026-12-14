@@ -4,7 +4,7 @@
 // Only logs near the player are simulated; the others sleep where they lie.
 import * as THREE from 'three';
 import { heightAt, snowThick, waterDepth, waterSurface } from './terrain';
-import { surfaceY, stampSegment, tossClumps } from './snowlayer';
+import { surfaceY, stampOval, tossClumps } from './snowlayer';
 import { resolve, moveCircle, type Circle } from './collide';
 import { logs, Log, containers, Container, pickups } from './entities';
 import { G } from './state';
@@ -56,12 +56,10 @@ function bedAt(self: Log, x: number, z: number, y: number) {
   }
   return { bed, onLog };
 }
-function stampBed(l: Log, b: Body, _amount: number) {
-  void _amount;
+function stampBed(l: Log, b: Body, amount: number) {
   const p = l.obj.position;
-  const dx = Math.cos(b.yaw), dz = -Math.sin(b.yaw);
-  stampSegment(p.x - dx * HL, p.z - dz * HL, p.x + dx * HL, p.z + dz * HL, R, 1, true);
-  if (p.distanceTo(b.lastStamp) > 0.05) stampSegment(b.lastStamp.x, b.lastStamp.z, p.x, p.z, R, 1, true);
+  const h = Math.atan2(Math.cos(b.yaw), -Math.sin(b.yaw));
+  stampOval(p.x, p.z, h, 0.26, HL + 0.45, amount, true);
   b.lastStamp.copy(p);
 }
 
