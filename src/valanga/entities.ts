@@ -6,7 +6,7 @@ import { propModels, makeFireMesh, makePackMesh } from './models';
 import { Grid, ITEMS } from './items';
 import { pbr, addSnowCover, softDot } from './materials';
 import { addCircle, moveCircle, type Circle } from './collide';
-import { spots, grassSpots, trees, pathDist } from './world';
+import { spots, grassSpots, trees, pathDist, sites, spotPose } from './world';
 import { mulberry32 } from './util';
 import type { LightSrc } from './fx';
 import { persistent, surfaceY } from './snowlayer';
@@ -161,7 +161,7 @@ export function spawnLog(x: number, z: number, rot: number) {
 }
 
 // ---------- containers ----------
-export interface Container { name: string; grid: Grid; obj: THREE.Object3D; pos: THREE.Vector3; looted: boolean; col?: Circle; loose: boolean; state: 'ground' | 'hands' | 'bed'; towed?: boolean }
+export interface Container { name: string; grid: Grid; obj: THREE.Object3D; pos: THREE.Vector3; looted: boolean; col?: Circle; loose: boolean; state: 'ground' | 'hands' | 'bed'; towed?: boolean; editId?: string; siteId?: string; local?: THREE.Vector3; localRot?: number; locked?: boolean }
 export const containers: Container[] = [];
 const LOOT: Record<string, [string, number][][]> = {
   cabin: [[['cloth', 3], ['can', 2], ['bandage', 1], ['wire', 1], ['rope', 2]], [['jacket', 1], ['firewood', 2], ['torch', 1], ['water', 1]]],
@@ -172,6 +172,8 @@ const LOOT: Record<string, [string, number][][]> = {
   hut: [[['cloth', 2], ['firewood', 2], ['rope', 1]], [['can', 1], ['bandage', 1]], [['wire', 1], ['scrap', 1], ['rope', 1]], [['water', 1], ['cloth', 1]], [['ammo', 1], ['can', 1]], [['bandage', 1], ['stick', 3]], [['scrap', 1], ['fuel', 1]]],
 };
 const LABEL: Record<string, string> = { cabin: 'Cassa', shack: 'Armadietto', mine: 'Cassa da minatore', camp: 'Bottino dei predoni', cave: 'Resti di un escursionista', hut: 'Cassa', wild: 'Cassa abbandonata' };
+const CRATE_TITLE: Record<string, string> = { cabin: 'Cassa della casa', shack: 'Cassa della baracca', mine: 'Cassa della miniera', camp: 'Cassa del campo', cave: 'Cassa della grotta', hut: 'Cassa della baracca', wild: 'Cassa a terra' };
+export function crateTitle(kind: string) { return CRATE_TITLE[kind] ?? 'Cassa'; }
 export function spawnContainer(kind: string, x: number, z: number, rot = 0) {
   const g = new THREE.Group();
   const cm = propMesh('crate', 0, 1, 0, true);
@@ -210,18 +212,45 @@ export function spawnContainer(kind: string, x: number, z: number, rot = 0) {
   c.col = addCircle(x, z, 0.45 * cargoScale('crates'));
   return c;
 }
+export function removeCrate(c: Container) {
+  c.obj.removeFromParent();
+  if (c.col) c.col.active = false;
+  const i = containers.indexOf(c);
+  if (i >= 0) containers.splice(i, 1);
+}
+/** crates that still belong to a house leave with it; one the editor moved on its own stays */
+export function dropSiteCrates(id: string) {
+  for (const c of [...containers]) if (c.siteId === id && !c.locked && c.state === 'ground') removeCrate(c);
+}
+export function followSite(id: string) {
+  const s = sites.find((x) => x.id === id);
+  if (!s) return;
+  const o = s.obj;
+  const yaw = new THREE.Euler().setFromQuaternion(o.quaternion, 'YXZ').y;
+  const cs = cargoScale('crates');
+  for (const c of containers) {
+    if (c.siteId !== id || c.locked || !c.local || c.state !== 'ground') continue;
+    c.obj.position.copy(c.local).multiply(o.scale).applyQuaternion(o.quaternion).add(o.position);
+    c.obj.rotation.set(0, (c.localRot ?? 0) + yaw, 0);
+    c.obj.scale.set(cs * o.scale.x, cs * o.scale.y, cs * o.scale.z);
+    if (c.col) moveCircle(c.col, c.obj.position.x, c.obj.position.z, 0.45 * Math.max(Math.abs(c.obj.scale.x), Math.abs(c.obj.scale.z)));
+  }
+}
 /** one size for every log, one for every crate, including the ones already in the world */
 export function applyCargoScale() {
   const ls = cargoScale('logs'), cs = cargoScale('crates');
   for (const l of logs) if (l.state !== 'car') l.obj.scale.setScalar(ls);
   for (const c of containers) {
-    if (c.state !== 'bed') c.obj.scale.setScalar(cs);
-    if (c.col) moveCircle(c.col, c.col.x, c.col.z, 0.45 * cs);
+    if (c.state === 'bed' || c.locked) continue;
+    const home = c.siteId ? sites.find((s) => s.id === c.siteId) : undefined;
+    const sc = home?.obj.scale;
+    c.obj.scale.set(cs * (sc?.x ?? 1), cs * (sc?.y ?? 1), cs * (sc?.z ?? 1));
+    if (c.col && c.state === 'ground') moveCircle(c.col, c.obj.position.x, c.obj.position.z, 0.45 * Math.max(Math.abs(c.obj.scale.x), Math.abs(c.obj.scale.z)));
   }
 }
 
 // ---------- fires ----------
-export interface Fire { pos: THREE.Vector3; fuel: number; obj: THREE.Group; light: LightSrc; raider: boolean; logs: THREE.Object3D; t: number; chimney?: boolean; col?: { active: boolean } }
+export interface Fire { pos: THREE.Vector3; fuel: number; obj: THREE.Group; light: LightSrc; raider: boolean; logs: THREE.Object3D; t: number; chimney?: boolean; col?: Circle; editId?: string; locked?: boolean }
 export const fires: Fire[] = [];
 let fireStone: THREE.BufferGeometry, fireLog: THREE.BufferGeometry, fireDisc: THREE.BufferGeometry, fireWood: THREE.Material, fireScorch: THREE.Material, fireRock: THREE.Material;
 function fireBits() {
@@ -359,8 +388,36 @@ export function updateSnares(dt: number) {
 export function populate() {
   const rr = mulberry32(5);
   for (const s of spots) {
-    if (s.kind.startsWith('crate:')) spawnContainer(s.kind.slice(6), s.x, s.z, s.rot ?? 0);
-    else if (s.kind === 'campfire:raider') spawnFire(s.x, s.z, true);
+    if (!s.id) continue;
+    const saved = level.fixtures.find((e) => e.id === s.id);
+    if (saved?.del) continue;
+    const pose = spotPose(s);
+    if (s.kind.startsWith('crate:')) {
+      if (!pose && !saved?.p) continue;
+      const x = pose?.x ?? saved!.p![0], z = pose?.z ?? saved!.p![2], rot = pose?.rot ?? 0;
+      const c = spawnContainer(s.kind.slice(6), x, z, rot);
+      c.obj.position.y = (pose?.y ?? saved!.p![1]) + (pose ? 0.02 : 0);
+      c.editId = s.id;
+      if (s.site != null && s.lx != null && s.ly != null && s.lz != null) {
+        c.siteId = s.site;
+        c.local = new THREE.Vector3(s.lx, s.ly, s.lz);
+        c.localRot = s.lrot ?? 0;
+        const home = sites.find((x) => x.id === s.site);
+        if (home?.obj.visible) {
+          const cs = cargoScale('crates');
+          c.obj.scale.set(cs * home.obj.scale.x, cs * home.obj.scale.y, cs * home.obj.scale.z);
+        }
+      }
+      if (c.col) moveCircle(c.col, c.obj.position.x, c.obj.position.z, 0.45 * Math.max(Math.abs(c.obj.scale.x), Math.abs(c.obj.scale.z)));
+    } else if (s.kind === 'campfire:raider') {
+      if (!pose && !saved?.p) continue;
+      const x = pose?.x ?? saved!.p![0], z = pose?.z ?? saved!.p![2];
+      const f = spawnFire(x, z, true, pose?.rot ?? 0);
+      f.obj.position.y = pose?.y ?? saved!.p![1];
+      f.pos.set(f.obj.position.x, f.obj.position.y, f.obj.position.z);
+      f.light.pos.set(f.pos.x, f.pos.y + 0.9, f.pos.z);
+      f.editId = s.id;
+    }
   }
   // scattered resources
   let n = 0;
@@ -405,6 +462,7 @@ export function populate() {
   spawnPickup('rope', 1, s.x - 6, s.z - 12);
   void near;
   scatterCrates();
+  applyFixtureEdits();
 }
 
 /** crates lying about the valley, away from houses, water, trees and steep ground */
@@ -419,7 +477,32 @@ function scatterCrates() {
     if (trees.some((t) => t.alive && Math.abs(t.x - x) < 3 && Math.abs(t.z - z) < 3)) continue;
     if (containers.some((c) => Math.hypot(c.pos.x - x, c.pos.z - z) < 25)) continue;
     const c = spawnContainer('wild', x, z, rot);
+    c.editId = 'terra:' + Math.round(x) + ':' + Math.round(z);
     c.obj.position.y = heightAt(x, z) + 0.02 + Math.min(snowThick(x, z), 0.2) * 0.5;
     n++;
+  }
+}
+function applyFixtureEdits() {
+  if (!level.fixtures?.length) return;
+  const by = new Map(level.fixtures.map((e) => [e.id, e]));
+  for (const c of [...containers]) {
+    if (!c.editId) continue;
+    const e = by.get(c.editId); if (!e) continue;
+    if (e.del) { removeCrate(c); continue; }
+    c.locked = true;
+    if (e.p) c.obj.position.fromArray(e.p);
+    if (e.q) c.obj.quaternion.fromArray(e.q);
+    if (e.s) c.obj.scale.fromArray(e.s);
+    if (c.col) moveCircle(c.col, c.obj.position.x, c.obj.position.z, 0.45 * Math.max(Math.abs(c.obj.scale.x), Math.abs(c.obj.scale.z)));
+  }
+  for (const f of [...fires]) {
+    if (!f.editId) continue;
+    const e = by.get(f.editId); if (!e) continue;
+    if (e.del) { retireFire(f); continue; }
+    f.locked = true;
+    if (e.p) { f.obj.position.fromArray(e.p); f.pos.copy(f.obj.position); f.light.pos.copy(f.obj.position); f.light.pos.y += 0.9; }
+    if (e.q) f.obj.quaternion.fromArray(e.q);
+    if (e.s) f.obj.scale.fromArray(e.s);
+    if (f.col) moveCircle(f.col, f.obj.position.x, f.obj.position.z, 0.5 * Math.max(Math.abs(f.obj.scale.x), Math.abs(f.obj.scale.z)));
   }
 }

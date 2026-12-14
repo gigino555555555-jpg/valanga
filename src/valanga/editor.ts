@@ -5,7 +5,7 @@ import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { G, notify } from './state';
 import { heightAt, snowThick } from './terrain';
 import { trees, treeAssets, Chunked, Tree, layers, stumpMesh, sites, syncSite, type MapSite } from './world';
-import { logs, Log, makeLogMesh, makeCrateVisual, applyCargoScale } from './entities';
+import { logs, Log, makeLogMesh, makeCrateVisual, applyCargoScale, containers, fires, followSite, dropSiteCrates, removeCrate, retireFire, crateTitle, type Container, type Fire } from './entities';
 import { beginRoad, extendRoad, endRoad, eraseRoads, undoRoad, clearRoads, ROAD_TYPES, onRoadsChanged } from './roads';
 import { repaintMinimap } from './minimap';
 import { addWall, removeWall, syncWall, wallAxes } from './rockwall';
@@ -17,9 +17,9 @@ import { ITEMS } from './items';
 import { EDITOR_ASSETS, previewOf } from './mapassets';
 import { BUILDING_GROUPS, BUILDING_LIB, attachExplorable, detachExplorable, refreshBuildingCut, setEditorInterior } from './buildings';
 import { surfaceY } from './snowlayer';
-import { addCircle } from './collide';
+import { addCircle, moveCircle } from './collide';
 import { inp } from './input';
-import { level, adopt, snapshot, readStore, writeStore, PRESET_KEYS, PresetKey, LightPreset, defaultLight, defaultPost, PostLook, TreeEdit, TreeAdd, PropEdit, ModelDef, ModelPlace, defaultOpts, EntPlace, EntKind, ENT_KINDS, defaultPackFit, RIFLE_BONES, ARM_BONES, TORSO_BONES, cargoScale, BED_LOGS, BED_CRATES, type VehicleSpawn, type RockWall } from './leveldata';
+import { level, adopt, snapshot, readStore, writeStore, PRESET_KEYS, PresetKey, LightPreset, defaultLight, defaultPost, PostLook, TreeEdit, TreeAdd, PropEdit, ModelDef, ModelPlace, defaultOpts, EntPlace, EntKind, ENT_KINDS, defaultPackFit, RIFLE_BONES, ARM_BONES, TORSO_BONES, cargoScale, BED_LOGS, BED_CRATES, type VehicleSpawn, type RockWall, type FixtureEdit } from './leveldata';
 import { P, poseIdleForPack, setPackEditing, setPackPreview, touchPack, commitPackFit, movePackBone, applyPackFit, exitCar, seatForVehicleTest, giveItem, setHeld, setRifleEditing, setRiflePreview, showRifleClip, stepRifleEditor, rememberRifleGrip, commitRifleGrips, readRifleGrip, moveRifleBone, resetRifleGrip, rifleEditorClip, setRiflePaused, rememberArmBone, clearArmPose, setArmFreeze, armFreezeState, releaseEditorWeapon, riflePreviewOn, poseYawDeg, setPoseYaw } from './player';
 import { fitWeapon, fitAnim, useFit, placeEnemy, clearEnemy, copyCurrentPose, pasteCurrentPose, resetAnimPose } from './fitbridge';
 import { clipNames } from './gear';
@@ -148,9 +148,9 @@ function recordDelete(t: Tree) {
 
 // ---------------------------------------------------------------- items (anything on the map that can be picked)
 interface Item {
-  kind: 'tree' | 'log' | 'stump' | 'rock' | 'bush' | 'grass' | 'model' | 'ent' | 'axe' | 'wall' | 'site';
+  kind: 'tree' | 'log' | 'stump' | 'rock' | 'bush' | 'grass' | 'model' | 'ent' | 'axe' | 'wall' | 'site' | 'crate' | 'fire';
   name: string; r0: number; // ring size per metre of scale
-  tree?: Tree; note?: string; ent?: EntPlace; wall?: RockWall; model?: Prop; done?: () => void;
+  tree?: Tree; note?: string; ent?: EntPlace; wall?: RockWall; model?: Prop; site?: MapSite; crate?: Container; fire?: Fire; done?: () => void;
   get(m: THREE.Matrix4): THREE.Matrix4; set(m: THREE.Matrix4): void; record(): void; del(): void; gy(x: number, z: number): number;
 }
 const treeItem = (t: Tree): Item => ({
@@ -215,10 +215,10 @@ const wallItem = (w: RockWall): Item => ({
   gy: (x, z) => heightAt(x, z),
 });
 const siteItem = (s: MapSite): Item => ({
-  kind: 'site', name: s.name, r0: 2.4,
-  note: '1 sposta, 2 ruota, 3 scala. Eliminarlo lo toglie dal mondo. Salva il mondo per tenerlo così in ogni partita.',
+  kind: 'site', name: s.name, site: s, r0: 2.4,
+  note: '1 sposta, 2 ruota, 3 scala. Le casse che stanno dentro seguono la casa, finché non le sposti da sole. Eliminarla toglie anche quelle casse. Salva il mondo per tenerla così in ogni partita.',
   get: (m) => m.compose(s.obj.position, s.obj.quaternion, s.obj.scale),
-  set: (m) => { m.decompose(s.obj.position, s.obj.quaternion, s.obj.scale); syncSite(s); },
+  set: (m) => { m.decompose(s.obj.position, s.obj.quaternion, s.obj.scale); syncSite(s); followSite(s.id); },
   record: () => {
     let e = level.sites.find((x) => x.id === s.id);
     if (!e) { e = { id: s.id }; level.sites.push(e); }
@@ -230,6 +230,60 @@ const siteItem = (s: MapSite): Item => ({
     if (!e) { e = { id: s.id }; level.sites.push(e); }
     e.del = true; delete e.p; delete e.q; delete e.s;
     syncSite(s);
+    dropSiteCrates(s.id);
+  },
+  gy: (x, z) => heightAt(x, z),
+});
+function fixtureOf(id: string): FixtureEdit {
+  if (!level.fixtures) level.fixtures = [];
+  let e = level.fixtures.find((x) => x.id === id);
+  if (!e) { e = { id }; level.fixtures.push(e); }
+  return e;
+}
+const crateItem = (c: Container): Item => ({
+  kind: 'crate', name: crateTitle(c.name), crate: c, r0: 0.7,
+  note: c.siteId && !c.locked
+    ? 'Sta con la casa. Se sposti la casa, la cassa la segue. Se la sposti, la ruoti o la scali tu, resta dove la metti. Salva il mondo per tenerla.'
+    : '1 sposta, 2 ruota, 3 scala. Eliminarla la toglie dal mondo. Salva il mondo per tenerla così in ogni partita.',
+  get: (m) => m.compose(c.obj.position, c.obj.quaternion, c.obj.scale),
+  set: (m) => {
+    m.decompose(c.obj.position, c.obj.quaternion, c.obj.scale);
+    if (c.col) moveCircle(c.col, c.obj.position.x, c.obj.position.z, 0.45 * Math.max(Math.abs(c.obj.scale.x), Math.abs(c.obj.scale.z)));
+  },
+  record: () => {
+    c.locked = true;
+    const e = fixtureOf(c.editId || ('cassa:' + c.pos.x.toFixed(1) + ':' + c.pos.z.toFixed(1)));
+    c.editId = e.id;
+    delete e.del; e.p = arr(c.obj.position); e.q = arr(c.obj.quaternion); e.s = arr(c.obj.scale);
+  },
+  del: () => {
+    c.locked = true;
+    const e = fixtureOf(c.editId || ('cassa:' + c.pos.x.toFixed(1) + ':' + c.pos.z.toFixed(1)));
+    c.editId = e.id;
+    e.del = true; delete e.p; delete e.q; delete e.s;
+    removeCrate(c);
+  },
+  gy: (x, z) => c.siteId && !c.locked ? c.obj.position.y : heightAt(x, z) + 0.05,
+});
+const fireItem = (f: Fire): Item => ({
+  kind: 'fire', name: f.raider ? 'Falò dei nemici' : 'Falò', fire: f, r0: 1.1,
+  note: '1 sposta, 2 ruota, 3 scala. La luce segue il falò. Eliminarlo lo spegne per ogni partita. Salva il mondo per tenerlo così.',
+  get: (m) => m.compose(f.obj.position, f.obj.quaternion, f.obj.scale),
+  set: (m) => {
+    m.decompose(f.obj.position, f.obj.quaternion, f.obj.scale);
+    f.pos.copy(f.obj.position);
+    f.light.pos.copy(f.obj.position); f.light.pos.y += 0.9;
+    if (f.col) moveCircle(f.col, f.obj.position.x, f.obj.position.z, 0.5 * Math.max(Math.abs(f.obj.scale.x), Math.abs(f.obj.scale.z)));
+  },
+  record: () => {
+    if (!f.editId) return;
+    f.locked = true;
+    const e = fixtureOf(f.editId);
+    delete e.del; e.p = arr(f.obj.position); e.q = arr(f.obj.quaternion); e.s = arr(f.obj.scale);
+  },
+  del: () => {
+    if (f.editId) { const e = fixtureOf(f.editId); e.del = true; delete e.p; delete e.q; delete e.s; }
+    retireFire(f);
   },
   gy: (x, z) => heightAt(x, z),
 });
@@ -383,6 +437,7 @@ export function toggle(force?: boolean) {
     if (mainTab === 'pack') enterPackEdit();
     else if (mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy') enterRifleEdit();
     else if (mainTab === 'vehicle') enterVehicleEdit();
+    renderWorldList();
     if (isTestDrive()) status('Prova ancora attiva: chiudi l\'editor e premi E per risalire. Fine prova la annulla.');
   } else {
     camera.far = 700; camera.updateProjectionMatrix();
@@ -544,10 +599,41 @@ function onUp(e: PointerEvent) {
     if (g) { select(null); if (deckTool) placeDeck(g.x, g.z); else placeRockWall(g.x, g.z); }
   }
 }
+const raycaster = new THREE.Raycaster();
+const _ndc = new THREE.Vector2();
+/** click the real mesh: a house wall, a tent, a crate, not a stick through the middle */
+function meshPick(cx: number, cy: number): { dist: number; mk: () => Item } | null {
+  const rect = dom.getBoundingClientRect();
+  if (rect.width < 1 || rect.height < 1) return null;
+  _ndc.set(((cx - rect.left) / rect.width) * 2 - 1, -((cy - rect.top) / rect.height) * 2 + 1);
+  raycaster.setFromCamera(_ndc, camera);
+  raycaster.far = dbg.dist * 4 + 160;
+  const roots: THREE.Object3D[] = [];
+  const owner = new Map<THREE.Object3D, () => Item>();
+  const add = (o: THREE.Object3D | undefined | null, mk: () => Item) => {
+    if (!o || !o.visible) return;
+    roots.push(o); owner.set(o, mk);
+  };
+  for (const s of sites) if (s.obj.visible) add(s.obj, () => siteItem(s));
+  for (const c of containers) if (c.editId && c.state === 'ground' && c.obj.visible) add(c.obj, () => crateItem(c));
+  for (const f of fires) if (f.editId && f.fuel > 0 && f.obj.visible) add(f.obj, () => fireItem(f));
+  for (const pr of props) if (pr.obj.visible) add(pr.obj, () => modelItem(pr));
+  for (const e of level.ents) add(liveOf(e)?.house?.b.group, () => entItem(e));
+  if (!roots.length) return null;
+  const hits = raycaster.intersectObjects(roots, true);
+  for (const hit of hits) {
+    if (!hit.object.visible) continue;
+    let o: THREE.Object3D | null = hit.object;
+    while (o && !owner.has(o)) o = o.parent;
+    if (!o) continue;
+    return { dist: hit.distance, mk: owner.get(o)! };
+  }
+  return null;
+}
 function pick(cx: number, cy: number) {
   const r = dom.getBoundingClientRect();
   const W = r.width, H = r.height;
-  let best: (() => Item) | null = null, bd = 1e9;
+  let best: (() => Item) | null = null, bd = 1e9, bestCam = 1e9, bestPx = 1e9;
   const a = new THREE.Vector3(), b = new THREE.Vector3();
   const fovK = H / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2));
   const reach = dbg.dist * 2 + 40;
@@ -563,21 +649,12 @@ function pick(cx: number, cy: number) {
     const u = THREE.MathUtils.clamp(((cx - sx) * vx + (cy - sy) * vy) / L2, 0, 1);
     const d = Math.hypot(sx + vx * u - cx, sy + vy * u - cy);
     const tol = Math.max(10, rad * fovK / Math.max(1, dist));
-    if (d < tol) { const score = d / tol + a.z * 0.5 + bias; if (score < bd) { bd = score; best = mk; } }
+    if (d < tol) { const score = d / tol + a.z * 0.5 + bias; if (score < bd) { bd = score; best = mk; bestCam = dist; bestPx = d; } }
   };
   for (const w of level.walls) {
     if (!near(w.x, w.z, 20)) continue;
     const a = wallAxes(w);
     consider(w.x, w.y, w.z, w.x + a.ux * w.h, w.y + a.uy * w.h, w.z + a.uz * w.h, Math.max(1.1, w.w * 0.5), -0.16, () => wallItem(w));
-  }
-  for (const s of sites) {
-    const p = s.obj.position;
-    if (!s.obj.visible || !near(p.x, p.z, 40)) continue;
-    _box.setFromObject(s.obj);
-    if (_box.isEmpty()) continue;
-    const cx = (_box.min.x + _box.max.x) / 2, cz = (_box.min.z + _box.max.z) / 2;
-    const rad = Math.max(1.3, Math.max(_box.max.x - _box.min.x, _box.max.z - _box.min.z) * 0.5);
-    consider(cx, _box.min.y + 0.15, cz, cx, Math.max(_box.max.y, _box.min.y + 1.2), cz, rad, s.building ? -0.1 : -0.05, () => siteItem(s));
   }
   for (const t of trees) {
     if (!t.alive || !near(t.x, t.z)) continue;
@@ -625,6 +702,8 @@ function pick(cx: number, cy: number) {
       }
     }
   });
+  const ray = meshPick(cx, cy);
+  if (ray && !(best && bestPx < 16 && bestCam < ray.dist - 0.25)) best = ray.mk;
   select(best ? (best as () => Item)() : null);
 }
 function select(it: Item | null) {
@@ -652,6 +731,7 @@ function select(it: Item | null) {
   fillRole();
   if (wallTool) renderWallList();
   if (deckTool) renderDeckList();
+  renderWorldList();
 }
 function gizmoAxes() {
   const wall = sel?.kind === 'wall';
@@ -732,6 +812,44 @@ function delSel() {
   const it = sel; select(null);
   it.del(); markDirty();
   if (it.ent) renderEntList();
+  renderWorldList();
+}
+function renderWorldList() {
+  const box = root?.querySelector('#dz-fixrows') as HTMLElement | null;
+  if (!box) return;
+  type Row = { k: 'site' | 'crate' | 'fire' | 'ent'; id: string; name: string; on: boolean; x: number; z: number };
+  const rows: Row[] = [];
+  for (const s of sites) if (s.obj.visible) rows.push({ k: 'site', id: s.id, name: s.name, on: sel?.site === s, x: s.obj.position.x, z: s.obj.position.z });
+  for (const e of level.ents) if (e.k === 'house') rows.push({ k: 'ent', id: e.id, name: e.name, on: sel?.ent === e, x: e.p[0], z: e.p[2] });
+  let far = 0;
+  for (const c of containers) {
+    if (!c.editId || c.state !== 'ground' || !c.obj.visible) continue;
+    if (c.name === 'wild' && Math.hypot(c.pos.x - dbg.target.x, c.pos.z - dbg.target.z) > 90) { far++; continue; }
+    rows.push({ k: 'crate', id: c.editId, name: crateTitle(c.name), on: sel?.crate === c, x: c.pos.x, z: c.pos.z });
+  }
+  for (const f of fires) if (f.editId && f.fuel > 0) rows.push({ k: 'fire', id: f.editId, name: f.raider ? 'Falò dei nemici' : 'Falò', on: sel?.fire === f, x: f.pos.x, z: f.pos.z });
+  rows.sort((a, b) => Math.hypot(a.x - dbg.target.x, a.z - dbg.target.z) - Math.hypot(b.x - dbg.target.x, b.z - dbg.target.z));
+  if (!rows.length) { box.innerHTML = '<div class="dz-help">Niente qui vicino. Avvicinati, oppure clicca l\'oggetto nel mondo.</div>'; return; }
+  box.innerHTML = rows.map((row) => `<div class="dz-ver ${row.on ? 'on' : ''}"><span>${esc(row.name)}</span><button data-fk="${row.k}" data-fid="${esc(row.id)}">Scegli</button><button data-fkx="${row.k}" data-fidx="${esc(row.id)}" class="warn">✕</button></div>`).join('')
+    + (far ? `<div class="dz-help">${far} casse più lontane: avvicinati, o cliccale nel mondo.</div>` : '');
+  const take = (kind: string, id: string): Item | null => {
+    if (kind === 'site') { const s = sites.find((x) => x.id === id && x.obj.visible); return s ? siteItem(s) : null; }
+    if (kind === 'crate') { const c = containers.find((x) => x.editId === id); return c ? crateItem(c) : null; }
+    if (kind === 'fire') { const f = fires.find((x) => x.editId === id); return f ? fireItem(f) : null; }
+    if (kind === 'ent') { const e = level.ents.find((x) => x.id === id); return e ? entItem(e) : null; }
+    return null;
+  };
+  box.querySelectorAll<HTMLButtonElement>('button[data-fid]').forEach((b) => (b.onclick = () => {
+    const it = take(b.dataset.fk || '', b.dataset.fid || ''); if (!it) return;
+    select(it); focusSel();
+  }));
+  box.querySelectorAll<HTMLButtonElement>('button[data-fidx]').forEach((b) => (b.onclick = () => {
+    const it = take(b.dataset.fkx || '', b.dataset.fidx || ''); if (!it) return;
+    if ((it.site && sel?.site === it.site) || (it.crate && sel?.crate === it.crate) || (it.fire && sel?.fire === it.fire) || (it.ent && sel?.ent === it.ent)) select(null);
+    it.del(); markDirty();
+    if (it.ent) renderEntList();
+    renderWorldList();
+  }));
 }
 function placeNew(type: 'pine' | 'dead' | 'poplar', from?: Tree) {
   if (type === 'poplar') type = 'pine';
@@ -1295,7 +1413,8 @@ function buildUI() {
           <div class="dz-btns"><button id="dz-clear" class="warn">Svuota</button><button id="dz-unclear">Ripristina elementi</button></div>
           <div class="dz-help">Alberi, cespugli, case, tende e tutto quello che selezioni resta. Salva il mondo e rimane in ogni partita.</div>
         </details>
-        <div id="dz-nosel" class="dz-help">Nessun elemento scelto: clicca un albero, un cespuglio, una casa, una tenda, una roccia o un ciuffo d'erba.</div>
+        <div id="dz-nosel" class="dz-help">Nessun elemento scelto. Clicca una casa, una tenda, una cassa, un albero o una roccia. 1 sposta, 2 ruota, 3 scala, Canc elimina.</div>
+        <details class="dz-clear" id="dz-fixlist"><summary>Case, tende, casse e falò</summary><div id="dz-fixrows"></div></details>
       </section>
       <section data-p="models" style="display:none">
         <div class="dz-drop" id="dz-drop">Trascina qui un file <b>.glb</b><br><button id="dz-glbpick">Scegli file…</button><input type="file" id="dz-glb" accept=".glb,model/gltf-binary" multiple style="display:none"></div>
@@ -1454,7 +1573,7 @@ function buildUI() {
         <div class="dz-btns"><button id="dz-spawn" class="main">Il giocatore parte da questo punto</button></div>
         ${row('Nome versione', '<input type="text" id="dz-vname" placeholder="es. bosco a nord">')}
         <div class="dz-btns"><button id="dz-save" class="main">💾 Salva il mondo</button></div>
-        <div class="dz-help">Salva luci, effetti, terreno, pareti rocciose, strade, erba, alberi, modelli, la partenza del giocatore, l'aggancio dello zaino, gli agganci del fucile, la posizione del veicolo, i posti sul cassone e tutto quello che hai piazzato. Quel salvataggio è il mondo con cui parte ogni partita nuova, anche dopo aver chiuso la pagina, e viene caricato sul repository GitHub valanga.</div>
+        <div class="dz-help">Salva luci, effetti, terreno, pareti rocciose, strade, erba, alberi, case, tende, casse, falò, modelli, la partenza del giocatore, l'aggancio dello zaino, gli agganci del fucile, la posizione del veicolo, i posti sul cassone e tutto quello che hai spostato, ruotato, scalato o eliminato. Quel salvataggio è il mondo con cui parte ogni partita nuova, anche dopo aver chiuso la pagina, e viene caricato sul repository GitHub valanga.</div>
         <div class="dz-btns"><button id="dz-export">⬇ Esporta (copia)</button><button id="dz-import">⬆ Importa file</button><button id="dz-build">Ricarica l'ultimo salvataggio</button></div>
         <input type="file" id="dz-file" accept=".json,application/json" style="display:none">
         <div id="dz-vers"></div>
@@ -1520,6 +1639,7 @@ function buildUI() {
   root.querySelectorAll<HTMLElement>('button[data-lib]').forEach((b) => (b.onclick = () => void placeLib(b.dataset.lib!)));
   root.querySelectorAll<HTMLElement>('.dz-mode button').forEach((b) => (b.onclick = () => setMode(b.dataset.m as 'translate')));
   q('#dz-del').onclick = delSel;
+  root.querySelector('#dz-fixlist')?.addEventListener('toggle', () => renderWorldList());
   (q<HTMLSelectElement>('#dz-mscale')).value = String(level.mapScale);
   q('#dz-mapply').onclick = () => {
     const k = parseFloat((q<HTMLSelectElement>('#dz-mscale')).value);
@@ -1533,6 +1653,8 @@ function buildUI() {
     for (const a of level.models.placed) a.p = [(a.p[0] ?? 0) * f, null, (a.p[2] ?? 0) * f];
     for (const e of level.ents) { e.p[0] = +(e.p[0] * f).toFixed(2); e.p[2] = +(e.p[2] * f).toFixed(2); }
     for (const w of level.walls) { w.x = +(w.x * f).toFixed(2); w.z = +(w.z * f).toFixed(2); }
+    for (const s of level.sites) if (s.p) { s.p[0] = +(s.p[0] * f).toFixed(2); s.p[2] = +(s.p[2] * f).toFixed(2); }
+    for (const s of level.fixtures ?? []) if (s.p) { s.p[0] = +(s.p[0] * f).toFixed(2); s.p[2] = +(s.p[2] * f).toFixed(2); }
     if (level.vehicle) { level.vehicle.x = +(level.vehicle.x * f).toFixed(2); level.vehicle.z = +(level.vehicle.z * f).toFixed(2); }
     level.trees.edits = []; level.props.edits = [];
     level.mapScale = k;
