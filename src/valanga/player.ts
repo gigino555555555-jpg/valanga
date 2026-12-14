@@ -1453,11 +1453,10 @@ function settleCrown(outer, uu) {
 	outer.position.set(down.x, down.y, down.z).multiplyScalar(.48 * s * uu);
 }
 function buildFelled(g, poplar, s, axis, uu) {
-	const parts = poplar
-		? (treeAssets.popTrunk ? { t: treeAssets.popTrunk, tm: treeAssets.popTrunkMat, l: treeAssets.popLeaf, lm: treeAssets.popLeafMat } : null)
-		: (treeAssets.pineTrunk ? { t: treeAssets.pineTrunk, tm: treeAssets.pineTrunkMat, l: treeAssets.pineLeaf, lm: treeAssets.pineLeafMat } : null);
+	const pine = treeAssets.pineTrunk ? { t: treeAssets.pineTrunk, tm: treeAssets.pineTrunkMat, l: treeAssets.pineLeaf, lm: treeAssets.pineLeafMat } : null;
+	const parts = (poplar && treeAssets.popTrunk ? { t: treeAssets.popTrunk, tm: treeAssets.popTrunkMat, l: treeAssets.popLeaf, lm: treeAssets.popLeafMat } : null) || pine;
 	if (!parts) {
-		const f = new THREE.Mesh(poplar ? treeAssets.poplar : treeAssets.foliage, stillFoliage(poplar ? treeAssets.pMat : treeAssets.fMat));
+		const f = new THREE.Mesh(treeAssets.foliage, stillFoliage(treeAssets.fMat));
 		f.scale.setScalar(s);
 		f.castShadow = true;
 		g.add(f);

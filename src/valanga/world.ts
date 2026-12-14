@@ -10,6 +10,21 @@ import { applyFoliageWind } from './foliagewind';
 
 const R = mulberry32(777);
 const CH = 60;
+function bindLeafDepth(mesh: THREE.InstancedMesh, mats: THREE.Material | THREE.Material[]) {
+  const list = Array.isArray(mats) ? mats : [mats];
+  const leaf = list.find((m) => m.userData?.leafDepth);
+  const depth = leaf?.userData?.leafDepth as THREE.MeshDepthMaterial | undefined;
+  if (!depth) return;
+  mesh.customDepthMaterial = depth;
+  mesh.onBeforeShadow = (_r, _o, _c, _sc, _g, depthMaterial, group) => {
+    const index = (group as { materialIndex?: number } | null)?.materialIndex ?? 0;
+    const custom = list[index]?.userData?.leafDepth as THREE.MeshDepthMaterial | undefined;
+    if (!(depthMaterial instanceof THREE.MeshDepthMaterial)) return;
+    depthMaterial.map = custom?.map ?? null;
+    depthMaterial.alphaMap = custom?.alphaMap ?? null;
+    depthMaterial.alphaTest = custom?.alphaTest ?? 0;
+  };
+}
 /** Instances bucketed into world chunks so off-screen chunks are frustum culled. */
 export class Chunked {
   buckets = new Map<string, THREE.Matrix4[]>();
@@ -38,12 +53,14 @@ export class Chunked {
       parent.add(im);
       this.meshes.set(k, im);
       if (this.depthMat) im.customDepthMaterial = this.depthMat;
+      bindLeafDepth(im, this.mat);
       if (this.lod) {
         // the full model stays in `meshes` (every edit goes through it); the light copy reads the very same matrices
         const lo = new THREE.InstancedMesh(this.lod, this.mat, list.length);
         lo.instanceMatrix = im.instanceMatrix;
         lo.castShadow = this.shadow; lo.receiveShadow = true;
         if (this.depthMat) lo.customDepthMaterial = this.depthMat;
+        bindLeafDepth(lo, this.mat);
         lo.computeBoundingSphere(); lo.visible = false;
         parent.add(lo);
         const [ix, iz] = k.split(',').map(Number);
@@ -51,15 +68,20 @@ export class Chunked {
       }
     }
   }
-  /** full model within `r` metres of (x,z), the light one beyond */
-  updateLod(x: number, z: number, r: number) {
-    const half = this.ch * 0.5;
+  /** full model when the camera frames the chunk, the light copy otherwise */
+  updateLod(fr: THREE.Frustum | null) {
+    const sph = Chunked.sph;
     for (const e of this.lodMeshes) {
-      const dx = Math.max(0, Math.abs(x - e.cx) - half), dz = Math.max(0, Math.abs(z - e.cz) - half);
-      const near = Math.hypot(dx, dz) < r;
-      if (e.hi.visible !== near) { e.hi.visible = near; e.lo.visible = !near; }
+      let framed = true;
+      if (fr) {
+        sph.center.set(e.cx, 9, e.cz);
+        sph.radius = this.ch * 0.8;
+        framed = fr.intersectsSphere(sph);
+      }
+      if (e.hi.visible !== framed) { e.hi.visible = framed; e.lo.visible = !framed; }
     }
   }
+  private static sph = new THREE.Sphere();
   hide(ref: { k: string; i: number }) {
     const im = this.meshes.get(ref.k);
     if (!im) return;
@@ -191,8 +213,13 @@ totalEmissiveRadiance += uSunCol * step(0.985, fh(floor(vFP * 9.0))) * isSnow * 
 export interface Tree { x: number; z: number; s: number; hp: number; maxHp: number; alive: boolean; dead: boolean; kind?: 'poplar'; col: Circle; refs: { c: Chunked; r: { k: string; i: number } }[]; h: number }
 export const trees: Tree[] = [];
 const treeLods: Chunked[] = [];
-/** trees near the player are the full model; far ones a lighter copy (called every frame, cheap) */
-export function updateTreeLod(x: number, z: number) { for (const c of treeLods) c.updateLod(x, z, 28); }
+const treeLodFrustum = new THREE.Frustum();
+const treeLodProj = new THREE.Matrix4();
+/** trees the camera frames stay the authored model; the rest use the light copy */
+export function updateTreeLod(cam?: THREE.Camera) {
+  const fr = cam ? treeLodFrustum.setFromProjectionMatrix(treeLodProj.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse)) : null;
+  for (const c of treeLods) c.updateLod(fr);
+}
 export let stumpMesh: THREE.InstancedMesh;
 let stumpCount = 0;
 /** whole layers the editor can clear */
@@ -329,60 +356,6 @@ export function buildVegetation(scene: THREE.Scene) {
     trees.push(tr);
   }
   cF.build(scene); cD.build(scene);
-  // poplars: own seed, so the pines stay exactly where they were. Same wind and snow as a living pine.
-  {
-    const pop = packParts(propParts.poplar);
-    const popLo = packParts(propLodParts.poplar);
-    if (pop) {
-      applyFoliageWind(pop.mat, 'pine', pop.geo);
-      splitBole(propParts.poplar, 'pop');
-      treeAssets.poplar = pop.geo; treeAssets.pMat = pop.mat;
-      const cP = new Chunked(pop.geo, pop.mat, true, 30);
-      if (popLo && popLo.geo !== pop.geo) { cP.lod = popLo.geo; treeLods.push(cP); }
-      const Rp = mulberry32(424242);
-      const cell = 4;
-      const buckets = new Map<number, { x: number; z: number }[]>();
-      const put = (x: number, z: number) => { const k = (Math.floor(x / cell) + 8000) * 40000 + Math.floor(z / cell) + 8000; let b = buckets.get(k); if (!b) buckets.set(k, (b = [])); b.push({ x, z }); };
-      const crowded = (x: number, z: number) => {
-        const cx = Math.floor(x / cell), cz = Math.floor(z / cell);
-        for (let ix = -1; ix <= 1; ix++) for (let iz = -1; iz <= 1; iz++) {
-          const b = buckets.get((cx + ix + 8000) * 40000 + (cz + iz + 8000));
-          if (!b) continue;
-          for (const p of b) if ((p.x - x) * (p.x - x) + (p.z - z) * (p.z - z) < 5.3) return true;
-        }
-        return false;
-      };
-      for (const t of trees) put(t.x, t.z);
-      const POP_MAX = TREE_MAX;
-      let n = 0, guard = 0;
-      while (n < POP_MAX && guard++ < 160000 * K2) {
-        const x = (Rp() * 2 - 1) * 330 * MAPK, z = (Rp() * 2 - 1) * 330 * MAPK;
-        const r = Math.hypot(x, z);
-        if (r > 335 * MAPK) continue;
-        const dens = fbm(x * 0.012 / Math.sqrt(MAPK) + 9.2, z * 0.012 / Math.sqrt(MAPK) + 4.4, 3) + 0.15 + (r > PLAY ? 0.25 : 0);
-        if (Rp() > smooth(-0.1, 0.25, dens)) continue;
-        if (!clearOfPOI(x, z, 3)) continue;
-        if (pathDist(x, z) < 3 && r < PLAY) continue;
-        const h = heightAt(x, z);
-        if (h > 70) continue;
-        if (crowded(x, z)) continue;
-        const hv = Math.sin(x * 12.9898 + z * 78.233) * 43758.5453, hf = hv - Math.floor(hv);
-        const sc = (0.45 + Rp() * 0.55) * (0.72 + 0.62 * hf);
-        q.setFromAxisAngle(up, Rp() * 6.28);
-        s.set(sc * 0.88 * (0.9 + Rp() * 0.2), sc, sc * 0.88 * (0.9 + Rp() * 0.2));
-        v.set(x, h - 0.15, z);
-        m.compose(v, q, s);
-        const refs: Tree['refs'] = [{ c: cP, r: cP.add(m.clone()) }];
-        const col = addCircle(x, z, 0.35 * sc + 0.1, 'tree');
-        const tr: Tree = { x, z, s: sc, hp: 5, maxHp: 5, alive: true, dead: false, kind: 'poplar', col, refs, h };
-        col.ref = tr;
-        trees.push(tr);
-        put(x, z);
-        n++;
-      }
-      cP.build(scene);
-    }
-  }
   // stumps (filled as trees are felled)
   const sg = new THREE.CylinderGeometry(0.25, 0.32, 0.5, 9);
   sg.translate(0, 0.2, 0);
