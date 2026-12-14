@@ -245,8 +245,8 @@ export function floorAt(x: number, z: number) {
   return y;
 }
 const inFloor = (x: number, z: number) => { for (const f of floors) if (x > f.minX - 0.4 && x < f.maxX + 0.4 && z > f.minZ - 0.4 && z < f.maxZ + 0.4) return true; return false; };
-/** continuous snow thickness in metres (0.05 light .. 0.38 deep, up to ~0.95 in wind drifts) */
-export function snowThick(x: number, z: number) {
+/** continuous snow thickness in metres, before anything painted in the editor */
+export function snowBase(x: number, z: number) {
   const n = fbm(x * 0.03 + 50, z * 0.03 - 20, 3) + (heightAt(x, z) > 8 ? 0.12 : 0) + fbm(x * 0.15, z * 0.15, 2) * 0.05;
   // wind drifts: patches where the snow piles up past the knees
   const dn = fbm(x * 0.02 - 31.7, z * 0.02 + 77.3, 3) + fbm(x * 0.09 + 5, z * 0.09 - 9, 2) * 0.06;
@@ -266,6 +266,14 @@ export function snowThick(x: number, z: number) {
   }
   if (floors.length && inFloor(x, z)) return 0;
   return onRiver(x, z) ? 0 : t * clearing(x, z);
+}
+let paintAdd = (_x: number, _z: number) => 0;
+/** editor snow brush: extra metres on top of the generated cover. Never moves the ground. */
+export function bindSnowPaint(fn: (x: number, z: number) => number) { paintAdd = fn; }
+/** continuous snow thickness in metres (0.05 light .. 0.38 deep, up to ~0.95 in wind drifts, plus painted snow) */
+export function snowThick(x: number, z: number) {
+  const t = snowBase(x, z) + paintAdd(x, z);
+  return t > 0 ? t : 0;
 }
 /** 0 light, 1 packed, 2 deep */
 export function snowDepth(x: number, z: number) {

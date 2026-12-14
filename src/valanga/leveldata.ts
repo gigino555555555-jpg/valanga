@@ -37,6 +37,8 @@ export interface SculptStroke { s: number; r: number; h: number; a: number; p: n
 export interface WaterBody { waterLevel: number; min: [number, number, number]; max: [number, number, number] }
 /** a dry-grass brush stroke: r radius m; d density 0..1; sc scale; e 1 erases; p dabs x,z */
 export interface GrassStroke { r: number; d: number; sc: number; e: number; p: number[] }
+/** painted snow: sh 0 round, 1 jagged, 2 wind crest, 3 clumps; w width m; h thickness m; e 1 removes; a wind angle; seed stable along the stroke; p dabs x,z */
+export interface SnowStroke { sh: number; w: number; h: number; e: number; a: number; seed: number; p: number[] }
 /** things placed in the Entities tab: enemies, enemy and animal zones, triggers, houses and objects.
  *  p position, r turn (radians), s size (zones: s[0] radius; triggers: box w,h,d), o options (see ENT_DEFAULTS) */
 export type EntKind = 'enemy' | 'ezone' | 'azone' | 'trigger' | 'house' | 'object';
@@ -127,7 +129,7 @@ export function defaultRifleGrip(): RifleGrip {
   return { bone: 'RightHand', p: [0, 0, 0], q: [-0.079197, -0.143697, 0.684089, 0.710705], s: [1, 1, 1] };
 }
 export interface SiteEdit { id: string; p?: number[]; q?: number[]; s?: number[]; del?: boolean }
-export interface LevelData { v: number; light: Record<PresetKey, LightPreset>; post: PostLook; spawn: SpawnPoint | null; axe: AxeSpawn | null; pack: PackFit | null; rifle: Record<string, RifleGrip> | null; gear: GearBook | null; vehicle: VehicleSpawn | null; bed: BedLayout | null; trees: { edits: TreeEdit[]; added: TreeAdd[] }; clear: Cleared; mapScale: number; props: { edits: PropEdit[] }; models: { defs: ModelDef[]; placed: ModelPlace[] }; roads: RoadStroke[]; sculpt: SculptStroke[]; waters: WaterBody[]; grass: GrassStroke[]; walls: RockWall[]; ents: EntPlace[]; entsInit: boolean; sites: SiteEdit[] }
+export interface LevelData { v: number; light: Record<PresetKey, LightPreset>; post: PostLook; spawn: SpawnPoint | null; axe: AxeSpawn | null; pack: PackFit | null; rifle: Record<string, RifleGrip> | null; gear: GearBook | null; vehicle: VehicleSpawn | null; bed: BedLayout | null; trees: { edits: TreeEdit[]; added: TreeAdd[] }; clear: Cleared; mapScale: number; props: { edits: PropEdit[] }; models: { defs: ModelDef[]; placed: ModelPlace[] }; roads: RoadStroke[]; sculpt: SculptStroke[]; waters: WaterBody[]; grass: GrassStroke[]; snow: SnowStroke[]; walls: RockWall[]; ents: EntPlace[]; entsInit: boolean; sites: SiteEdit[] }
 
 export function defaultLight(): Record<PresetKey, LightPreset> {
   return {
@@ -137,7 +139,7 @@ export function defaultLight(): Record<PresetKey, LightPreset> {
     notte: { h: 22, sunAz: 270, sunEl: -20, sunI: 0, sunCol: '#ff9654', moonAz: 219, moonEl: 49, moonI: 0.2, moonCol: '#8aa6d8', sky: '#24365a', ground: '#1a2230', ambI: 0.08, envI: 0.1, fogCol: '#0d1626', fogDen: 0.008, exposure: 1.15, contrast: 1.08, sat: 0.84, cold: 0.6, shafts: 0 },
   };
 }
-export function emptyLevel(): LevelData { return { v: 1, light: defaultLight(), post: defaultPost(), spawn: null, axe: null, pack: null, rifle: null, gear: null, vehicle: null, bed: null, trees: { edits: [], added: [] }, clear: { trees: false, rocks: false, plants: false }, mapScale: 1, props: { edits: [] }, models: { defs: [], placed: [] }, roads: [], sculpt: [], waters: [], grass: [], walls: [], ents: [], entsInit: false, sites: [] }; }
+export function emptyLevel(): LevelData { return { v: 1, light: defaultLight(), post: defaultPost(), spawn: null, axe: null, pack: null, rifle: null, gear: null, vehicle: null, bed: null, trees: { edits: [], added: [] }, clear: { trees: false, rocks: false, plants: false }, mapScale: 1, props: { edits: [] }, models: { defs: [], placed: [] }, roads: [], sculpt: [], waters: [], grass: [], snow: [], walls: [], ents: [], entsInit: false, sites: [] }; }
 
 /** the level in use; the editor changes it in place */
 export const level: LevelData = emptyLevel();
@@ -204,6 +206,8 @@ export function adopt(src: unknown) {
     .map((w) => ({ waterLevel: w.waterLevel, min: [w.min[0], w.min[1], w.min[2]] as [number, number, number], max: [w.max[0], w.max[1], w.max[2]] as [number, number, number] }));
   if (Array.isArray(j.grass)) d.grass = j.grass.filter((g) => g && typeof g.r === 'number' && Array.isArray(g.p) && g.p.length >= 2 && g.p.every((n) => typeof n === 'number' && isFinite(n)))
     .map((g) => ({ r: Math.max(0.4, Math.min(30, g.r)), d: Math.max(0, Math.min(1, typeof g.d === 'number' ? g.d : 0.5)), sc: Math.max(0.2, Math.min(3, typeof g.sc === 'number' ? g.sc : 1)), e: g.e ? 1 : 0, p: g.p.slice(0, g.p.length & ~1) }));
+  if (Array.isArray(j.snow)) d.snow = j.snow.filter((s) => s && typeof s.w === 'number' && typeof s.h === 'number' && Array.isArray(s.p) && s.p.length >= 2 && s.p.every((n) => typeof n === 'number' && isFinite(n)))
+    .map((s) => ({ sh: Math.max(0, Math.min(3, Math.round(s.sh || 0))), w: Math.max(0.01, Math.min(10, s.w)), h: Math.max(0, Math.min(1.5, s.h)), e: s.e ? 1 : 0, a: typeof s.a === 'number' && isFinite(s.a) ? s.a : 0, seed: typeof s.seed === 'number' && isFinite(s.seed) ? s.seed : 1, p: s.p.slice(0, s.p.length & ~1) }));
   if (Array.isArray(j.sites)) d.sites = j.sites.filter((s) => s && typeof s.id === 'string').map((s) => ({ id: s.id, ...(Array.isArray(s.p) ? { p: s.p.slice(0, 3) } : {}), ...(Array.isArray(s.q) ? { q: s.q.slice(0, 4) } : {}), ...(Array.isArray(s.s) ? { s: s.s.slice(0, 3) } : {}), ...(s.del ? { del: true } : {}) }));
   if (Array.isArray(j.walls)) {
     const keys = ['x', 'y', 'z', 'yaw', 'w', 'h'] as const;
@@ -344,7 +348,7 @@ export function adopt(src: unknown) {
     const sc = (v: unknown) => typeof v === 'number' && isFinite(v) ? Math.min(2.5, Math.max(0.3, v)) : 1;
     d.bed = { logs: take(raw.logs, BED_LOGS, dfl.logs), crates: take(raw.crates, BED_CRATES, dfl.crates), logS: sc((raw as { logS?: unknown }).logS), crateS: sc((raw as { crateS?: unknown }).crateS) };
   }
-  level.v = 1; level.light = d.light; level.post = d.post; level.spawn = d.spawn; level.axe = d.axe; level.pack = d.pack; level.rifle = d.rifle; level.gear = d.gear; level.vehicle = d.vehicle; level.bed = d.bed; level.trees = d.trees; level.clear = d.clear; level.mapScale = d.mapScale; level.props = d.props; level.models = d.models; level.roads = d.roads; level.sculpt = d.sculpt; level.waters = d.waters; level.grass = d.grass; level.walls = d.walls; level.ents = d.ents; level.entsInit = d.entsInit; level.sites = d.sites;
+  level.v = 1; level.light = d.light; level.post = d.post; level.spawn = d.spawn; level.axe = d.axe; level.pack = d.pack; level.rifle = d.rifle; level.gear = d.gear; level.vehicle = d.vehicle; level.bed = d.bed; level.trees = d.trees; level.clear = d.clear; level.mapScale = d.mapScale; level.props = d.props; level.models = d.models; level.roads = d.roads; level.sculpt = d.sculpt; level.waters = d.waters; level.grass = d.grass; level.snow = d.snow; level.walls = d.walls; level.ents = d.ents; level.entsInit = d.entsInit; level.sites = d.sites;
 }
 export function snapshot(): LevelData { return JSON.parse(JSON.stringify(level)); }
 
@@ -352,7 +356,7 @@ export function snapshot(): LevelData { return JSON.parse(JSON.stringify(level))
 function isWorld(b: unknown): boolean {
   if (!b || typeof b !== 'object') return false;
   const o = b as Record<string, unknown>;
-  return !!(o.light || o.sculpt || o.roads || o.models || o.trees || o.grass || o.ents || o.props || o.walls);
+  return !!(o.light || o.sculpt || o.roads || o.models || o.trees || o.grass || o.snow || o.ents || o.props || o.walls);
 }
 /** at boot the file written by Salva il mondo IS the game. A leftover copy in this browser must not cover it. */
 export async function loadLevel() {

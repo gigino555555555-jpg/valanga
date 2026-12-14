@@ -14,6 +14,7 @@ import { cutCam, buildingZoom } from './buildings';
 import { initRoadMask, initRoadWorld } from './roads';
 import { initGrass } from './grass';
 import { initSculptBoot, treesInBox } from './terraform';
+import { initSnowPaint } from './snowpaint';
 import { initWater, updateWater, renderReflection } from './water';
 import { updateLogs, updateCrates } from './physics';
 import { updateRope } from './rope';
@@ -112,6 +113,7 @@ async function boot() {
   await rag;
   initSculptBoot();
   initRoadMask();
+  initSnowPaint();
   scene.add(makeTerrain());
   scene.add(makeRiver());
   initWalls(scene);

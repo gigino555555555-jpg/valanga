@@ -3,13 +3,14 @@
 import * as THREE from 'three';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { G, notify } from './state';
-import { heightAt } from './terrain';
+import { heightAt, snowThick } from './terrain';
 import { trees, treeAssets, Chunked, Tree, layers, stumpMesh, sites, syncSite, type MapSite } from './world';
 import { logs, Log, makeLogMesh, makeCrateVisual, applyCargoScale } from './entities';
 import { beginRoad, extendRoad, endRoad, eraseRoads, undoRoad, clearRoads, ROAD_TYPES, onRoadsChanged } from './roads';
 import { repaintMinimap } from './minimap';
 import { addWall, removeWall, syncWall, wallAxes } from './rockwall';
 import { beginSculpt, extendSculpt, endSculpt, undoSculpt, clearSculpt, SHAPES, onSculptChanged, brushOutline } from './terraform';
+import { beginSnow, extendSnow, endSnow, undoSnow, clearSnow, snowOutline, snowStrokeNow, SNOW_SHAPES } from './snowpaint';
 import { beginGrass, extendGrass, endGrass, undoGrass, clearGrass } from './grass';
 import { props, Prop, spawnProp, removeProp, refreshCol, saveLocal, dropLocal, readLocal, forgetTemplates, LOOT_NAMES, syncPropRole, wantsContainer } from './custom';
 import { ITEMS } from './items';
@@ -408,7 +409,7 @@ function onKey(e: KeyboardEvent) {
   if (typing(e)) { e.stopPropagation(); return; }
   e.stopPropagation(); // the game does not see keys while editing
   if (e.code === 'Escape') { if (sel) select(null); else toggle(false); return; }
-  if (roadMode() && e.code === 'KeyZ' && (e.ctrlKey || e.metaKey)) { if (sculptMode() ? undoSculpt() : grassMode() ? undoGrass() : undoRoad()) markDirty(); return; }
+  if (roadMode() && e.code === 'KeyZ' && (e.ctrlKey || e.metaKey)) { if (sculptMode() ? (snowTool ? undoSnow() : undoSculpt()) : grassMode() ? undoGrass() : undoRoad()) markDirty(); return; }
   if (e.code === 'Digit1') setMode('translate');
   else if (e.code === 'Digit2') setMode('rotate');
   else if (e.code === 'Digit3') setMode('scale');
@@ -451,19 +452,29 @@ const roadMode = () => dbg.on && (mainTab === 'roads' || mainTab === 'sculpt' ||
 const sculptMode = () => dbg.on && mainTab === 'sculpt';
 const grassMode = () => dbg.on && mainTab === 'grass';
 const sc = { s: 0, r: 8, h: 6 };
+const sn = { sh: 0, w: 2.5, h: 0.45, erase: false };
 const gr = { r: 5, d: 0.55, sc: 1, erase: false };
 const wallSz = { w: 8, h: 6 };
 const deckSz = { w: 6, d: 6 };
 let wallTool = false;
 let deckTool = false;
+let snowTool = false;
 function brushR() { return road.tool === 'erase' ? Math.max(2, road.w * 0.6) : road.w / 2; }
-function moveCursor(cx: number, cy: number) {
+function moveCursor(cx: number, cy: number, shift = false) {
   if (!cursor) return;
   if (sculptMode() && (wallTool || deckTool)) { cursor.visible = false; return; }
   const g = roadMode() ? groundAt(cx, cy) : null;
   cursor.visible = !!g;
   if (!g) return;
   const pos = cursor.geometry.attributes.position as THREE.BufferAttribute;
+  if (sculptMode() && snowTool) {
+    const live = snowStrokeNow();
+    const erase = sn.erase || shift || !!live?.e;
+    snowOutline(sn.sh, sn.w, g.x, g.z, pos.count, (i, x, z) => pos.setXYZ(i, x, heightAt(x, z) + snowThick(x, z) + 0.16, z), live ?? undefined);
+    pos.needsUpdate = true; cursor.geometry.computeBoundingSphere();
+    (cursor.material as THREE.LineBasicMaterial).color.set(erase ? 0xff6644 : 0xd7e8ff);
+    return;
+  }
   if (sculptMode()) {
     brushOutline(sc.s, sc.r, dbg.yaw, g.x, g.z, pos.count, (i, x, z) => pos.setXYZ(i, x, heightAt(x, z) + 0.3, z));
     pos.needsUpdate = true; cursor.geometry.computeBoundingSphere();
@@ -478,9 +489,17 @@ function moveCursor(cx: number, cy: number) {
   pos.needsUpdate = true; cursor.geometry.computeBoundingSphere();
   (cursor.material as THREE.LineBasicMaterial).color.set(grassMode() ? (gr.erase ? 0xff6655 : 0xd7c07a) : road.tool === 'erase' ? 0xff6655 : 0xffd84a);
 }
-function paintAt(cx: number, cy: number, first: boolean) {
+function paintAt(cx: number, cy: number, first: boolean, shift = false) {
   const g = groundAt(cx, cy); if (!g) return;
   if (grassMode()) { if (first) beginGrass(g.x, g.z, gr.r, gr.d, gr.sc, gr.erase); else extendGrass(g.x, g.z); markDirty(); return; }
+  if (sculptMode() && snowTool) {
+    const erase = sn.erase || shift;
+    const live = snowStrokeNow();
+    if (live && live.e !== (erase ? 1 : 0)) { endSnow(); first = true; }
+    if (!snowStrokeNow()) first = true;
+    if (first) beginSnow(sn.sh, sn.w, sn.h, erase, g.x, g.z); else extendSnow(g.x, g.z);
+    markDirty(); return;
+  }
   if (sculptMode()) { if (first) beginSculpt(sc.s, sc.r, sc.h, dbg.yaw, g.x, g.z); else extendSculpt(g.x, g.z); markDirty(); return; }
   if (road.tool === 'erase') { if (eraseRoads(g.x, g.z, brushR())) markDirty(); return; }
   if (first) beginRoad(road.t, road.w, road.g, g.x, g.z); else extendRoad(g.x, g.z);
@@ -488,17 +507,17 @@ function paintAt(cx: number, cy: number, first: boolean) {
 }
 function onDown(e: PointerEvent) {
   if (!dbg.on) return;
-  if (roadMode() && !(sculptMode() && (wallTool || deckTool)) && e.button === 0 && !e.shiftKey) {
+  if (roadMode() && !(sculptMode() && (wallTool || deckTool)) && e.button === 0 && (!e.shiftKey || (sculptMode() && snowTool))) {
     down = { x: e.clientX, y: e.clientY, b: 0, moved: true, gizmo: false, paint: true };
-    paintAt(e.clientX, e.clientY, true);
+    paintAt(e.clientX, e.clientY, true, e.shiftKey);
     return;
   }
   down = { x: e.clientX, y: e.clientY, b: e.button, moved: false, gizmo: e.button === 0 && tc.axis !== null && (!!sel || mainTab === 'pack' || mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy' || mainTab === 'vehicle') };
 }
 function onMove(e: PointerEvent) {
-  if (dbg.on && e.target === dom) moveCursor(e.clientX, e.clientY);
+  if (dbg.on && e.target === dom) moveCursor(e.clientX, e.clientY, e.shiftKey);
   if (!dbg.on || !down || down.gizmo) return;
-  if (down.paint) { paintAt(e.clientX, e.clientY, false); return; }
+  if (down.paint) { paintAt(e.clientX, e.clientY, false, e.shiftKey); return; }
   const dx = e.clientX - down.x, dy = e.clientY - down.y;
   if (!down.moved && Math.hypot(dx, dy) < 4) return;
   down.moved = true;
@@ -516,7 +535,7 @@ function onMove(e: PointerEvent) {
 function onUp(e: PointerEvent) {
   if (!dbg.on || !down) return;
   const d = down; down = null;
-  if (d.paint) { if (sculptMode()) endSculpt(); else if (grassMode()) endGrass(); else if (road.tool === 'draw') endRoad(); return; }
+  if (d.paint) { if (sculptMode() && snowTool) endSnow(); else if (sculptMode()) endSculpt(); else if (grassMode()) endGrass(); else if (road.tool === 'draw') endRoad(); return; }
   if (d.gizmo || d.moved || d.b !== 0 || e.target !== dom) return;
   if (mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy') return;
   pick(e.clientX, e.clientY);
@@ -684,17 +703,21 @@ function renderDeckList() {
     removeWall(w); renderDeckList(); markDirty();
   }));
 }
-function setPlaceTool(mode: 'brush' | 'wall' | 'deck') {
+function setPlaceTool(mode: 'brush' | 'wall' | 'deck' | 'snow') {
+  if (snowTool && mode !== 'snow') endSnow();
   wallTool = mode === 'wall';
   deckTool = mode === 'deck';
+  snowTool = mode === 'snow';
   const brush = root.querySelector('#dz-brushbox') as HTMLElement | null;
+  const snow = root.querySelector('#dz-snowbox') as HTMLElement | null;
   const box = root.querySelector('#dz-wallbox') as HTMLElement | null;
   const deck = root.querySelector('#dz-deckbox') as HTMLElement | null;
   if (brush) brush.style.display = mode === 'brush' ? '' : 'none';
+  if (snow) snow.style.display = mode === 'snow' ? '' : 'none';
   if (box) box.style.display = mode === 'wall' ? '' : 'none';
   if (deck) deck.style.display = mode === 'deck' ? '' : 'none';
   root.querySelectorAll<HTMLElement>('.dz-wtool button').forEach((b) => b.classList.toggle('on', b.dataset.wt === mode));
-  if (cursor && mode !== 'brush') cursor.visible = false;
+  if (cursor && mode !== 'brush' && mode !== 'snow') cursor.visible = false;
   if (mode === 'wall') renderWallList();
   if (mode === 'deck') renderDeckList();
 }
@@ -1295,14 +1318,22 @@ function buildUI() {
         <div class="dz-help">Sulla strada la neve alta sparisce e resta solo un velo sottile che non si riaccumula; ai lati cresce erba secca. Cespugli ed erba finiti sulla strada spariscono e tornano se la cancelli. Il terreno non si alza né si abbassa, quindi alberi, case e oggetti restano appoggiati.</div>
       </section>
       <section data-p="sculpt" style="display:none">
-        <div class="dz-help">Clic e trascina sul terreno · tasto destro per ruotare · tasto centrale o WASD per spostarti · Ctrl+Z annulla l'ultimo tratto. Il pennello squadrato segue la direzione della visuale.</div>
-        <div class="dz-btns dz-wtool"><button data-wt="brush" class="on">Pennello</button><button data-wt="wall">Parete rocciosa</button><button data-wt="deck">Piano di appoggio</button></div>
+        <div class="dz-help">Clic e trascina sul terreno · tasto destro per ruotare · tasto centrale o WASD per spostarti · Ctrl+Z annulla l'ultimo tratto. Il pennello squadrato segue la direzione della visuale. Il Pennello Neve non muove il suolo: Shift, mentre lo trascini, toglie la neve.</div>
+        <div class="dz-btns dz-wtool"><button data-wt="brush" class="on">Pennello</button><button data-wt="snow">Pennello Neve</button><button data-wt="wall">Parete rocciosa</button><button data-wt="deck">Piano di appoggio</button></div>
         <div id="dz-brushbox">
         <div class="dz-btns dz-sshape">${SHAPES.map((n, i) => `<button data-sh="${i}" class="${i === 0 ? 'on' : ''}">${n}</button>`).join('')}</div>
         ${row('Altezza (m)', '<input type="range" id="dz-sh" min="-6" max="30" step="0.5" value="6"><em id="dz-shv">+6</em>')}
         ${row('Raggio (m)', '<input type="range" id="dz-sr" min="1.5" max="40" step="0.5" value="8"><em id="dz-srv">8</em>')}
         <div class="dz-btns"><button id="dz-sundo">↶ Annulla ultimo</button><button id="dz-sclear" class="warn">Ripristina tutto il terreno</button></div>
         <div class="dz-help">Altezza positiva: il terreno sale e, più sale, più la roccia esce dalla neve. Altezza negativa: scavi, e la buca si riempie d'acqua fino al bordo più basso. Case, baracche e campi restano in piano; alberi, rocce e oggetti seguono il terreno. Le montagne non si scalano.</div>
+        </div>
+        <div id="dz-snowbox" style="display:none">
+        <div class="dz-btns dz-ntool"><button data-nt="add" class="on">Aggiungi</button><button data-nt="erase">Rimuovi</button></div>
+        <div class="dz-btns dz-nshape">${SNOW_SHAPES.map((n, i) => `<button data-nh="${i}" class="${i === 0 ? 'on' : ''}">${n}</button>`).join('')}</div>
+        ${row('Larghezza pennello', '<input type="range" id="dz-nw" min="0.01" max="10" step="0.1" value="2.5"><em id="dz-nwv">2.5</em>')}
+        ${row('Altezza / Quantità neve', '<input type="range" id="dz-nh" min="0" max="1.5" step="0.05" value="0.45"><em id="dz-nhv">0.45</em>')}
+        <div class="dz-btns"><button id="dz-nundo">↶ Annulla ultimo</button><button id="dz-nclear" class="warn">Cancella la neve dipinta</button></div>
+        <div class="dz-help">Aggiunge o toglie solo la neve, anche dove ora è nuda, erba o roccia. Il terreno sotto non si alza e non si abbassa. Shift mentre trascini toglie la neve. Sotto un velo di 3 cm la copertura sparisce e torna fuori il suolo. Player, animali, tronchi e il veicolo scavano questa neve come quella già sul terreno. L'anello mostra larghezza e forma. Si salva con Salva il mondo.</div>
         </div>
         <div id="dz-wallbox" style="display:none">
         ${row('Larghezza (m)', '<input type="range" id="dz-ww" min="2" max="20" step="0.5" value="8"><em id="dz-wwv">8</em>')}
@@ -1498,6 +1529,7 @@ function buildUI() {
     for (const a of level.trees.added) { a.p = [(a.p[0] ?? 0) * f, null, (a.p[2] ?? 0) * f]; }
     for (const r of level.roads) r.p = r.p.map((n) => +(n * f).toFixed(2));
     for (const r of level.sculpt) r.p = r.p.map((n) => +(n * f).toFixed(2));
+    for (const s of level.snow ?? []) { s.p = s.p.map((n) => +(n * f).toFixed(2)); s.w = +Math.min(10, Math.max(0.01, s.w * f)).toFixed(2); }
     for (const a of level.models.placed) a.p = [(a.p[0] ?? 0) * f, null, (a.p[2] ?? 0) * f];
     for (const e of level.ents) { e.p[0] = +(e.p[0] * f).toFixed(2); e.p[2] = +(e.p[2] * f).toFixed(2); }
     for (const w of level.walls) { w.x = +(w.x * f).toFixed(2); w.z = +(w.z * f).toFixed(2); }
@@ -2031,7 +2063,7 @@ function buildUI() {
   srI.oninput = () => { sc.r = parseFloat(srI.value); q('#dz-srv').textContent = srI.value; };
   q('#dz-sundo').onclick = () => { if (undoSculpt()) markDirty(); };
   q('#dz-sclear').onclick = () => { if (confirm('Riportare tutto il terreno com\'era? Puoi sempre tornare a una versione salvata.') && clearSculpt()) markDirty(); };
-  root.querySelectorAll<HTMLElement>('.dz-wtool button').forEach((b) => (b.onclick = () => setPlaceTool((b.dataset.wt as 'brush' | 'wall' | 'deck') || 'brush')));
+  root.querySelectorAll<HTMLElement>('.dz-wtool button').forEach((b) => (b.onclick = () => setPlaceTool((b.dataset.wt as 'brush' | 'wall' | 'deck' | 'snow') || 'brush')));
   const wwI = q<HTMLInputElement>('#dz-ww'), whI = q<HTMLInputElement>('#dz-wh');
   wwI.oninput = () => { wallSz.w = parseFloat(wwI.value); q('#dz-wwv').textContent = wwI.value; };
   whI.oninput = () => { wallSz.h = parseFloat(whI.value); q('#dz-whv').textContent = whI.value; };
@@ -2040,6 +2072,13 @@ function buildUI() {
   dwI.oninput = () => { deckSz.w = parseFloat(dwI.value); q('#dz-dwv').textContent = dwI.value; };
   ddI.oninput = () => { deckSz.d = parseFloat(ddI.value); q('#dz-ddv').textContent = ddI.value; };
   q('#dz-dadd').onclick = () => placeDeck(dbg.target.x, dbg.target.z);
+  root.querySelectorAll<HTMLElement>('.dz-ntool button').forEach((b) => (b.onclick = () => { sn.erase = b.dataset.nt === 'erase'; root.querySelectorAll('.dz-ntool button').forEach((x) => x.classList.toggle('on', x === b)); }));
+  root.querySelectorAll<HTMLElement>('.dz-nshape button').forEach((b) => (b.onclick = () => { sn.sh = +b.dataset.nh!; root.querySelectorAll('.dz-nshape button').forEach((x) => x.classList.toggle('on', x === b)); }));
+  const nwI = q<HTMLInputElement>('#dz-nw'), nhI = q<HTMLInputElement>('#dz-nh');
+  nwI.oninput = () => { sn.w = Math.min(10, Math.max(0.01, parseFloat(nwI.value))); q('#dz-nwv').textContent = nwI.value; };
+  nhI.oninput = () => { sn.h = Math.min(1.5, Math.max(0, parseFloat(nhI.value))); q('#dz-nhv').textContent = sn.h.toFixed(2); };
+  q('#dz-nundo').onclick = () => { if (undoSnow()) markDirty(); };
+  q('#dz-nclear').onclick = () => { if (confirm('Cancellare tutta la neve dipinta? La neve della valle resta. Puoi sempre tornare a una versione salvata.') && clearSnow()) markDirty(); };
   root.querySelectorAll<HTMLElement>('.dz-gtool button').forEach((b) => (b.onclick = () => { gr.erase = b.dataset.gt === 'erase'; root.querySelectorAll('.dz-gtool button').forEach((x) => x.classList.toggle('on', x === b)); }));
   const grI = q<HTMLInputElement>('#dz-gr'), gdI = q<HTMLInputElement>('#dz-gd'), gsI = q<HTMLInputElement>('#dz-gs');
   grI.oninput = () => { gr.r = parseFloat(grI.value); q('#dz-grv').textContent = grI.value; };
