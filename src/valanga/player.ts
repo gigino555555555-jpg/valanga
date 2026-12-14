@@ -22,7 +22,7 @@ import { ripple, waveY, splash } from './water';
 import { gameDelta, TIME_SCALE } from './time';
 import { hookLog, unhookRope, rope, ropeKind } from './rope';
 import { props, takeProp, removeProp, placeKey, takenPlaces } from './custom';
-import { stampOval, trailAt, surfaceY, focusSnow, tossClumps } from './snowlayer';
+import { stampOval, stampSegment, trailAt, surfaceY, focusSnow, tossClumps } from './snowlayer';
 import { snowThick } from './terrain';
 import { buildBusy, updateBuild, buildPrimary, buildSecondary, startHutPlacing, hutFire, huts, hutDist } from './build';
 import { pushOutOfWalls, deckAt, pushOutOfFills } from './rockwall';
@@ -1435,7 +1435,7 @@ function stampFall(x, z, dir, len, s) {
 	const th = snowThick(mx, mz);
 	const pd = Math.max(th, .06) * .92;
 	const amount = Math.min(.88, Math.max(.4, Math.min(.22, pd * .9) / pd));
-	stampOval(mx, mz, dir, .34 + s * .4, len * .5, amount);
+	stampSegment(x, z, x + fx * len, z + fz * len, .34 + s * .4, amount, true);
 }
 /** clods thrown off both sides of the bole the moment it hits the snow */
 function sprayFall(x, z, dir, len) {
@@ -2163,7 +2163,7 @@ export function updatePlayer(dt) {
 		// in deeper snow the shins plough a channel that opens continuously as the body moves through
 		if (eff > .22 && P.speed > .2 && !G.insideB) {
 			const e6 = Math.min(eff, .6);
-			stampOval(P.pos.x, P.pos.z, P.heading, .14 + e6 * .42, .2 + e6 * .3, Math.min(1, (eff - .15) * 2.4) * Math.min(1, P.speed / .6));
+			stampSegment(ox, oz, P.pos.x, P.pos.z, .14 + e6 * .42, Math.min(1, (eff - .15) * 2.4) * Math.min(1, P.speed / .6), true);
 			if (eff > .28 && P.speed > .35 && Math.random() < dt * 5) tossClumps(P.pos.x, P.pos.z, P.heading, 1, .65 + Math.min(.5, eff), Math.random() < .5 ? 1 : -1);
 		}
 		if (eff > .42 && P.speed > .3 && !G.insideB && Math.random() < dt * (G.quality === 0 ? 6 : 16)) {

@@ -6,7 +6,7 @@ import { heightAt, normalAt, PLAY, snowThick } from './terrain';
 import { addCircle, moveCircle, resolve } from './collide';
 import { angleDiff, clamp } from './util';
 import { sfx } from './audio';
-import { stampOval, trailAt, tossClumps } from './snowlayer';
+import { stampOval, stampSegment, trailAt, tossClumps } from './snowlayer';
 import { fires, type Fire } from './entities';
 import { gameDelta } from './time';
 import type { Animal } from './actors';
@@ -307,11 +307,11 @@ function ringPoint(a: Animal, all: Animal[], focus: THREE.Vector3, fire: boolean
   return { ang, x: focus.x + Math.sin(ang) * rad, z: focus.z + Math.cos(ang) * rad };
 }
 
-interface SnowStep { side: number; hop: number; hit: boolean; toss: number }
+interface SnowStep { side: number; hop: number; hit: boolean; toss: number; px: number; pz: number; has: boolean }
 const snowStep = new WeakMap<Animal, SnowStep>();
 function snowOf(a: Animal) {
   let s = snowStep.get(a);
-  if (!s) { s = { side: 0, hop: 0, hit: false, toss: 0 }; snowStep.set(a, s); }
+  if (!s) { s = { side: 0, hop: 0, hit: false, toss: 0, px: 0, pz: 0, has: false }; snowStep.set(a, s); }
   return s;
 }
 /** hips dropped onto the ground, or the body centre if the bone is missing */
@@ -336,7 +336,7 @@ function wolfSnow(a: Animal, clip: string, moved: number, dt: number, dist: numb
   }
   if (a.state !== 'leap' && a.state !== 'jump') m.hit = false;
   m.hop = hop;
-  if (lift > 0.28 || dist > 30) return;
+  if (lift > 0.28 || dist > 30) { m.has = false; return; }
   const fx = Math.sin(a.heading), fz = Math.cos(a.heading);
   const ax = b.x + fx * 0.35, az = b.z + fz * 0.35;
   const eff = snowThick(ax, az) * (1 - trailAt(ax, az) * 0.85);
@@ -344,7 +344,10 @@ function wolfSnow(a: Animal, clip: string, moved: number, dt: number, dist: numb
   if (eff > 0.22 && speed > 0.2) {
     const e6 = Math.min(eff, 0.6);
     const width = 0.45 + Math.min(0.1, e6 * 0.16);
-    stampOval(b.x, b.z, a.heading, width * 0.5, Math.max(0.2, moved * 0.55 + 0.12), Math.min(1, (eff - 0.15) * 2.4) * Math.min(1, speed / 0.6));
+    const amount = Math.min(1, (eff - 0.15) * 2.4) * Math.min(1, speed / 0.6);
+    if (m.has) stampSegment(m.px, m.pz, b.x, b.z, width * 0.5, amount, true);
+    else stampOval(b.x, b.z, a.heading, width * 0.5, width * 0.5, amount, true);
+    m.px = b.x; m.pz = b.z; m.has = true;
     if (speed > 2.3 && dist < 36) {
       m.toss += moved;
       if (m.toss > 0.5) {

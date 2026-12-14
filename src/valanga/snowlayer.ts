@@ -1,23 +1,169 @@
 import * as THREE from 'three';
-import { heightAt, snowThick, terrainMaterial, roadAt, liftAt, refreshTerrainThick } from './terrain';
+import { heightAt, snowThick, terrainMaterial, roadAt, liftAt, refreshTerrainThick, onRiver, waterDepth, floors, flatTargets, grid, bindSnowField, groundEdgeMask } from './terrain';
 import { Tracks } from './fx';
-import { smooth } from './util';
+import { smooth, clamp, noise2 } from './util';
+import { G } from './state';
+import { gameDelta } from './time';
 
-// A deformable snow blanket that follows the player: footsteps, paws and tyres carve real trenches
-// (with a small berm of pushed snow) that slowly fill again as it snows.
-const S = 64, N = 512, SEG = 192;
+// One world-fixed snow field. It is filled during LOADING and never recentered:
+// footprints only edit texels, and snowfall eases those texels back to the baked snow.
+const N = 1024;
+const SEG = 192;
 const data = new Uint8Array(N * N);
-const val = new Float32Array(N * N); // shown: -0.35 (berm) .. 1 (pressed)
-const tgt = new Float32Array(N * N); // where the snow is heading: stamps set it, the shown value sinks toward it over a moment
+const val = new Float32Array(N * N); // shown press: -0.35 berm .. 1 dug. 0 is undisturbed.
+const snow = new Float32Array(N * N); // current cover, metres
+const baseSnowData = new Float32Array(N * N);
+const activeTrackTexels = new Set<number>();
 const tex = new THREE.DataTexture(data, N, N, THREE.RedFormat, THREE.UnsignedByteType);
-tex.magFilter = THREE.LinearFilter; tex.minFilter = THREE.LinearFilter; tex.needsUpdate = true;
-const origin = new THREE.Vector2(1e9, 1e9);
+tex.magFilter = THREE.LinearFilter;
+tex.minFilter = THREE.LinearFilter;
+tex.generateMipmaps = false;
+tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+tex.needsUpdate = true;
+let minX = -400, minZ = -400, span = 800;
 let mesh: THREE.Mesh;
 let geo: THREE.PlaneGeometry;
 let dirty = false;
+let sinceUp = 0;
+let snowReady = false;
 export const persistent: { x: number; z: number; r: number }[] = [];
 
+const IRR = 2.399963229728653;
+function fbmRot(x: number, y: number) {
+  let s = 0, a = 0.55, f = 1;
+  for (let o = 0; o < 4; o++) {
+    const ang = o * IRR, c = Math.cos(ang), sn = Math.sin(ang);
+    const rx = x * c - y * sn, ry = x * sn + y * c;
+    s += a * noise2(rx * f, ry * f);
+    f *= 2.07;
+    a *= 0.5;
+  }
+  return s;
+}
+/** domain-warped gradient noise: wind-stretched ridges, broken hollows, tight clumps */
+function organicSnow(x: number, z: number) {
+  const q = fbmRot(x * 0.0075, z * 0.0075);
+  const r = fbmRot(x * 0.0075 + 5.2, z * 0.0075 - 2.4);
+  const wx = x + q * 26, wz = z + r * 11;
+  const n = fbmRot(wx * 0.016, wz * 0.05);
+  const drift = fbmRot(wx * 0.009 - 4.2, wz * 0.011 + 8.1);
+  const micro = fbmRot(wx * 0.12 + 19, wz * 0.15 - 7);
+  let t = 0.05 + smooth(-0.22, 0.28, n) * 0.32 + smooth(0.05, 0.22, drift) * 0.48 + micro * 0.045;
+  if (heightAt(x, z) > 8) t += 0.1;
+  let clear = 1;
+  for (const f of flatTargets) {
+    const d = Math.hypot(x - f.x, z - f.z);
+    clear = Math.min(clear, smooth(f.r * 0.55, f.r * 1.05, d));
+  }
+  return t * clear;
+}
+function hardSkip(x: number, z: number) {
+  if (onRiver(x, z)) return true;
+  if (waterDepth(x, z) > 0.03) return true;
+  for (const f of floors) if (x > f.minX - 0.85 && x < f.maxX + 0.85 && z > f.minZ - 0.85 && z < f.maxZ + 0.85) return true;
+  return false;
+}
+function gaussK() {
+  const s = 1.05;
+  const raw = [0, 1, 2].map((d) => Math.exp(-0.5 * (d / s) * (d / s)));
+  const sum = raw[0] + 2 * raw[1] + 2 * raw[2];
+  return raw.map((v) => v / sum);
+}
+const GK = gaussK();
+function blurAxis(src: Float32Array, dst: Float32Array, horizontal: boolean) {
+  const k0 = GK[0], k1 = GK[1], k2 = GK[2];
+  for (let j = 0; j < N; j++) {
+    const row = j * N;
+    for (let i = 0; i < N; i++) {
+      let acc = 0;
+      for (let d = -2; d <= 2; d++) {
+        const w = d === 0 ? k0 : Math.abs(d) === 1 ? k1 : k2;
+        const ii = horizontal ? Math.max(0, Math.min(N - 1, i + d)) : i;
+        const jj = horizontal ? j : Math.max(0, Math.min(N - 1, j + d));
+        acc += src[jj * N + ii] * w;
+      }
+      dst[row + i] = acc;
+    }
+  }
+}
+function blur5(field: Float32Array, tmp: Float32Array) {
+  blurAxis(field, tmp, true);
+  blurAxis(tmp, field, false);
+}
+function smoothEdges(field: Float32Array, tmp: Float32Array) {
+  const wts = [1, 2, 1, 2, 4, 2, 1, 2, 1];
+  tmp.set(field);
+  for (let j = 1; j < N - 1; j++) {
+    for (let i = 1; i < N - 1; i++) {
+      const x = minX + (i + 0.5) / N * span, z = minZ + (j + 0.5) / N * span;
+      const m = groundEdgeMask(x, z);
+      if (m < 0.04) continue;
+      let acc = 0, n = 0;
+      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) acc += tmp[(j + dj) * N + (i + di)] * wts[n++];
+      const k = j * N + i;
+      field[k] = tmp[k] * (1 - m) + (acc / 16) * m;
+    }
+  }
+}
+function sanitize(v: number) {
+  if (!Number.isFinite(v)) return 0;
+  return v < 0 ? 0 : v > 0.95 ? 0.95 : v;
+}
+function frame() { return new Promise((r) => requestAnimationFrame(() => r(null))); }
+
+/** fill the world snow once. Call from LOADING, after roads and houses exist. */
+export async function prepareSnowField(onProgress?: (f: number) => void) {
+  const { WORLD } = grid();
+  minX = -WORLD; minZ = -WORLD; span = WORLD * 2;
+  const tmp = new Float32Array(N * N);
+  for (let j = 0; j < N; j++) {
+    const z = minZ + (j + 0.5) / N * span;
+    const row = j * N;
+    for (let i = 0; i < N; i++) {
+      const x = minX + (i + 0.5) / N * span;
+      let t = 0;
+      if (!hardSkip(x, z)) {
+        t = organicSnow(x, z);
+        const rd = roadAt(x, z);
+        if (rd[0] > 0.2) {
+          const road = smooth(0.25, 0.7, rd[0]);
+          t = t * (1 - road) + 0.015 * road;
+        }
+      }
+      tmp[row + i] = sanitize(t);
+    }
+    if ((j & 31) === 0) { onProgress?.(j / N * 0.62); await frame(); }
+  }
+  blur5(tmp, baseSnowData);
+  onProgress?.(0.72); await frame();
+  blur5(tmp, baseSnowData);
+  onProgress?.(0.82); await frame();
+  smoothEdges(tmp, baseSnowData);
+  for (let j = 0; j < N; j++) {
+    const z = minZ + (j + 0.5) / N * span;
+    const row = j * N;
+    for (let i = 0; i < N; i++) {
+      const x = minX + (i + 0.5) / N * span;
+      const t = hardSkip(x, z) ? 0 : sanitize(tmp[row + i]);
+      baseSnowData[row + i] = t;
+      snow[row + i] = t;
+    }
+  }
+  val.fill(0);
+  const neutral = Math.round((0.35 / 1.35) * 255);
+  data.fill(neutral);
+  activeTrackTexels.clear();
+  tex.needsUpdate = true;
+  bindSnowField((x, z) => sample(baseSnowData, x, z));
+  snowReady = true;
+  bakeMesh();
+  onProgress?.(1);
+}
+
 export function makeSnowLayer(scene: THREE.Scene) {
+  const { WORLD } = grid();
+  minX = -WORLD; minZ = -WORLD; span = WORLD * 2;
+  const S = span;
   geo = new THREE.PlaneGeometry(S, S, SEG, SEG);
   geo.rotateX(-Math.PI / 2);
   geo.setAttribute('aLift', new THREE.BufferAttribute(new Float32Array((SEG + 1) * (SEG + 1)), 1));
@@ -50,165 +196,194 @@ export function makeSnowLayer(scene: THREE.Scene) {
   mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   mesh.frustumCulled = false;
-  // after the x-ray pass, so the blanket hides feet without lighting them up
   mesh.renderOrder = 5;
   scene.add(mesh);
+  bakeMesh();
   makeClumps(scene);
-  // decals sit just above the drawn snow: a small print is finer than the blanket's mesh, so they stay on its top
-  Tracks.surface = (x: number, z: number) => { const th = snowThick(x, z); const press = pressDepth(x, z, th) * trailAt(x, z); return surfaceY(x, z) + Math.min(0.22, press) + 0.01; };
+  Tracks.surface = (x: number, z: number) => { const th = sample(baseSnowData, x, z); const press = pressDepth(x, z, th) * trailAt(x, z); return heightAt(x, z) + 0.03 + th - Math.min(0.22, press) + 0.01; };
 }
-function idx(x: number, z: number) {
-  const i = Math.floor(((x - origin.x) / S + 0.5) * N), j = Math.floor(((z - origin.y) / S + 0.5) * N);
+function bakeMesh() {
+  if (!geo) return;
+  const p = geo.attributes.position as THREE.BufferAttribute;
+  const a = geo.attributes.aSnow as THREE.BufferAttribute;
+  const lf = geo.attributes.aLift as THREE.BufferAttribute;
+  const half = span * 0.5;
+  for (let i = 0; i < p.count; i++) {
+    const wx = p.getX(i), wz = p.getZ(i);
+    p.setY(i, heightAt(wx, wz));
+    lf.setX(i, liftAt(wx, wz));
+    const edge = smooth(half, half - 12, Math.max(Math.abs(wx), Math.abs(wz)));
+    a.setXYZ(i, snowReady ? sample(baseSnowData, wx, wz) : 0.2, edge, roadAt(wx, wz)[0]);
+  }
+  p.needsUpdate = true; a.needsUpdate = true; lf.needsUpdate = true;
+  geo.computeVertexNormals();
+}
+function sample(arr: Float32Array, x: number, z: number) {
+  if (!span) return 0;
+  const fx = ((x - minX) / span) * N - 0.5, fz = ((z - minZ) / span) * N - 0.5;
+  if (fx < 0 || fz < 0 || fx >= N - 1 || fz >= N - 1) return 0;
+  const i = Math.floor(fx), j = Math.floor(fz), u = fx - i, v = fz - j;
+  const k = j * N + i;
+  const a = arr[k], b = arr[k + 1], c = arr[k + N], d = arr[k + N + 1];
+  return (a + (b - a) * u) * (1 - v) + (c + (d - c) * u) * v;
+}
+function texIndex(i: number, j: number) {
   if (i < 0 || j < 0 || i >= N || j >= N) return -1;
   return j * N + i;
 }
-export function trailAt(x: number, z: number) { const k = idx(x, z); return k < 0 ? 0 : Math.max(0, tgt[k]); }
-/** how deep a print can sink: at least a few centimetres in snow, only the thin film on a road */
-function pressDepth(x: number, z: number, th: number) { return Math.max(th, 0.065 * (1 - roadAt(x, z)[0])) * 0.92; }
-export function surfaceY(x: number, z: number) { const th = snowThick(x, z); return heightAt(x, z) + 0.03 + th - pressDepth(x, z, th) * trailAt(x, z); }
-
-function shift(arr: Float32Array, di: number, dj: number) {
-  const old = arr.slice();
-  arr.fill(0);
-  if (Math.abs(di) < N && Math.abs(dj) < N) {
-    for (let j = 0; j < N; j++) {
-      const oj = j + dj; if (oj < 0 || oj >= N) continue;
-      for (let i = 0; i < N; i++) { const oi = i + di; if (oi < 0 || oi >= N) continue; arr[j * N + i] = old[oj * N + oi]; }
-    }
-  }
+function texelCenter(i: number, j: number) {
+  return [minX + (i + 0.5) / N * span, minZ + (j + 0.5) / N * span] as const;
 }
-// regions where the shown snow is still moving toward its target
-const active: { i0: number; i1: number; j0: number; j1: number; t: number }[] = [];
-function recenter(cx: number, cz: number) {
-  const step = S / N;
-  const nx = Math.round(cx / step) * step, nz = Math.round(cz / step) * step;
-  const di = Math.round((nx - origin.x) / step), dj = Math.round((nz - origin.y) / step);
-  shift(val, di, dj); shift(tgt, di, dj);
-  for (let k = 0; k < val.length; k++) data[k] = Math.max(0, Math.min(255, ((val[k] + 0.35) / 1.35) * 255));
-  for (const r of active) { r.i0 -= di; r.i1 -= di; r.j0 -= dj; r.j1 -= dj; }
-  origin.set(nx, nz);
-  mesh.position.set(nx, 0, nz);
-  const p = geo.attributes.position as THREE.BufferAttribute, a = geo.attributes.aSnow as THREE.BufferAttribute;
-  for (let i = 0; i < p.count; i++) {
-    const lx = p.getX(i), lz = p.getZ(i), wx = lx + nx, wz = lz + nz;
-    p.setY(i, heightAt(wx, wz));
-    (geo.attributes.aLift as THREE.BufferAttribute).setX(i, liftAt(wx, wz));
-    a.setXYZ(i, snowThick(wx, wz), smooth(S / 2, S / 2 - 8, Math.max(Math.abs(lx), Math.abs(lz))), roadAt(wx, wz)[0]);
-  }
-  p.needsUpdate = true; a.needsUpdate = true; geo.attributes.aLift.needsUpdate = true;
-  geo.computeVertexNormals();
-  dirty = true;
+export function trailAt(x: number, z: number) {
+  const t = sample(val, x, z);
+  return t > 0 ? t : 0;
+}
+function pressDepth(x: number, z: number, th: number) { return Math.max(th, 0.065 * (1 - roadAt(x, z)[0])) * 0.92; }
+export function surfaceY(x: number, z: number) {
+  const th = snowThick(x, z);
+  return heightAt(x, z) + 0.03 + th - pressDepth(x, z, th) * trailAt(x, z);
 }
 /** the ground changed under the blanket (a road was painted): rebuild its depth in that box */
 export function refreshSnowArea(x0: number, z0: number, x1: number, z1: number, ground = false) {
   refreshTerrainThick(x0, z0, x1, z1);
-  if (!geo || x1 < origin.x - S / 2 || x0 > origin.x + S / 2 || z1 < origin.y - S / 2 || z0 > origin.y + S / 2) return;
+  if (!geo) return;
   const a = geo.attributes.aSnow as THREE.BufferAttribute, p = geo.attributes.position as THREE.BufferAttribute, lfa = geo.attributes.aLift as THREE.BufferAttribute;
+  const half = span * 0.5;
   for (let i = 0; i < p.count; i++) {
-    const wx = p.getX(i) + origin.x, wz = p.getZ(i) + origin.y;
+    const wx = p.getX(i), wz = p.getZ(i);
     if (wx < x0 || wx > x1 || wz < z0 || wz > z1) continue;
-    a.setX(i, snowThick(wx, wz)); a.setZ(i, roadAt(wx, wz)[0]);
+    const edge = smooth(half, half - 12, Math.max(Math.abs(wx), Math.abs(wz)));
+    a.setXYZ(i, snowThick(wx, wz), edge, roadAt(wx, wz)[0]);
     if (ground) { p.setY(i, heightAt(wx, wz)); lfa.setX(i, liftAt(wx, wz)); }
   }
   a.needsUpdate = true;
   if (ground) { p.needsUpdate = true; lfa.needsUpdate = true; geo.computeVertexNormals(); }
 }
-/** move the blanket to (cx, cz) now, e.g. where the editor camera looks */
-export function focusSnow(cx: number, cz: number) { if (geo && (Math.abs(cx - origin.x) > 10 || Math.abs(cz - origin.y) > 10)) recenter(cx, cz); }
-function region(x: number, z: number, R: number) {
-  const i0 = Math.max(0, Math.floor(((x - R - origin.x) / S + 0.5) * N)), i1 = Math.min(N - 1, Math.ceil(((x + R - origin.x) / S + 0.5) * N));
-  const j0 = Math.max(0, Math.floor(((z - R - origin.y) / S + 0.5) * N)), j1 = Math.min(N - 1, Math.ceil(((z + R - origin.y) / S + 0.5) * N));
-  return { i0, i1, j0, j1 };
+/** the field is the whole valley, so the camera no longer drags a patch */
+export function focusSnow(_cx: number, _cz: number) { void _cx; void _cz; }
+
+function writeByte(k: number) {
+  const v = val[k];
+  data[k] = v <= -0.35 ? 0 : v >= 1 ? 255 : ((v + 0.35) / 1.35) * 255;
 }
-function touch(rg: { i0: number; i1: number; j0: number; j1: number }) {
-  if (rg.i1 < rg.i0 || rg.j1 < rg.j0) return;
-  // merge with an overlapping live region so a walk keeps a handful of boxes, not hundreds
-  for (const r of active) {
-    if (rg.i0 <= r.i1 + 2 && rg.i1 >= r.i0 - 2 && rg.j0 <= r.j1 + 2 && rg.j1 >= r.j0 - 2 && (Math.max(r.i1, rg.i1) - Math.min(r.i0, rg.i0)) < 48 && (Math.max(r.j1, rg.j1) - Math.min(r.j0, rg.j0)) < 48) {
-      r.i0 = Math.min(r.i0, rg.i0); r.i1 = Math.max(r.i1, rg.i1); r.j0 = Math.min(r.j0, rg.j0); r.j1 = Math.max(r.j1, rg.j1); r.t = 0; return;
+function digAt(k: number, depth: number) {
+  const base = baseSnowData[k];
+  const left = base * (1 - depth);
+  if (!(left < snow[k])) {
+    const press = base > 0.025 ? (base - snow[k]) / base : 0;
+    if (press <= val[k]) return;
+  } else snow[k] = left;
+  const press = base > 0.025 ? Math.min(1, (base - snow[k]) / base) : depth;
+  if (press > val[k]) val[k] = press;
+  writeByte(k);
+  activeTrackTexels.add(k);
+  dirty = true;
+}
+function bermAt(k: number, lip: number) {
+  if (!(lip < val[k]) || val[k] > 0.18) return;
+  val[k] = lip;
+  writeByte(k);
+  activeTrackTexels.add(k);
+  dirty = true;
+}
+function quintic(t: number) {
+  const x = t < 0 ? 0 : t > 1 ? 1 : t;
+  return x * x * x * (x * (x * 6 - 15) + 10);
+}
+function range(x0: number, z0: number, x1: number, z1: number, pad: number) {
+  const u0 = Math.max(0, Math.floor(((Math.min(x0, x1) - pad - minX) / span) * N));
+  const u1 = Math.min(N - 1, Math.ceil(((Math.max(x0, x1) + pad - minX) / span) * N));
+  const v0 = Math.max(0, Math.floor(((Math.min(z0, z1) - pad - minZ) / span) * N));
+  const v1 = Math.min(N - 1, Math.ceil(((Math.max(z0, z1) + pad - minZ) / span) * N));
+  return { u0, u1, v0, v1 };
+}
+function distSeg(px: number, pz: number, ax: number, az: number, bx: number, bz: number) {
+  const abx = bx - ax, abz = bz - az, ab2 = abx * abx + abz * abz;
+  let t = ab2 < 1e-8 ? 0 : ((px - ax) * abx + (pz - az) * abz) / ab2;
+  if (t < 0) t = 0; else if (t > 1) t = 1;
+  return Math.hypot(px - (ax + abx * t), pz - (az + abz * t));
+}
+function paint(u0: number, u1: number, v0: number, v1: number, falloff: (wx: number, wz: number) => number, amount: number, berm: boolean, flank: number) {
+  for (let j = v0; j <= v1; j++) for (let i = u0; i <= u1; i++) {
+    const [wx, wz] = texelCenter(i, j);
+    const e = falloff(wx, wz);
+    const k = texIndex(i, j);
+    if (k < 0) continue;
+    if (e < 1) digAt(k, amount * (1 - quintic(e)));
+    else if (berm && e < 1 + flank) {
+      const d = (e - 1) / flank;
+      const lip = -0.35 * Math.sin(Math.min(1, d) * Math.PI) * amount * (1 - quintic(d));
+      bermAt(k, lip);
     }
   }
-  active.push({ ...rg, t: 0 });
 }
-/** press the snow: r radius in metres, amount 0..1; berm adds a ridge around it.
- *  The snow does not jump: it sinks toward the new shape over a short moment. */
+/** press the snow: r radius in metres, amount 0..1; berm adds a ridge around it. */
 export function stamp(x: number, z: number, r: number, amount = 1, berm = true) {
-  stampOval(x, z, 0, r, r, amount, berm);
+  stampSegment(x, z, x, z, r, amount, berm);
 }
-/** an oval press (boot sole, body plough) rotated to heading h: hw half-width, hl half-length.
- *  instant writes the shown snow too, so a pose can already sit in a hollow on the first frame. */
-export function stampOval(x: number, z: number, h: number, hw: number, hl: number, amount = 1, berm = true, instant = false) {
-  const step = S / N;
-  hw = Math.max(0.04, hw); hl = Math.max(0.04, hl);
-  const flankW = Math.max(0.2, Math.min(hw, hl) * 0.9);
-  const rr = Math.max(hw, hl), R = rr + (berm ? flankW : 0);
-  const rg = region(x, z, R);
+/** an oval press (boot sole, body). The rim fades with a quintic, not a hard circle. */
+export function stampOval(x: number, z: number, h: number, hw: number, hl: number, amount = 1, berm = true, _instant = false) {
+  void _instant;
+  const texel = span / N;
+  hw = Math.max(texel * 0.72, hw); hl = Math.max(texel * 0.72, hl);
+  const flank = berm ? 0.9 : 0;
+  const R = Math.max(hw, hl) * (1 + flank);
+  const rg = range(x, z, x, z, R);
   const sh = Math.sin(h), ch = Math.cos(h);
-  for (let j = rg.j0; j <= rg.j1; j++)
-    for (let i = rg.i0; i <= rg.i1; i++) {
-      const wx = origin.x + (i + 0.5 - N / 2) * step - x, wz = origin.y + (j + 0.5 - N / 2) * step - z;
-      const lf = wx * sh + wz * ch, ls = wx * ch - wz * sh; // along heading, sideways
-      const e = Math.hypot(lf / hl, ls / hw); // 1 = rim of the oval
-      const k = j * N + i;
-      if (e < 1) tgt[k] = Math.max(tgt[k], amount * smooth(1, 0.45, e));
-      else if (berm && tgt[k] < 0.18) {
-        const d = (e - 1) * Math.min(hw, hl);
-        if (d < flankW) {
-          // snow pushed aside: a lip along the flanks, only a hint at the nose and the tail
-          const flank = smooth(0.28, 1.02, Math.abs(ls) / hw) * (1 - 0.7 * smooth(0.72, 1.2, Math.abs(lf) / hl));
-          const lip = -0.35 * Math.sin((d / flankW) * Math.PI) * amount * flank;
-          if (lip < tgt[k]) tgt[k] = lip;
-        }
-      }
-      if (instant) {
-        val[k] = tgt[k];
-        data[k] = Math.max(0, Math.min(255, ((val[k] + 0.35) / 1.35) * 255));
-      }
-    }
-  if (instant) dirty = true;
-  touch(rg);
+  paint(rg.u0, rg.u1, rg.v0, rg.v1, (wx, wz) => {
+    const dx = wx - x, dz = wz - z;
+    const lf = dx * sh + dz * ch, ls = dx * ch - dz * sh;
+    return Math.hypot(lf / hl, ls / hw);
+  }, amount, berm, flank);
 }
-let acc = 0;
-export function updateSnowLayer(dt: number, cx: number, cz: number, refill: number) {
-  if (Math.abs(cx - origin.x) > 10 || Math.abs(cz - origin.y) > 10) recenter(cx, cz);
-  // the shown snow eases toward its target: boots sink in over a fraction of a second, a trench opens as you push
-  const sinkStep = dt * 3.2, rise = dt * 2.2;
-  for (let n = active.length - 1; n >= 0; n--) {
-    const r = active[n];
-    let moving = false;
-    for (let j = r.j0; j <= r.j1; j++) {
-      const row = j * N;
-      for (let i = r.i0; i <= r.i1; i++) {
-        const k = row + i, d = tgt[k] - val[k];
-        if (d === 0) { continue; }
-        moving = true;
-        const st = d > 0 ? sinkStep : rise;
-        val[k] = Math.abs(d) <= st ? tgt[k] : val[k] + Math.sign(d) * st * (0.35 + 0.65 * Math.min(1, Math.abs(d) * 2.5));
-        data[k] = Math.max(0, Math.min(255, ((val[k] + 0.35) / 1.35) * 255));
+/** continuous rut from the last point to this one. A capsule, so a fast step leaves no dots. */
+export function stampSegment(x0: number, z0: number, x1: number, z1: number, radius: number, amount = 1, berm = true) {
+  radius = Math.max(span / N * 0.72, radius);
+  const len = Math.hypot(x1 - x0, z1 - z0);
+  if (len > 40) { stampOval(x1, z1, 0, radius, radius, amount, berm); return; }
+  const flank = berm ? 0.85 : 0;
+  const rg = range(x0, z0, x1, z1, radius * (1 + flank));
+  paint(rg.u0, rg.u1, rg.v0, rg.v1, (wx, wz) => distSeg(wx, wz, x0, z0, x1, z1) / radius, amount, berm, flank);
+}
+function heldOpen(k: number) {
+  if (!persistent.length) return false;
+  const i = k % N, j = (k / N) | 0;
+  const [x, z] = texelCenter(i, j);
+  for (const p of persistent) if ((x - p.x) * (x - p.x) + (z - p.z) * (z - p.z) < p.r * p.r) return true;
+  return false;
+}
+function coverRate() {
+  const s = G.weather?.snow || 0, w = G.weather?.wind || 0;
+  // Calmo barely dusts, Fresco slow, Forte steady, Bufera fills a print in a few seconds
+  return 0.00002 + s * 0.0009 + w * s * 0.00028;
+}
+export function updateSnowLayer(dt: number, _cx: number, _cz: number, _refill: number) {
+  void _cx; void _cz; void _refill;
+  for (const p of persistent) stamp(p.x, p.z, p.r, 1, false);
+  const step = coverRate() * gameDelta(dt);
+  if (step > 0 && activeTrackTexels.size) {
+    const drop: number[] = [];
+    for (const k of activeTrackTexels) {
+      if (heldOpen(k)) continue;
+      const base = baseSnowData[k];
+      if (snow[k] < base - 1e-4) {
+        snow[k] = Math.min(base, snow[k] + step * Math.max(0.05, base));
+        val[k] = base > 0.025 ? Math.max(0, (base - snow[k]) / base) : 0;
+      } else if (val[k] < 0) val[k] = Math.min(0, val[k] + step * 0.6);
+      else { snow[k] = base; val[k] = 0; }
+      writeByte(k);
+      dirty = true;
+      if (Math.abs(snow[k] - base) < 1e-3 && Math.abs(val[k]) < 0.012) {
+        snow[k] = base; val[k] = 0; writeByte(k); drop.push(k);
       }
     }
-    r.t += dt;
-    if (moving) dirty = true;
-    if (!moving || r.t > 3) active.splice(n, 1);
+    for (const k of drop) activeTrackTexels.delete(k);
   }
-  acc += dt;
-  if (acc > 0.25) {
-    const r = refill * acc;
-    for (const p of persistent) stamp(p.x, p.z, p.r, 1, false);
-    for (let k = 0; k < val.length; k++) {
-      let v = val[k];
-      if (v > 0) v = Math.max(0, v - r); else if (v < 0) v = Math.min(0, v + r * 0.6);
-      val[k] = v;
-      const t = tgt[k];
-      tgt[k] = t > 0 ? Math.max(0, t - r) : t < 0 ? Math.min(0, t + r * 0.6) : 0;
-      data[k] = Math.max(0, Math.min(255, ((v + 0.35) / 1.35) * 255));
-    }
-    acc = 0;
-    dirty = true;
-  }
-  if (dirty) {
+  sinceUp += dt;
+  if (dirty && sinceUp >= 0.033) {
     tex.needsUpdate = true;
     dirty = false;
+    sinceUp = 0;
   }
   updateClumps(dt);
 }

@@ -38,7 +38,7 @@ import { updateBars } from './bars';
 import { updateCook } from './cook';
 import { initInput, inp, escOwner } from './input';
 import { sfx } from './audio';
-import { makeSnowLayer, updateSnowLayer, trailAt } from './snowlayer';
+import { makeSnowLayer, prepareSnowField, updateSnowLayer, trailAt } from './snowlayer';
 
 function gameHost() {
   const el = document.getElementById('game');
@@ -158,7 +158,8 @@ async function boot() {
     tesana.gameplay.levelStart({ levelId: 'valle', levelIndex: 0 });
   });
   setLoading(0);
-  await loadAll((f) => setLoading(f * 0.9));
+  await prepareSnowField((f) => setLoading(f * 0.2));
+  await loadAll((f) => setLoading(0.2 + f * 0.7));
   await preloadMapPreviews((f) => setLoading(0.9 + f * 0.05));
   populate();
   populateAnimals();

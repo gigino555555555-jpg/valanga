@@ -10,7 +10,7 @@ import { angleDiff, clamp, mulberry32 } from './util';
 import { sfx } from './audio';
 import { fires } from './entities';
 import { spots } from './world';
-import { stamp, tossClumps } from './snowlayer';
+import { stampSegment, tossClumps } from './snowlayer';
 import { buildWolf, armWolf, stepWolf, directPack, noteWolfDeath, noteWolfHit, dropWolf } from './wolf';
 const R = mulberry32(31);
 export const ACFG: Record<string, any> = {
@@ -493,10 +493,11 @@ export function updateAnimals(dt, player) {
 			else a.anim.play("Idle", .3, 1);
 		}
 		// tracks
-		a.stepD += Math.hypot(a.pos.x - px, a.pos.z - pz);
+		const movedA = Math.hypot(a.pos.x - px, a.pos.z - pz);
+		a.stepD += movedA;
+		if (movedA > 0.004 && dist < 50) stampSegment(px, pz, a.pos.x, a.pos.z, .12 * c.scale + .05, .85, false);
 		if (a.stepD > .7 * c.scale && dist < 50) {
 			a.stepD = 0;
-			stamp(a.pos.x, a.pos.z, .12 * c.scale + .05, .85);
 			if (a.speed > Math.max(1.8, (c.walk || 1) * 1.45) && snowThick(a.pos.x, a.pos.z) > .14) tossClumps(a.pos.x, a.pos.z, a.heading, 1, .65 + Math.min(.5, a.speed / 5), Math.random() < .5 ? 1 : -1);
 			if (dist < 30 && G.quality > 0) for (let i = 0; i < 2; i++) G.smoke.emit({
 				x: a.pos.x,
@@ -925,9 +926,9 @@ export function updateRaiders(dt, player) {
 		const aiming = gun && r.state === "chase" && r.speed < .3 && r.aim > -1.2;
 		r.anim.play(aiming && r.anim.acts.Aim ? "Aim" : r.speed > 2.5 ? "Jog" : r.speed > .3 ? "Walk" : "Idle", .2, r.speed > 2.5 ? r.speed / 3.6 : r.speed > .3 ? Math.max(.7, r.speed / 1.4) : 1);
 		r.stepD += Math.hypot(r.pos.x - px, r.pos.z - pz);
+		if (Math.hypot(r.pos.x - px, r.pos.z - pz) > 0.004) stampSegment(px, pz, r.pos.x, r.pos.z, .3, .9, false);
 		if (r.stepD > .75) {
 			r.stepD = 0;
-			stamp(r.pos.x, r.pos.z, .3, .9);
 			if (r.speed > 2.2 && snowThick(r.pos.x, r.pos.z) > .14) tossClumps(r.pos.x, r.pos.z, r.heading, 1, .7, Math.random() < .5 ? 1 : -1);
 			G.tracks.add(r.pos.x, r.pos.z, r.heading, 0, .3, .42, .5);
 		}

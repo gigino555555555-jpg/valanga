@@ -7,7 +7,7 @@ import { Grid } from './items';
 import { clamp } from './util';
 import { sfx } from './audio';
 import type { Log, Container } from './entities';
-import { stamp } from './snowlayer';
+import { stampSegment } from './snowlayer';
 import { level, defaultBed, cargoScale, type BedLayout, type BedSlot, type VehicleSpawn } from './leveldata';
 import { attachXray } from './xray';
 
@@ -18,6 +18,7 @@ export const car = {
 };
 
 const WHEELBASE = 2.56;
+const lastWheel: { x: number; z: number }[] = [];
 const RIM_OFF: Record<string, [number, number]> = {
   WheelFR: [0.062, 0.007], WheelFL: [0.062, 0.005], WheelRR: [0.054, -0.013], WheelRL: [0.056, -0.012],
 };
@@ -410,11 +411,16 @@ export function driveCar(dt: number, throttle: number, steerIn: number) {
   updateWheels(dt);
   plantWheels();
   car.trackD += Math.abs(car.speed) * dt;
-  if (car.trackD > 0.5) {
+  if (car.trackD > 0.35) {
     car.trackD = 0;
+    let wi = 0;
     for (const lz of [1.26, -1.3]) for (const lx of [-0.85, 0.85]) {
       const wx = car.pos.x + (rx * lx + fx * lz) * sc, wz = car.pos.z + (rz * lx + fz * lz) * sc;
-      stamp(wx, wz, 0.32 * Math.min(sc, 2), 1);
+      const prev = lastWheel[wi];
+      if (prev) stampSegment(prev.x, prev.z, wx, wz, 0.32 * Math.min(sc, 2), 1, true);
+      else stampSegment(wx, wz, wx, wz, 0.32 * Math.min(sc, 2), 1, true);
+      lastWheel[wi] = { x: wx, z: wz };
+      wi++;
       G.tracks.add(wx, wz, car.heading, 2, 0.38, 0.7, 1);
     }
   }
