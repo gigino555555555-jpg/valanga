@@ -365,9 +365,9 @@ function wolfSnow(a: Animal, clip: string, moved: number, dt: number, dist: numb
   a.stepD = 0;
   m.side ^= 1;
   const s = m.side ? 1 : -1;
-  const px = b.x + Math.cos(a.heading) * 0.18 * s;
-  const pz = b.z - Math.sin(a.heading) * 0.18 * s;
-  stampOval(px, pz, a.heading, 0.055 + Math.min(eff, 0.2) * 0.05, 0.09, 1);
+  const px = b.x + Math.cos(a.heading) * 0.16 * s;
+  const pz = b.z - Math.sin(a.heading) * 0.16 * s;
+  stampOval(px, pz, a.heading, 0.07, 0.13, 1, true);
   G.tracks.add(px, pz, a.heading, 1, 0.24, 0.3, 0.55);
   if (dist < 28 && G.quality > 0) for (let i = 0; i < 2; i++) G.smoke.emit({ x: px, y: a.pos.y + 0.06, z: pz, vx: (Math.random() - 0.5) * 0.7, vy: 0.35 + Math.random() * 0.4, vz: (Math.random() - 0.5) * 0.7, grav: 3, max: 0.45, s0: 0.04, s1: 0.16, r: 0.95, g: 0.97, b: 1, a: 0.32, drag: 1.4 });
 }

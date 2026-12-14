@@ -2116,20 +2116,12 @@ export function updatePlayer(dt) {
 		if (gaitOn && (crossL || crossR) || P.stepD > 1.6) {
 			P.stepD = 0;
 			P.stepSide = crossR ? 1 : 0;
-			const foot = crossR ? P.bones.RightFoot : P.bones.LeftFoot;
-			let fxp, fzp;
-			if (foot) {
-				P.obj.updateMatrixWorld(true);
-				foot.getWorldPosition(_v);
-				fxp = _v.x + Math.sin(P.heading) * .08;
-				fzp = _v.z + Math.cos(P.heading) * .08;
-			} else {
-				const s = P.stepSide ? 1 : -1;
-				fxp = P.pos.x + Math.cos(P.heading) * .14 * s;
-				fzp = P.pos.z - Math.sin(P.heading) * .14 * s;
-			}
-			// boot print: an oval along the walking direction, wider and longer the deeper the snow
-			stampOval(fxp, fzp, P.heading, .075 + Math.min(eff, .6) * .14, .15 + Math.min(eff, .6) * .16, 1);
+			const side = P.stepSide ? 1 : -1;
+			const fx = Math.sin(P.heading), fz = Math.cos(P.heading);
+			const rx = Math.cos(P.heading), rz = -Math.sin(P.heading);
+			const fxp = P.pos.x + rx * 0.16 * side + fx * 0.05;
+			const fzp = P.pos.z + rz * 0.16 * side + fz * 0.05;
+			stampOval(fxp, fzp, P.heading, 0.09, 0.24, 1, true);
 			if (eff > .1) tossClumps(fxp, fzp, P.heading, eff > .32 ? 2 : 1, .55 + Math.min(1, P.speed / 5), P.stepSide ? 1 : -1);
 			if (roadAt(fxp, fzp)[0] < .45 && wd < .05) G.tracks.add(fxp, fzp, P.heading, 0, .36, .44, deep / 2);
 			if (!G.insideB) sfx.step(deep / 2);
@@ -2162,8 +2154,7 @@ export function updatePlayer(dt) {
 		}
 		// in deeper snow the shins plough a channel that opens continuously as the body moves through
 		if (eff > .22 && P.speed > .2 && !G.insideB) {
-			const e6 = Math.min(eff, .6);
-			stampSegment(ox, oz, P.pos.x, P.pos.z, .14 + e6 * .42, Math.min(1, (eff - .15) * 2.4) * Math.min(1, P.speed / .6), true);
+			stampSegment(ox, oz, P.pos.x, P.pos.z, 0.06, Math.min(1, (eff - .15) * 2.4) * Math.min(1, P.speed / .6), true);
 			if (eff > .28 && P.speed > .35 && Math.random() < dt * 5) tossClumps(P.pos.x, P.pos.z, P.heading, 1, .65 + Math.min(.5, eff), Math.random() < .5 ? 1 : -1);
 		}
 		if (eff > .42 && P.speed > .3 && !G.insideB && Math.random() < dt * (G.quality === 0 ? 6 : 16)) {
