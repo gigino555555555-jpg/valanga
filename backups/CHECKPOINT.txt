@@ -1,6 +1,6 @@
-Checkpoint build 2026-12-14 10:58 CET
-Commit: 1ed2746 (main)
-Archivio attuale: backups/build-ok-2026-12-14-1058.tar.gz
-Codice ripristinabile: .checkpoints/obiettivi-ok (copiare src/ sopra /workspace/src)
-Include: obiettivi in sequenza (ascia, poi ispezione del fuoristrada, poi falò), foglio nel mezzo, contorno solo sull'obiettivo attivo, salvataggio mondo su GitHub, asset mappa con collisione poligonale, pino bianco.
-Il checkpoint precedente resta in .checkpoints/sagome-ok.
+Checkpoint build 2026-12-14 17:51 CET
+Commit: a21356b (main)
+Archivio attuale: backups/build-ok-2026-12-14-1751.tar.gz
+Codice ripristinabile: .checkpoints/pennello-neve-ok (copiare src/ sopra /workspace/src)
+Include: obiettivi in sequenza (ascia, poi ispezione del fuoristrada, poi falò), foglio nel mezzo, contorno solo sull'obiettivo attivo, salvataggio mondo su GitHub, asset mappa con collisione poligonale, pino bianco, Pennello Neve nell'editor (aggiungi o togli, quattro forme, spessore salvato con Salva il mondo, il terreno non si muove).
+I checkpoint precedenti sono stati rimossi. Questo è l'unico.
