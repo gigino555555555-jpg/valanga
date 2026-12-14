@@ -1,5 +1,6 @@
-Checkpoint build 2026-12-12 04:27 CET
-Archivio attuale: backups/build-ok-2026-12-12-0427.tar.gz
-Codice ripristinabile: .checkpoints/sagome-ok (copiare src/ sopra /workspace/src)
-Include: sagome x-ray (player, oggetti a terra, veicolo), conca del risveglio, bordo e zolle di neve, solco dell'albero solo all'impatto, pioppi, ghiaccio PBR, acqua dell'editor, vento e nevischio.
-I checkpoint e le build precedenti sono stati eliminati.
+Checkpoint build 2026-12-14 10:58 CET
+Commit: 1ed2746 (main)
+Archivio attuale: backups/build-ok-2026-12-14-1058.tar.gz
+Codice ripristinabile: .checkpoints/obiettivi-ok (copiare src/ sopra /workspace/src)
+Include: obiettivi in sequenza (ascia, poi ispezione del fuoristrada, poi falò), foglio nel mezzo, contorno solo sull'obiettivo attivo, salvataggio mondo su GitHub, asset mappa con collisione poligonale, pino bianco.
+Il checkpoint precedente resta in .checkpoints/sagome-ok.
