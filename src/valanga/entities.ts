@@ -505,4 +505,26 @@ function applyFixtureEdits() {
     if (e.s) f.obj.scale.fromArray(e.s);
     if (f.col) moveCircle(f.col, f.obj.position.x, f.obj.position.z, 0.5 * Math.max(Math.abs(f.obj.scale.x), Math.abs(f.obj.scale.z)));
   }
+  // copies the editor pasted: they have no spot in the generated world, so the fixture itself spawns them
+  for (const e of level.fixtures) {
+    if (!e.id.startsWith('copia:') || e.del || !e.p || e.p.length < 3) continue;
+    if (e.id.startsWith('copia:cassa:')) {
+      if (containers.some((c) => c.editId === e.id)) continue;
+      const kind = e.id.split(':')[2] || 'wild';
+      const c = spawnContainer(kind, e.p[0], e.p[2], 0);
+      c.editId = e.id; c.locked = true; c.loose = true;
+      c.obj.position.fromArray(e.p);
+      if (e.q) c.obj.quaternion.fromArray(e.q);
+      if (e.s) c.obj.scale.fromArray(e.s);
+      if (c.col) moveCircle(c.col, c.obj.position.x, c.obj.position.z, 0.45 * Math.max(Math.abs(c.obj.scale.x), Math.abs(c.obj.scale.z)));
+    } else if (e.id.startsWith('copia:falo:')) {
+      if (fires.some((f) => f.editId === e.id)) continue;
+      const f = spawnFire(e.p[0], e.p[2], e.id.split(':')[2] === '1', 0);
+      f.editId = e.id; f.locked = true;
+      f.obj.position.fromArray(e.p); f.pos.copy(f.obj.position); f.light.pos.copy(f.obj.position); f.light.pos.y += 0.9;
+      if (e.q) f.obj.quaternion.fromArray(e.q);
+      if (e.s) f.obj.scale.fromArray(e.s);
+      if (f.col) moveCircle(f.col, f.obj.position.x, f.obj.position.z, 0.5 * Math.max(Math.abs(f.obj.scale.x), Math.abs(f.obj.scale.z)));
+    }
+  }
 }

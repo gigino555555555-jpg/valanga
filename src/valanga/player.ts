@@ -7,7 +7,7 @@ import { nearAxe } from './worldaxe';
 import { followGear, capturePlayerBases, bowFaceYaw } from './fitbridge';
 import { spawnChar, clips, Anim, findBone, makeRifleMesh, makeAxeMesh, makePackMesh, makeBowMesh, makeArrowMesh } from './models';
 import { resolve, query } from './collide';
-import { ITEMS, RECIPES } from './items';
+import { ITEMS, RECIPES, carrySize } from './items';
 import { felled, buildings, setCutaway, treeAssets } from './world';
 import { pickups, removePickup, logs, spawnLog, containers, fires, spawnFire, shelters, spawnShelter, snares, spawnSnare, spawnPickup } from './entities';
 import { animals, damageAnimal, ACFG, raiders, damageRaider, alertRaiders, breath, spawnWolfPack, rollZone, lineClear } from './actors';
@@ -419,17 +419,10 @@ export function giveItem(id, n = 1, dur = undefined) {
 		notify("Zaino pieno: " + ITEMS[id].name + " a terra.", "bad");
 	}
 	if (n - left > 0) notify(`+${n - left} ${ITEMS[id].name}`, "good");
-	if (id === "backpack") useBackpack();
 	if (id === "raw" && !G.flags.rawWarn) {
 		G.flags.rawWarn = true;
 		notify("L'odore della carne cruda attira i lupi. Cuocila presto.", "bad");
 	}
-}
-function useBackpack() {
-	if (G.inv.w >= 8) return;
-	G.inv.remove("backpack", 1);
-	G.inv.resize(8, 6);
-	notify("Zaino grande: più spazio!", "good");
 }
 export function useStack(s) {
 	const d = ITEMS[s.id];
@@ -445,10 +438,6 @@ export function useStack(s) {
 	}
 	if (s.id === "axe") {
 		setHeld("axe");
-		return true;
-	}
-	if (s.id === "backpack") {
-		useBackpack();
 		return true;
 	}
 	if (d.use === "eat") {
@@ -493,8 +482,9 @@ export function wear(s) {
 	const cur = G.worn[slot];
 	G.inv.items.splice(G.inv.items.indexOf(s), 1);
 	G.worn[slot] = s;
+	if (slot === "bag" || slot === "backpack") applyCarry();
 	syncPack();
-	if (cur) giveItem(cur.id, 1);
+	if (cur) giveItem(cur.id, cur.n || 1, cur.dur);
 	notify(`Indossi: ${d.name}`, "good");
 	sfx.pick();
 	return true;
@@ -502,7 +492,18 @@ export function wear(s) {
 export function unwear(slot) {
 	const s = G.worn[slot];
 	if (!s) return;
-	if (G.inv.add(s.id, 1) === 0) G.worn[slot] = null;
+	if (slot === "bag" || slot === "backpack") {
+		G.worn[slot] = null;
+		applyCarry();
+		if (G.inv.add(s.id, 1, s.dur) !== 0) {
+			G.worn[slot] = s;
+			applyCarry();
+			notify("Nessuno spazio nello zaino.", "bad");
+		}
+		syncPack();
+		return;
+	}
+	if (G.inv.add(s.id, 1, s.dur) === 0) G.worn[slot] = null;
 	else notify("Nessuno spazio nello zaino.", "bad");
 	syncPack();
 }
@@ -979,7 +980,6 @@ function pickUp(pk) {
 		return;
 	}
 	notify(`+${pk.n - left} ${ITEMS[pk.id].name}`, "good");
-	if (pk.id === "backpack") useBackpack();
 	if (left > 0) pk.n = left;
 	else removePickup(pk);
 	P.anim.oneShot("PickUp", .12, 1.8);
@@ -2588,7 +2588,26 @@ export function placeDowned(x, z, dir, s, dead, hp, poplar = false) {
 	G.scene.add(g);
 	downed.push({ obj: g, prop: null, x, z, dir, s, hp, dead: !!dead, poplar: !!poplar });
 }
-export function applyCarry() {}
+/** bare 4×3, bag 5×4, backpack 6×4, both 8×4. Items that no longer fit drop at the feet. */
+export function applyCarry() {
+	const { w, h } = carrySize(!!G.worn.backpack, !!G.worn.bag);
+	if (G.inv.w === w && G.inv.h === h) return;
+	const overflow = [];
+	if (w < G.inv.w || h < G.inv.h) {
+		for (const s of [...G.inv.items]) {
+			const z = G.inv.size(s);
+			if (s.x + z.w > w || s.y + z.h > h) {
+				G.inv.items.splice(G.inv.items.indexOf(s), 1);
+				overflow.push(s);
+			}
+		}
+	}
+	G.inv.resize(w, h);
+	for (const s of overflow) {
+		const left = G.inv.add(s.id, s.n, s.dur);
+		if (left > 0 && P.pos) spawnPickup(s.id, left, P.pos.x + .6, P.pos.z + .6, s.dur);
+	}
+}
 let packEdit = false, packPreview = false;
 function ensurePack() {
 	if (P.pack || !P.model) return P.pack;

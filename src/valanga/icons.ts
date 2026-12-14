@@ -44,6 +44,8 @@ const PHOTO: Record<string, string> = {
   shelter: 'shelter.png',
 };
 
+export const ICON_FILES = Object.values(PHOTO);
+
 export function itemIcon(id: string, turned = false): string {
   const file = PHOTO[id];
   if (!file) return '';
