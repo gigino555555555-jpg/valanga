@@ -29,7 +29,8 @@ export function makeSnowLayer(scene: THREE.Scene) {
     // prints show even in ankle-deep snow: a step always sinks at least a few centimetres
     float pd = max(th, 0.065 * (1.0 - aSnow.z)) * 0.92; // on a road a step only presses the thin film
     float berm = max(-tr, 0.0);
-    float snowDispY = 0.03 + th - pd * tr + berm * pd * 0.42;
+    // the cover itself (0.03 + thickness) is in the vertex Y, so sun, moon and torch shadows see the mound
+    float snowDispY = -pd * tr + berm * pd * 0.42;
     vTUV = tuv; vPD = min(pd, 0.3);
   `, 'uniform sampler2D uTrail; attribute vec3 aSnow; varying vec2 vTUV; varying float vPD;', { uTrail: { value: tex }, uTexel: { value: 1 / N } },
   'uniform sampler2D uTrail; uniform float uTexel; varying vec2 vTUV; varying float vPD;',
@@ -48,6 +49,7 @@ export function makeSnowLayer(scene: THREE.Scene) {
     diffuseColor.rgb *= 1.0 + max(-trf, 0.0) * 0.48 * (1.0 - roadK);
   }`);
   mesh = new THREE.Mesh(geo, mat);
+  mesh.castShadow = true;
   mesh.receiveShadow = true;
   mesh.frustumCulled = false;
   // after the x-ray pass, so the blanket hides feet without lighting them up
@@ -91,9 +93,11 @@ function recenter(cx: number, cz: number) {
   const p = geo.attributes.position as THREE.BufferAttribute, a = geo.attributes.aSnow as THREE.BufferAttribute;
   for (let i = 0; i < p.count; i++) {
     const lx = p.getX(i), lz = p.getZ(i), wx = lx + nx, wz = lz + nz;
-    p.setY(i, heightAt(wx, wz));
+    const fade = smooth(S / 2, S / 2 - 8, Math.max(Math.abs(lx), Math.abs(lz)));
+    const th = snowThick(wx, wz);
+    p.setY(i, heightAt(wx, wz) + 0.03 + th * fade);
     (geo.attributes.aLift as THREE.BufferAttribute).setX(i, liftAt(wx, wz));
-    a.setXYZ(i, snowThick(wx, wz), smooth(S / 2, S / 2 - 8, Math.max(Math.abs(lx), Math.abs(lz))), roadAt(wx, wz)[0]);
+    a.setXYZ(i, th, fade, roadAt(wx, wz)[0]);
   }
   p.needsUpdate = true; a.needsUpdate = true; geo.attributes.aLift.needsUpdate = true;
   geo.computeVertexNormals();
@@ -107,11 +111,14 @@ export function refreshSnowArea(x0: number, z0: number, x1: number, z1: number, 
   for (let i = 0; i < p.count; i++) {
     const wx = p.getX(i) + origin.x, wz = p.getZ(i) + origin.y;
     if (wx < x0 || wx > x1 || wz < z0 || wz > z1) continue;
-    a.setX(i, snowThick(wx, wz)); a.setZ(i, roadAt(wx, wz)[0]);
-    if (ground) { p.setY(i, heightAt(wx, wz)); lfa.setX(i, liftAt(wx, wz)); }
+    const th = snowThick(wx, wz), fade = a.getY(i);
+    a.setX(i, th); a.setZ(i, roadAt(wx, wz)[0]);
+    p.setY(i, heightAt(wx, wz) + 0.03 + th * fade);
+    if (ground) lfa.setX(i, liftAt(wx, wz));
   }
-  a.needsUpdate = true;
-  if (ground) { p.needsUpdate = true; lfa.needsUpdate = true; geo.computeVertexNormals(); }
+  a.needsUpdate = true; p.needsUpdate = true;
+  if (ground) lfa.needsUpdate = true;
+  geo.computeVertexNormals();
 }
 /** move the blanket to (cx, cz) now, e.g. where the editor camera looks */
 export function focusSnow(cx: number, cz: number) { if (geo && (Math.abs(cx - origin.x) > 10 || Math.abs(cz - origin.y) > 10)) recenter(cx, cz); }

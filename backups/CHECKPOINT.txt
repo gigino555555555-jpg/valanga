@@ -1,6 +1,6 @@
-Checkpoint build 2026-12-14 17:51 CET
-Commit: a21356b (main)
-Archivio attuale: backups/build-ok-2026-12-14-1751.tar.gz
-Codice ripristinabile: .checkpoints/pennello-neve-ok (copiare src/ sopra /workspace/src)
-Include: obiettivi in sequenza (ascia, poi ispezione del fuoristrada, poi falò), foglio nel mezzo, contorno solo sull'obiettivo attivo, salvataggio mondo su GitHub, asset mappa con collisione poligonale, pino bianco, Pennello Neve nell'editor (aggiungi o togli, quattro forme, spessore salvato con Salva il mondo, il terreno non si muove).
+Checkpoint build 2026-12-14 18:00 CET
+Commit: b0efdd0 (main)
+Archivio attuale: backups/build-ok-2026-12-14-1800.tar.gz
+Codice ripristinabile: .checkpoints/ombre-neve-ok (copiare src/ sopra /workspace/src)
+Include: obiettivi in sequenza (ascia, poi ispezione del fuoristrada, poi falò), foglio nel mezzo, contorno solo sull'obiettivo attivo, salvataggio mondo su GitHub, asset mappa con collisione poligonale, pino bianco, Pennello Neve nell'editor (aggiungi o togli, quattro forme, spessore salvato con Salva il mondo, il terreno non si muove), ombre della neve alzata con sole, luna e torcia.
 I checkpoint precedenti sono stati rimossi. Questo è l'unico.

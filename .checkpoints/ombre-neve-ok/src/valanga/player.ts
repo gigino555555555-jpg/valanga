@@ -337,6 +337,7 @@ export function createPlayer() {
 	}
 	P.flame = G.lights.add(new THREE.Vector3(), 16751178, 6, 13, 1.3);
 	P.flame.on = false;
+	P.flame.casts = true;
 	P.wakeT = 4.5;
 	P.lock = 4.5;
 	P.anim.oneShot("Wake", .01, .6);
