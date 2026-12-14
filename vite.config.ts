@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { readdirSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Plugin } from "vite";
@@ -26,6 +27,24 @@ function levelBakePlugin(): Plugin {
     const chunks: Buffer[] = [];
     for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
     return Buffer.concat(chunks);
+  };
+  const safe = (s: unknown) => String(s ?? "").replace(/gh[puo]_[A-Za-z0-9_]+/g, "•••").slice(0, 240);
+  let queue: Promise<void> = Promise.resolve();
+  const publishLevel = (root: string) => {
+    const run = queue.then(() => new Promise<{ github: boolean; commit?: string; unchanged?: boolean }>((resolve, reject) => {
+      const child = spawn(process.execPath, [join(root, "scripts/publish-level.mjs")], { cwd: root, env: process.env });
+      let out = "";
+      child.stdout.on("data", (d) => { out += d; });
+      child.stderr.on("data", (d) => { out += d; });
+      child.on("close", (code) => {
+        const line = out.trim().split("\n").filter(Boolean).pop() || "";
+        if (code !== 0) { reject(new Error(safe(line || "push fallito"))); return; }
+        try { resolve(JSON.parse(line)); }
+        catch { reject(new Error(safe(line || "risposta git illeggibile"))); }
+      });
+    }));
+    queue = run.then(() => undefined, () => undefined);
+    return run;
   };
   return {
     name: "valanga-level-bake",
@@ -59,10 +78,25 @@ function levelBakePlugin(): Plugin {
             res.statusCode = 200; res.end("ok"); return;
           }
           if (buf.length > 48 * 1024 * 1024) { res.statusCode = 413; res.end("too big"); return; }
-          JSON.parse(buf.toString("utf8"));
+          const text = buf.toString("utf8");
+          const data = JSON.parse(text);
           mkdirSync(levelDir, { recursive: true });
-          writeFileSync(pathOnly === "/__gear" ? join(levelDir, "gear.json") : levelFile, buf);
-          res.statusCode = 200; res.end("ok");
+          const file = pathOnly === "/__gear" ? join(levelDir, "gear.json") : levelFile;
+          writeFileSync(file, text);
+          if (pathOnly === "/__level" && data && typeof data.gear === "object" && data.gear) {
+            const gearFile = join(levelDir, "gear.json");
+            const next = JSON.stringify(data.gear);
+            let prev = "";
+            try { prev = JSON.stringify(JSON.parse(readFileSync(gearFile, "utf8"))); } catch { prev = ""; }
+            if (next !== prev) writeFileSync(gearFile, next);
+          }
+          if (pathOnly !== "/__level") { res.statusCode = 200; res.end("ok"); return; }
+          let github: { github: boolean; commit?: string; unchanged?: boolean; error?: string } = { github: false };
+          try { github = await publishLevel(root); }
+          catch (err) { github = { github: false, error: safe(err instanceof Error ? err.message : err) }; }
+          res.statusCode = 200;
+          res.setHeader("content-type", "application/json");
+          res.end(JSON.stringify({ ok: true, ...github }));
         } catch {
           res.statusCode = 400; res.end("bad");
         }

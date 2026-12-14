@@ -1423,7 +1423,7 @@ function buildUI() {
         <div class="dz-btns"><button id="dz-spawn" class="main">Il giocatore parte da questo punto</button></div>
         ${row('Nome versione', '<input type="text" id="dz-vname" placeholder="es. bosco a nord">')}
         <div class="dz-btns"><button id="dz-save" class="main">💾 Salva il mondo</button></div>
-        <div class="dz-help">Salva luci, effetti, terreno, pareti rocciose, strade, erba, alberi, modelli, la partenza del giocatore, l'aggancio dello zaino, gli agganci del fucile, la posizione del veicolo, i posti sul cassone e tutto quello che hai piazzato. Quel salvataggio è il mondo con cui parte ogni partita nuova, anche dopo aver chiuso la pagina.</div>
+        <div class="dz-help">Salva luci, effetti, terreno, pareti rocciose, strade, erba, alberi, modelli, la partenza del giocatore, l'aggancio dello zaino, gli agganci del fucile, la posizione del veicolo, i posti sul cassone e tutto quello che hai piazzato. Quel salvataggio è il mondo con cui parte ogni partita nuova, anche dopo aver chiuso la pagina, e viene caricato sul repository GitHub valanga.</div>
         <div class="dz-btns"><button id="dz-export">⬇ Esporta (copia)</button><button id="dz-import">⬆ Importa file</button><button id="dz-build">Ricarica l'ultimo salvataggio</button></div>
         <input type="file" id="dz-file" accept=".json,application/json" style="display:none">
         <div id="dz-vers"></div>
@@ -1659,6 +1659,7 @@ function buildUI() {
   const saveWorld = async () => {
     commitPackFit();
     commitVehicle();
+    rememberRifleGrip();
     status('Salvo il mondo…');
     const data = snapshot();
     const savedAt = Date.now();
@@ -1675,9 +1676,16 @@ function buildUI() {
       if (live) live.file = d.file;
     }
     let bakedOk = false;
+    let github = false;
+    let ghError = '';
     try {
       const r = await fetch('/__level', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...data, savedAt }) });
       if (r.ok) {
+        try {
+          const info = await r.json() as { github?: boolean; error?: string };
+          github = !!info.github;
+          ghError = info.error || '';
+        } catch { github = false; }
         const back = await (await fetch('/__level?t=' + Date.now(), { cache: 'no-store' })).json();
         bakedOk = back?.savedAt === savedAt && !!back?.light;
       }
@@ -1692,10 +1700,16 @@ function buildUI() {
     if (!localOk && bakedOk) { try { localStorage.removeItem('valanga_editor'); } catch { /* the file is the game */ } }
     if (!bakedOk && !localOk) { status('Non riesco a salvare', true); return; }
     if (!bakedOk) { status('Salvato solo in questo browser: la prossima partita qui lo usa, ma non è ancora il mondo fisso.', true); dirty = false; listVersions(); return; }
+    if (!github) {
+      status('Il mondo è fissato: ogni partita nuova parte da qui. Su GitHub non è andato' + (ghError ? ' (' + ghError + ')' : '') + '.', true);
+      dirty = false;
+      listVersions();
+      return;
+    }
     dirty = false;
     (q<HTMLInputElement>('#dz-vname')).value = '';
-    status('Salvato. Ricarico: ogni partita parte da queste luci, da questo terreno e da questi oggetti.');
-    setTimeout(() => reopen(), 400);
+    status('Salvato su GitHub. Ricarico: ogni partita parte da questo mondo.');
+    setTimeout(() => reopen(), 600);
   };
   function refreshSpawn() {
     const el = q('#dz-spawntxt');
