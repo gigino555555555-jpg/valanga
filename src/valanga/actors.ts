@@ -10,7 +10,7 @@ import { angleDiff, clamp, mulberry32 } from './util';
 import { sfx } from './audio';
 import { fires } from './entities';
 import { spots } from './world';
-import { stampSegment, tossClumps } from './snowlayer';
+import { stampSegment, tossClumps, snowStandY, carveMove, bootRadius } from './snowlayer';
 import { buildWolf, armWolf, stepWolf, directPack, noteWolfDeath, noteWolfHit, dropWolf } from './wolf';
 const R = mulberry32(31);
 export const ACFG: Record<string, any> = {
@@ -484,7 +484,8 @@ export function updateAnimals(dt, player) {
 		a.pos.x = p.x;
 		a.pos.z = p.z;
 		const hop = a.type === "rabbit" && a.speed > .5 ? Math.abs(Math.sin(G.t * 12 + i)) * .25 : 0;
-		a.pos.y = heightAt(a.pos.x, a.pos.z) + hop;
+		const groundBaseY = heightAt(a.pos.x, a.pos.z);
+		a.pos.y = (a.type === "boar" ? snowStandY(a.pos.x, a.pos.z, groundBaseY) : groundBaseY) + hop;
 		a.obj.rotation.y = a.heading;
 		const n = normalAt(a.pos.x, a.pos.z);
 		a.obj.rotation.x = clamp(-(n.z * Math.cos(a.heading) + n.x * Math.sin(a.heading)) * .8, -.4, .4) * 0 + (a.type === "rabbit" && a.speed > .5 ? -Math.sin(G.t * 12 + i) * .2 : 0);
@@ -495,8 +496,20 @@ export function updateAnimals(dt, player) {
 		// tracks
 		const movedA = Math.hypot(a.pos.x - px, a.pos.z - pz);
 		a.stepD += movedA;
-		const rut = a.type === "boar" ? 0.38 : .12 * c.scale + .05;
-		if (movedA > 0.004 && dist < 50) stampSegment(px, pz, a.pos.x, a.pos.z, rut, a.type === "boar" ? 1 : .85, true);
+		if (a.type === "boar") {
+			a.hoofAcc = (a.hoofAcc || 0) + movedA;
+			if (a.hoofAcc >= 0.05 && dist < 50) {
+				a.hoofAcc = 0;
+				a.hoofSide = a.hoofSide ? 0 : 1;
+				const s = a.hoofSide ? 1 : -1;
+				const rx = Math.cos(a.heading), rz = -Math.sin(a.heading);
+				const x1 = a.pos.x + rx * 0.14 * s, z1 = a.pos.z + rz * 0.14 * s;
+				const mark = s > 0 ? a.hoofR : a.hoofL;
+				if (mark) carveMove(mark.x, mark.z, x1, z1, bootRadius(a.pos.x, a.pos.z));
+				const next = { x: x1, z: z1 };
+				if (s > 0) a.hoofR = next; else a.hoofL = next;
+			}
+		} else if (movedA > 0.004 && dist < 50) stampSegment(px, pz, a.pos.x, a.pos.z, .12 * c.scale + .05, .85, true);
 		if (a.stepD > .7 * c.scale && dist < 50) {
 			a.stepD = 0;
 			if (a.speed > Math.max(1.8, (c.walk || 1) * 1.45) && snowThick(a.pos.x, a.pos.z) > .14) tossClumps(a.pos.x, a.pos.z, a.heading, 1, .65 + Math.min(.5, a.speed / 5), Math.random() < .5 ? 1 : -1);

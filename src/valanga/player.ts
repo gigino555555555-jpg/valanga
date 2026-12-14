@@ -22,7 +22,7 @@ import { ripple, waveY, splash } from './water';
 import { gameDelta, TIME_SCALE } from './time';
 import { hookLog, unhookRope, rope, ropeKind } from './rope';
 import { props, takeProp, removeProp, placeKey, takenPlaces } from './custom';
-import { stampOval, stampSegment, trailAt, surfaceY, focusSnow, tossClumps } from './snowlayer';
+import { stampOval, stampSegment, trailAt, surfaceY, focusSnow, tossClumps, snowStandY, carveMove, bootRadius } from './snowlayer';
 import { snowThick } from './terrain';
 import { buildBusy, updateBuild, buildPrimary, buildSecondary, startHutPlacing, hutFire, huts, hutDist } from './build';
 import { pushOutOfWalls, deckAt, pushOutOfFills } from './rockwall';
@@ -52,6 +52,10 @@ export const P: any = {
 	pendingHit: null,
 	stepD: 0,
 	stepSide: 0,
+	bootSide: 0,
+	bootAcc: 0,
+	bootL: null,
+	bootR: null,
 	breathT: 0,
 	noise: 0,
 	axe: null,
@@ -2094,14 +2098,8 @@ export function updatePlayer(dt) {
 				if (drop > 1.2) applyFallDamage(drop * 0.35);
 			} else applyFallDamage(drop);
 			if (!onStructure && !swimming) {
-				const local = snowThick(P.pos.x, P.pos.z);
-				if (local > 0.1) {
-					const sink = Math.min(local, Math.max(0.14, Math.min(0.45, local * 0.88)));
-					const cover = Math.max(0, surfaceY(P.pos.x, P.pos.z) - heightAt(P.pos.x, P.pos.z));
-					const bed = support + cover;
-					const sunk = support + Math.max(0, local - sink);
-					nextY = Math.max(support, Math.min(bed, sunk));
-				}
+				const groundBaseY = heightAt(P.pos.x, P.pos.z);
+				nextY = snowStandY(P.pos.x, P.pos.z, Math.max(groundBaseY, support));
 			}
 			P.pos.y = nextY;
 		}
@@ -2114,6 +2112,18 @@ export function updatePlayer(dt) {
 		}
 		// footprints + crunch
 		const moved = Math.hypot(P.pos.x - ox, P.pos.z - oz);
+		P.bootAcc = (P.bootAcc || 0) + moved;
+		if (P.bootAcc >= 0.05 && !G.insideB && wd < 0.2) {
+			P.bootAcc = 0;
+			P.bootSide = P.bootSide ? 0 : 1;
+			const side = P.bootSide ? 1 : -1;
+			const rx = Math.cos(P.heading), rz = -Math.sin(P.heading);
+			const x1 = P.pos.x + rx * 0.14 * side, z1 = P.pos.z + rz * 0.14 * side;
+			const mark = side > 0 ? P.bootR : P.bootL;
+			if (mark && mark.on) carveMove(mark.x, mark.z, x1, z1, bootRadius(P.pos.x, P.pos.z));
+			const next = { x: x1, z: z1, on: 1 };
+			if (side > 0) P.bootR = next; else P.bootL = next;
+		}
 		P.stepD += moved;
 		const ph = P.anim.phase, lp = P.lastPhase;
 		P.lastPhase = ph;
@@ -2125,9 +2135,8 @@ export function updatePlayer(dt) {
 			const side = P.stepSide ? 1 : -1;
 			const fx = Math.sin(P.heading), fz = Math.cos(P.heading);
 			const rx = Math.cos(P.heading), rz = -Math.sin(P.heading);
-			const fxp = P.pos.x + rx * 0.16 * side + fx * 0.05;
-			const fzp = P.pos.z + rz * 0.16 * side + fz * 0.05;
-			stampOval(fxp, fzp, P.heading, 0.24, 0.3, 1, true);
+			const fxp = P.pos.x + rx * 0.14 * side + fx * 0.05;
+			const fzp = P.pos.z + rz * 0.14 * side + fz * 0.05;
 			if (eff > .1) tossClumps(fxp, fzp, P.heading, eff > .32 ? 2 : 1, .55 + Math.min(1, P.speed / 5), P.stepSide ? 1 : -1);
 			if (roadAt(fxp, fzp)[0] < .45 && wd < .05) G.tracks.add(fxp, fzp, P.heading, 0, .36, .44, deep / 2);
 			if (!G.insideB) sfx.step(deep / 2);
@@ -2159,10 +2168,7 @@ export function updatePlayer(dt) {
 			}
 		}
 		// in deeper snow the shins plough a channel that opens continuously as the body moves through
-		if (eff > .16 && P.speed > .2 && !G.insideB) {
-			stampSegment(ox, oz, P.pos.x, P.pos.z, 0.38, 1, true);
-			if (eff > .28 && P.speed > .35 && Math.random() < dt * 5) tossClumps(P.pos.x, P.pos.z, P.heading, 1, .65 + Math.min(.5, eff), Math.random() < .5 ? 1 : -1);
-		}
+		if (eff > .28 && P.speed > .35 && !G.insideB && Math.random() < dt * 5) tossClumps(P.pos.x, P.pos.z, P.heading, 1, .65 + Math.min(.5, eff), Math.random() < .5 ? 1 : -1);
 		if (eff > .42 && P.speed > .3 && !G.insideB && Math.random() < dt * (G.quality === 0 ? 6 : 16)) {
 			const px = P.pos.x + Math.sin(P.heading) * .45, pz = P.pos.z + Math.cos(P.heading) * .45;
 			G.smoke.emit({

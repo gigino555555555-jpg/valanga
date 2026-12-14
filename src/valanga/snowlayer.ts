@@ -220,9 +220,15 @@ function writeH(k: number) {
     if (j > box.y1) box.y1 = j;
   }
 }
+function legSink(base: number) {
+  if (base < 0.16) return 0;
+  const t = clamp((base - 0.16) / 0.4, 0, 1);
+  return (0.42 + 0.1 * t) * t;
+}
 function carveDepth(base: number) {
-  const d = base * 0.88;
-  return d < 0.14 ? 0.14 : d > 0.45 ? 0.45 : d;
+  const sink = legSink(base);
+  if (sink > 0.02) return Math.min(Math.max(0, base - 0.02), sink);
+  return Math.min(base * 0.35, 0.04);
 }
 function digAt(k: number, amount: number) {
   if (amount <= 0.004) return;
@@ -268,7 +274,7 @@ function paint(u0: number, u1: number, v0: number, v1: number, falloff: (wx: num
     const e = falloff(...texelCenter(i, j));
     const k = texIndex(i, j);
     if (k < 0) continue;
-    if (e <= 1) digAt(k, amount * (1 - smoothstep(0.68, 1, e)));
+    if (e <= 1) digAt(k, amount * (1 - smoothstep(0.75, 1, e)));
     else if (berm && e < 1.16) bermAt(k, 1 - smoothstep(1, 1.16, e));
   }
 }
@@ -288,6 +294,26 @@ export function stampOval(x: number, z: number, h: number, hw: number, hl: numbe
     const lf = dx * sh + dz * ch, ls = dx * ch - dz * sh;
     return Math.hypot(lf / hl, ls / hw);
   }, amount, berm);
+}
+/** solid ground under the snow, and the visible snow skin above it */
+export function snowStandY(x: number, z: number, groundBaseY: number) {
+  const base = Math.max(0, snowThick(x, z));
+  const cover = Math.max(0, surfaceY(x, z) - heightAt(x, z));
+  const snowSurfaceY = groundBaseY + base;
+  const sinkDepth = legSink(base);
+  const sunk = Math.max(groundBaseY + 0.02, snowSurfaceY - sinkDepth);
+  const visual = Math.max(groundBaseY + 0.02, groundBaseY + cover);
+  return Math.min(visual, sunk);
+}
+export function bootRadius(x: number, z: number) {
+  return legSink(Math.max(0, snowThick(x, z))) >= 0.32 ? 0.24 : 0.16;
+}
+/** the same immediate cut the logs and the truck use, visible this frame */
+export function carveMove(x0: number, z0: number, x1: number, z1: number, radius: number) {
+  if (Math.hypot(x1 - x0, z1 - z0) < 0.05) return;
+  stampSegment(x0, z0, x1, z1, radius, 1, true);
+  tex.needsUpdate = true;
+  uploadDirty();
 }
 /** continuous rut from the last point to this one. A capsule, so a fast step leaves no dots. */
 export function stampSegment(x0: number, z0: number, x1: number, z1: number, radius: number, amount = 1, berm = true) {

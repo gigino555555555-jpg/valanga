@@ -6,7 +6,7 @@ import { heightAt, normalAt, PLAY, snowThick } from './terrain';
 import { addCircle, moveCircle, resolve } from './collide';
 import { angleDiff, clamp } from './util';
 import { sfx } from './audio';
-import { stampOval, stampSegment, trailAt, tossClumps } from './snowlayer';
+import { stampOval, trailAt, tossClumps, snowStandY, carveMove, bootRadius } from './snowlayer';
 import { fires, type Fire } from './entities';
 import { gameDelta } from './time';
 import type { Animal } from './actors';
@@ -307,11 +307,11 @@ function ringPoint(a: Animal, all: Animal[], focus: THREE.Vector3, fire: boolean
   return { ang, x: focus.x + Math.sin(ang) * rad, z: focus.z + Math.cos(ang) * rad };
 }
 
-interface SnowStep { side: number; hop: number; hit: boolean; toss: number; px: number; pz: number; has: boolean }
+interface SnowStep { side: number; hop: number; hit: boolean; toss: number; acc: number; lx: number; lz: number; rx: number; rz: number; lOn: boolean; rOn: boolean }
 const snowStep = new WeakMap<Animal, SnowStep>();
 function snowOf(a: Animal) {
   let s = snowStep.get(a);
-  if (!s) { s = { side: 0, hop: 0, hit: false, toss: 0, px: 0, pz: 0, has: false }; snowStep.set(a, s); }
+  if (!s) { s = { side: 0, hop: 0, hit: false, toss: 0, acc: 0, lx: 0, lz: 0, rx: 0, rz: 0, lOn: false, rOn: false }; snowStep.set(a, s); }
   return s;
 }
 /** hips dropped onto the ground, or the body centre if the bone is missing */
@@ -336,25 +336,32 @@ function wolfSnow(a: Animal, clip: string, moved: number, dt: number, dist: numb
   }
   if (a.state !== 'leap' && a.state !== 'jump') m.hit = false;
   m.hop = hop;
-  if (lift > 0.28 || dist > 30) { m.has = false; return; }
+  if (lift > 0.28 || dist > 30) { m.lOn = m.rOn = false; return; }
   const fx = Math.sin(a.heading), fz = Math.cos(a.heading);
   const ax = b.x + fx * 0.35, az = b.z + fz * 0.35;
   const eff = snowThick(ax, az) * (1 - trailAt(ax, az) * 0.85);
   const speed = dt > 1e-4 ? moved / dt : a.speed;
-  if (eff > 0.22 && speed > 0.2) {
-    const amount = 1;
-    if (m.has) stampSegment(m.px, m.pz, b.x, b.z, 0.38, amount, true);
-    else stampOval(b.x, b.z, a.heading, 0.38, 0.38, amount, true);
-    m.px = b.x; m.pz = b.z; m.has = true;
-    if (speed > 2.3 && dist < 36) {
-      m.toss += moved;
-      if (m.toss > 0.5) {
-        m.toss = 0;
-        m.side ^= 1;
-        tossClumps(b.x, b.z, a.heading, 1, 0.7 + Math.min(0.55, speed / 7), m.side ? 1 : -1);
-      }
+  m.acc += moved;
+  if (m.acc >= 0.05) {
+    m.acc -= 0.05;
+    m.side ^= 1;
+    const s = m.side ? 1 : -1;
+    const rx = Math.cos(a.heading), rz = -Math.sin(a.heading);
+    const x1 = b.x + rx * 0.14 * s, z1 = b.z + rz * 0.14 * s;
+    if (s > 0) {
+      if (m.rOn) carveMove(m.rx, m.rz, x1, z1, bootRadius(b.x, b.z));
+      m.rx = x1; m.rz = z1; m.rOn = true;
+    } else {
+      if (m.lOn) carveMove(m.lx, m.lz, x1, z1, bootRadius(b.x, b.z));
+      m.lx = x1; m.lz = z1; m.lOn = true;
     }
-    return;
+  }
+  if (speed > 2.3 && dist < 36) {
+    m.toss += moved;
+    if (m.toss > 0.5) {
+      m.toss = 0;
+      tossClumps(b.x, b.z, a.heading, 1, 0.7 + Math.min(0.55, speed / 7), m.side ? 1 : -1);
+    }
   }
   if (eff > 0.22 || speed < 0.2 || !GAIT.has(clip)) return;
   const stride = clip === 'wolf_run_fight_forward' ? 0.58 : 0.46;
@@ -363,9 +370,8 @@ function wolfSnow(a: Animal, clip: string, moved: number, dt: number, dist: numb
   a.stepD = 0;
   m.side ^= 1;
   const s = m.side ? 1 : -1;
-  const px = b.x + Math.cos(a.heading) * 0.16 * s;
-  const pz = b.z - Math.sin(a.heading) * 0.16 * s;
-  stampOval(px, pz, a.heading, 0.16, 0.26, 1, true);
+  const px = b.x + Math.cos(a.heading) * 0.14 * s;
+  const pz = b.z - Math.sin(a.heading) * 0.14 * s;
   G.tracks.add(px, pz, a.heading, 1, 0.24, 0.3, 0.55);
   if (dist < 28 && G.quality > 0) for (let i = 0; i < 2; i++) G.smoke.emit({ x: px, y: a.pos.y + 0.06, z: pz, vx: (Math.random() - 0.5) * 0.7, vy: 0.35 + Math.random() * 0.4, vz: (Math.random() - 0.5) * 0.7, grav: 3, max: 0.45, s0: 0.04, s1: 0.16, r: 0.95, g: 0.97, b: 1, a: 0.32, drag: 1.4 });
 }
@@ -596,7 +602,7 @@ export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: 
   a.pos.x = p.x; a.pos.z = p.z;
   if (a.col) { a.col.active = true; moveCircle(a.col, a.pos.x, a.pos.z); }
   const lift = a.state === 'leap' ? arc : a.state === 'jump' ? Math.sin(Math.min(1, (a.hop ?? 0) / 1.15) * Math.PI) * 0.9 : 0;
-  a.pos.y = heightAt(a.pos.x, a.pos.z) + lift;
+  a.pos.y = snowStandY(a.pos.x, a.pos.z, heightAt(a.pos.x, a.pos.z)) + lift;
   const n = normalAt(a.pos.x, a.pos.z);
   a.obj.rotation.z = 0;
   a.obj.rotation.y = a.heading;
