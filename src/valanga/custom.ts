@@ -178,7 +178,7 @@ export function wantsContainer(pr: Prop) {
   if (pr.place.container === false) return false;
   return !!pr.def.opts.container;
 }
-/** map props use the mesh itself. Pines, the placeable poplar and the broken dead tree do not. */
+/** map props use the mesh itself. Pines and dead trees placed with + Abete / + Albero secco keep the trunk circle. */
 function wantsPoly(pr: Prop) {
   if (pr.place.noCol || pr.taken || !pr.obj.parent || pr.place.explorable) return false;
   if (pr.def.opts.tree || pr.def.opts.physics) return false;

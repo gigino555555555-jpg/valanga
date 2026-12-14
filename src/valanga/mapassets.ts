@@ -6,7 +6,7 @@ export interface MapAsset {
   file: string;
   /** metres. 0 keeps the authored size (a model taller than 60 m is brought back to 1 m). */
   height: number;
-  /** polygonal collision. Off for the placeable poplar and the broken dead tree. */
+  /** polygonal collision. The map's own pines and dead trees stay on the tree circle, not this list. */
   poly: boolean;
   preview: string;
   col: string;
@@ -21,7 +21,7 @@ const ed = (id: string, name: string, height = 0, poly = true): MapAsset => ({
 
 export const EDITOR_ASSETS: MapAsset[] = [
   ed('ed_frana', 'Frana di pietre'),
-  ed('ed_morto', 'Albero morto spezzato', 0, false),
+  ed('ed_morto', 'Albero morto spezzato'),
   ed('ed_ceppi', 'Ceppi e legna'),
   ed('ed_cemento', 'Pavimento di cemento'),
   ed('ed_detriti', 'Detriti'),
@@ -34,7 +34,7 @@ export const EDITOR_ASSETS: MapAsset[] = [
   ed('ed_acciaio', 'Parete d\'acciaio'),
   ed('ed_mattoni', 'Parete di mattoni'),
   ed('ed_pianta', 'Pianta secca'),
-  ed('ed_pioppo', 'Pioppo', 12, false),
+  ed('ed_pioppo', 'Pioppo', 12),
   ed('ed_ramo', 'Ramo secco'),
   ed('ed_ramo2', 'Ramo secco 2'),
   ed('ed_relitto', 'Relitto industriale'),
