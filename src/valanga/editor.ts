@@ -459,7 +459,10 @@ function markDirty() { dirty = true; status(''); }
 const keys = new Set<string>();
 function typing(e: Event) { const t = e.target as HTMLElement; return t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA'); }
 function onKey(e: KeyboardEvent) {
-  if (e.code === 'F9' || (e.code === 'KeyD' && e.ctrlKey && e.shiftKey)) { e.preventDefault(); e.stopPropagation(); toggle(); return; }
+  if (e.code === 'F9' || (e.code === 'KeyD' && e.ctrlKey && e.shiftKey)) {
+    if (G.mode === 'title') return;
+    e.preventDefault(); e.stopPropagation(); toggle(); return;
+  }
   if (!dbg.on) return;
   if (typing(e)) { e.stopPropagation(); return; }
   e.stopPropagation(); // the game does not see keys while editing

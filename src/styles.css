@@ -10,6 +10,23 @@
 main.boot-fallback {
   position: fixed;
   inset: 0;
-  z-index: 0;
+  width: 100dvw;
+  height: 100dvh;
+  margin: 0;
+  overflow: hidden;
+  z-index: 1;
+  background: #05070a;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
-
+main.boot-fallback h1 {
+  margin: 0;
+  font-family: Georgia, "Times New Roman", serif;
+  font-weight: 400;
+  letter-spacing: 0.18em;
+  color: #e8f4ff;
+  font-size: clamp(2.4rem, 6vw, 5.5rem);
+}
+main.boot-fallback p { display: none; }
+body:has(#boot-splash) main.boot-fallback { display: none; }

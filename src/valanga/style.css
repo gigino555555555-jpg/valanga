@@ -42,8 +42,8 @@ html,body{margin:0;height:100%;overflow:hidden;background:#0b1018;font-family:"S
 .feed div{max-width:360px;background:rgba(8,12,18,.7);padding:5px 10px;font-size:13px;text-align:right;border-right:3px solid #8aa;animation:fin .25s ease-out;transition:opacity .8s}
 .feed .good{border-color:#9c6}.feed .bad{border-color:#d55}
 @keyframes fin{from{opacity:0;transform:translateX(14px)}to{opacity:1;transform:none}}
-.panel{position:absolute;inset:0;z-index:30;background:rgba(4,7,11,.72);display:flex;align-items:center;justify-content:center;pointer-events:auto;backdrop-filter:blur(2px)}
-.win{background:rgba(14,19,26,.96);border:1px solid rgba(255,255,255,.15);padding:16px;border-radius:6px;max-width:96vw;max-height:92vh;overflow:auto;box-shadow:0 10px 40px rgba(0,0,0,.6)}
+.panel{position:fixed;inset:0;width:100dvw;height:100dvh;overflow:hidden;z-index:30;background:rgba(4,7,11,.72);display:flex;align-items:center;justify-content:center;pointer-events:auto;backdrop-filter:blur(2px);box-sizing:border-box}
+.win{box-sizing:border-box;min-width:0;background:rgba(14,19,26,.96);border:1px solid rgba(255,255,255,.15);padding:clamp(12px,2vh,16px);border-radius:6px;max-width:min(94vw,1280px);max-height:90dvh;overflow-x:hidden;overflow-y:auto;box-shadow:0 10px 40px rgba(0,0,0,.6)}
 .win h3{margin:0 0 10px;font-size:14px;letter-spacing:2px;font-weight:600}
 .invrow{display:flex;gap:18px;flex-wrap:wrap;align-items:flex-start}
 .grid{position:relative;background:repeating-linear-gradient(0deg,rgba(255,255,255,.06) 0 1px,transparent 1px var(--c)),repeating-linear-gradient(90deg,rgba(255,255,255,.06) 0 1px,transparent 1px var(--c)),rgba(0,0,0,.35);border:1px solid rgba(255,255,255,.18)}
@@ -179,7 +179,7 @@ body.dbg-on #ui{display:none}
 #ui:has(.panel.pack) .hotbar,
 #ui:has(.panel.pack) .btns{visibility:hidden}
 .panel.pack{background:transparent;backdrop-filter:none;-webkit-backdrop-filter:none}
-.packwin{width:min(1240px,96vw);background:rgba(13,17,23,.8);
+.packwin{box-sizing:border-box;min-width:0;width:min(94vw,1240px);max-width:min(94vw,1280px);max-height:90dvh;overflow:auto;background:rgba(13,17,23,.8);
   border:1px solid rgba(255,255,255,.12);
   border-radius:2px;
   box-shadow:0 30px 80px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.16);
@@ -195,7 +195,7 @@ body.dbg-on #ui{display:none}
 .packkeys kbd{margin-right:8px}
 .packlabel{font-size:10px;letter-spacing:.24em;text-transform:uppercase;color:#e09f3e;margin-bottom:8px}
 .packlabel em{font-style:normal;letter-spacing:.08em;color:rgba(226,232,240,.55);margin-left:6px}
-.invrow{display:flex;gap:16px;align-items:flex-start}
+.invrow{display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap;min-width:0}
 .invmid{display:flex;gap:14px;align-items:flex-start}
 .pack .board{position:relative;background:transparent;box-shadow:inset 0 0 0 1px rgba(255,255,255,.08)}
 .pack .board > .grid{position:absolute;left:0;top:0;z-index:2}
@@ -271,14 +271,17 @@ body.dbg-on #ui{display:none}
 .pack .rec .btn{margin-top:auto;align-self:flex-start}
 
 /* notebook sheet: the world keeps running underneath */
-.note-wrap{position:absolute;inset:0;z-index:12;display:flex;align-items:center;justify-content:center;pointer-events:none}
+.note-wrap{position:fixed;inset:0;width:100dvw;height:100dvh;overflow:hidden;z-index:12;display:flex;align-items:center;justify-content:center;pointer-events:none}
 .note-page{
   pointer-events:none;
-  width:min(540px,88vw);
-  padding:32px 34px 22px 62px;
+  box-sizing:border-box;
+  width:min(86vw,540px);
+  max-height:86dvh;
+  overflow-y:auto;
+  padding:clamp(16px,3vh,32px) clamp(16px,3vw,34px) clamp(12px,2vh,22px) clamp(36px,8vw,62px);
   color:#24180e;
   font-family:"Segoe Print","Bradley Hand","Segoe Script",cursive;
-  font-size:17px;
+  font-size:clamp(14px,2.1vw,17px);
   line-height:28px;
   text-shadow:0 0 0 #24180e;
   box-shadow:0 22px 50px rgba(0,0,0,.5), inset 0 0 48px rgba(90,60,20,.14);
@@ -309,5 +312,64 @@ body.dbg-on #ui{display:none}
   border-radius:2px;
 }
 .note-page button:hover{background:rgba(60,36,14,.14)}
+
+/* ---- boot: splash, then loading, then the menu. One at a time. ---- */
+body:not(.in-game) #game{visibility:hidden}
+body:not(.in-game) #ui > .hud-tl,
+body:not(.in-game) #ui > .hud-tr,
+body:not(.in-game) #ui > .hotbar,
+body:not(.in-game) #ui > .btns,
+body:not(.in-game) #ui > .minimap,
+body:not(.in-game) #ui > .prompt,
+body:not(.in-game) #ui > .obj,
+body:not(.in-game) #ui > .wbars,
+body:not(.in-game) #ui > .joy,
+body:not(.in-game) #ui > .tbtns,
+body:not(.in-game) .bigmap{display:none !important}
+.boot-screen{position:fixed;inset:0;width:100dvw;height:100dvh;overflow:hidden;z-index:200;pointer-events:auto;box-sizing:border-box}
+.boot-screen[hidden]{display:none !important}
+.boot-screen.splash{display:flex;align-items:center;justify-content:center;background:#05070a;z-index:220;transition:opacity .35s ease}
+.boot-screen.splash.out{opacity:0}
+.boot-screen.splash h1{margin:0;font-family:Georgia,"Times New Roman",serif;font-weight:400;letter-spacing:.18em;color:#e8f4ff;font-size:clamp(2.4rem,6vw,5.5rem)}
+.boot-screen.load{display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:clamp(16px,3vh,28px);padding-top:clamp(16vh,22dvh,28vh);background:#070b10;z-index:210}
+.boot-screen.load h1{margin:0;font-family:Georgia,"Times New Roman",serif;font-weight:400;letter-spacing:.22em;color:#e0f2fe;font-size:clamp(1.5rem,3.2vw,2.4rem)}
+.boot-track{position:relative;width:clamp(240px,38vw,520px);max-width:86vw;height:6px;border-radius:99px;background:rgba(255,255,255,.08);box-shadow:inset 0 1px 2px rgba(0,0,0,.5);overflow:hidden}
+#boot-fill{height:100%;width:0;border-radius:inherit;background:linear-gradient(90deg,#7dd3fc,#e0f2fe);box-shadow:0 0 12px rgba(125,211,252,.7);position:relative;transition:width .12s linear}
+#boot-fill::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent,rgba(255,255,255,.9),transparent);transform:translateX(-120%);animation:boot-shine 1.35s ease-in-out infinite}
+@keyframes boot-shine{to{transform:translateX(220%)}}
+#boot-pct{color:#7dd3fc;font-variant-numeric:tabular-nums;letter-spacing:.14em;font-size:clamp(.85rem,1.6vw,1.05rem)}
+.boot-screen.menu{z-index:215;display:flex;align-items:center;justify-content:flex-start;padding-left:clamp(24px,8vw,120px);background:#05070a;opacity:0;transition:opacity .45s ease}
+.boot-screen.menu.in{opacity:1}
+.menu-bg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:55% 48%;pointer-events:none}
+.menu-vignette{position:absolute;inset:0;pointer-events:none;background:radial-gradient(ellipse at 55% 48%,rgba(5,7,10,.05) 0%,rgba(5,7,10,.28) 48%,rgba(5,7,10,.72) 100%)}
+.menu-snow,.menu-snow::before,.menu-snow::after{position:absolute;inset:-20% 0 auto;height:140%;width:100%;pointer-events:none;background-image:radial-gradient(1.4px 1.4px at 8% 12%,rgba(255,255,255,.8) 50%,transparent 52%),radial-gradient(1.2px 1.2px at 22% 38%,rgba(255,255,255,.55) 50%,transparent 52%),radial-gradient(1.6px 1.6px at 41% 18%,rgba(255,255,255,.7) 50%,transparent 52%),radial-gradient(1.1px 1.1px at 63% 44%,rgba(255,255,255,.5) 50%,transparent 52%),radial-gradient(1.5px 1.5px at 78% 22%,rgba(255,255,255,.75) 50%,transparent 52%),radial-gradient(1.2px 1.2px at 90% 58%,rgba(255,255,255,.45) 50%,transparent 52%),radial-gradient(1.3px 1.3px at 15% 72%,rgba(255,255,255,.6) 50%,transparent 52%),radial-gradient(1.1px 1.1px at 52% 80%,rgba(255,255,255,.4) 50%,transparent 52%);animation:menu-snow 16s linear infinite}
+.menu-snow::before,.menu-snow::after{content:"";opacity:.65}
+.menu-snow::before{animation-duration:22s;animation-direction:reverse}
+.menu-snow::after{animation-duration:11s;opacity:.4}
+@keyframes menu-snow{to{transform:translateY(18%)}}
+.menu-stack{position:relative;z-index:2;width:min(86vw,420px);display:flex;flex-direction:column;align-items:stretch;gap:clamp(8px,1.6vh,14px);text-align:center;min-width:0}
+.menu-stack h1{margin:0;font-family:Georgia,"Times New Roman",serif;font-weight:400;letter-spacing:.2em;color:#f4fbff;font-size:clamp(2.2rem,5vw,4.2rem);text-shadow:0 2px 18px rgba(0,0,0,.7)}
+.menu-stack p{margin:0 0 clamp(4px,1vh,10px);color:rgba(224,242,254,.9);font-size:clamp(.88rem,1.5vw,1.05rem);line-height:1.45;text-shadow:0 1px 8px rgba(0,0,0,.75)}
+.menu-stack .bye{font-family:Georgia,"Times New Roman",serif;font-size:clamp(1.4rem,3vw,2rem);letter-spacing:.06em;color:#f4fbff}
+.menu-col{display:flex;flex-direction:column;gap:clamp(8px,1.4vh,12px);width:100%;min-width:0}
+.menu-col button{width:100%;box-sizing:border-box;cursor:pointer;font-family:inherit;font-size:clamp(.82rem,1.4vw,.95rem);letter-spacing:.14em;color:#e0f2fe;padding:clamp(10px,1.6vh,14px) 16px;border-radius:4px;background:rgba(8,14,22,.55);border:1px solid rgba(224,242,254,.22);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);text-shadow:0 1px 2px rgba(0,0,0,.6)}
+.menu-col button:hover:not(:disabled){background:rgba(125,211,252,.18);border-color:#7dd3fc;color:#f0f9ff}
+.menu-col button:disabled{opacity:.38;cursor:default}
+@media (max-width:720px){
+  .boot-screen.menu{justify-content:center;padding-left:0;padding-right:0}
+}
+@media (max-height:760px),(max-width:1100px){
+  .packhead{flex-wrap:wrap}
+  .packhead h3{font-size:clamp(1.25rem,3vw,2rem)}
+  .stage{height:min(300px,38dvh)}
+  .pack .detail{width:min(268px,100%);min-height:0}
+  .pack .detail .vitrine{height:min(160px,24dvh)}
+  .rig{grid-template-columns:minmax(72px,1fr) minmax(0,1.2fr) minmax(72px,1fr)}
+  .recipes{grid-template-columns:repeat(auto-fill,minmax(min(250px,100%),1fr))}
+}
+@media (max-height:700px),(max-width:520px){
+  .note-page{clip-path:none;transform:none}
+}
+
 
 

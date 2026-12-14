@@ -34,7 +34,8 @@ import { registerObjectiveHighlight, bootObjectiveHighlights, updateObjectiveHig
 import { createPlayer, updatePlayer, P, hurt, wound, setCarTrunk, tesana } from './player';
 import { initBlood, updateBlood } from './blood';
 import { initEnts, updateEnts } from './spawns';
-import { buildHUD, updateHUD, uiKeys, showTitle, setLoading, showDeath } from './ui';
+import { preloadAssetCache } from './bootcache';
+import { buildHUD, updateHUD, uiKeys, setLoading, showMainMenu, showDeath, waitLoadingScreen } from './ui';
 import { updateBars } from './bars';
 import { updateCook } from './cook';
 import { initInput, inp, escOwner } from './input';
@@ -50,11 +51,17 @@ async function waitSize(host: HTMLElement) {
   while (host.clientWidth < 2 || host.clientHeight < 2) await new Promise((r) => requestAnimationFrame(r));
 }
 async function boot() {
+  await waitLoadingScreen();
+  setLoading(0);
+  const paint = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
+  await paint();
   const rag = bootRagdoll();
   const host = gameHost();
   await waitSize(host);
   const lv = await loadLevel(); setBaked(lv.baked);
   await loadGear();
+  setLoading(0.03);
+  await preloadAssetCache((f) => setLoading(0.03 + f * 0.5));
   setMapScale(level.mapScale);
   patchFog();
   const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
@@ -109,6 +116,8 @@ async function boot() {
   G.smoke = new Particles(scene, 1600, false, smokeTex, 1);
   G.tracks = new Tracks(scene);
   G.lights = new LightPool(scene, 6);
+  setLoading(0.55);
+  await paint();
   buildHeights();
   await rag;
   initSculptBoot();
@@ -120,7 +129,11 @@ async function boot() {
   initWater(scene);
   initBlood(scene);
   makeSnowLayer(scene);
+  setLoading(0.58);
+  await paint();
   await loadProps();
+  setLoading(0.64);
+  await paint();
   buildVegetation(scene);
   updateTreeLod();
   initTreeEdit(scene);
@@ -128,7 +141,11 @@ async function boot() {
   initRoadWorld(scene);
   initGrass(scene);
   treesInBox(null);
+  setLoading(0.7);
+  await paint();
   await initProps(scene);
+  setLoading(0.76);
+  await paint();
   buildStructures(scene);
   const snow = makeSnowfall(scene);
   const shafts = new Shafts(scene);
@@ -148,7 +165,7 @@ async function boot() {
   initInput(renderer.domElement);
   escOwner.busy = () => dbg.on || !!document.querySelector('.bigmap.on');
   let started = false;
-  showTitle((cont) => {
+  const beginGame = (cont: boolean) => {
     if (cont && !loadGame()) notify('Non sono riuscito a caricare la partita salvata: ne inizia una nuova.', 'bad');
     else if (cont) notify(`Bentornato: giorno ${G.day}.`, 'good');
     bootObjectiveHighlights();
@@ -158,10 +175,10 @@ async function boot() {
     G.mode = 'play';
     grade.uniforms.uWhite.value = 1;
     tesana.gameplay.levelStart({ levelId: 'valle', levelIndex: 0 });
-  });
-  setLoading(0);
-  await loadAll((f) => setLoading(f * 0.9));
-  await preloadMapPreviews((f) => setLoading(0.9 + f * 0.05));
+  };
+  setLoading(0.8);
+  await loadAll((f) => setLoading(0.8 + f * 0.1));
+  await preloadMapPreviews((f) => setLoading(0.9 + f * 0.03));
   populate();
   populateAnimals();
   initEnts(scene);
@@ -169,6 +186,10 @@ async function boot() {
   refreshTerrainThick();
   makeCar(); setCarTrunk();
   createPlayer();
+  P.anim.update(0.02);
+  P.obj.updateMatrixWorld(true);
+  setLoading(0.95);
+  await paint();
   initWorldAxe(scene);
   registerObjectiveHighlight('FIND_AXE', axeObject(), { optional: false, thickness: 0.025 });
   registerObjectiveHighlight('INSPECT_VEHICLE', car.obj, { optional: false, thickness: 0.045 });
@@ -199,7 +220,7 @@ async function boot() {
   sh.shadow.camera.updateProjectionMatrix();
   sh.shadow.autoUpdate = false;
   retireFire(warm);
-  setLoading(1);
+  setLoading(0.98);
   window.addEventListener('dead', () => showDeath());
   initMinimap();
   initEditor(scene, camera, renderer.domElement);
@@ -229,6 +250,10 @@ async function boot() {
   };
   const clock = new THREE.Clock();
   let whiteT = 0;
+  setLoading(1);
+  await paint();
+  await new Promise((r) => setTimeout(r, 160));
+  showMainMenu(beginGame);
   const loop = () => {
     requestAnimationFrame(loop);
     const rdt = Math.min(clock.getDelta(), 0.1);

@@ -159,7 +159,10 @@ export function initMinimap() {
   document.body.appendChild(big);
   bctx = bc.getContext('2d')!;
   window.addEventListener('keydown', (e) => {
-    if (e.code === 'KeyM' && !e.repeat) { bigOn = !bigOn; big.classList.toggle('on', bigOn); }
+    if (e.code === 'KeyM' && !e.repeat) {
+      if (G.mode === 'title') return;
+      bigOn = !bigOn; big.classList.toggle('on', bigOn);
+    }
     else if (e.code === 'Escape' && bigOn) { bigOn = false; big.classList.remove('on'); }
   });
   big.addEventListener('pointerdown', () => { bigOn = false; big.classList.remove('on'); });
