@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { G, notify } from './state';
 import { level, cargoScale } from './leveldata';
-import { heightAt, POI, MAPK, flatTargets, nearWater, normalAt, snowThick } from './terrain';
+import { heightAt, POI, MAPK, flatTargets, nearWater, normalAt, snowThick, placeGround } from './terrain';
 import { propModels, makeFireMesh, makePackMesh } from './models';
 import { Grid, ITEMS } from './items';
 import { pbr, addSnowCover, softDot } from './materials';
@@ -15,7 +15,7 @@ import { attachXray } from './xray';
 
 const R = mulberry32(99);
 // ---------- pickups ----------
-export interface Pickup { id: string; n: number; obj: THREE.Object3D; pos: THREE.Vector3; dur?: number; glow: THREE.Sprite }
+export interface Pickup { id: string; n: number; obj: THREE.Object3D; pos: THREE.Vector3; dur?: number; glow: THREE.Sprite; placed?: boolean }
 export const pickups: Pickup[] = [];
 let bark: THREE.MeshStandardMaterial, stoneM: THREE.MeshStandardMaterial;
 const snowMats: Record<string, THREE.Material> = {};
@@ -130,7 +130,7 @@ export function removePickup(p: Pickup) {
 }
 
 // ---------- logs (carried on the shoulder) ----------
-export interface Log { obj: THREE.Mesh; pos: THREE.Vector3; state: 'ground' | 'carried' | 'car'; cuts: number }
+export interface Log { obj: THREE.Mesh; pos: THREE.Vector3; state: 'ground' | 'carried' | 'car'; cuts: number; placed?: boolean }
 export const logs: Log[] = [];
 let logGeo: THREE.BufferGeometry, logMat: THREE.Material[];
 export function makeLogMesh() {
@@ -185,7 +185,7 @@ export function spawnContainer(kind: string, x: number, z: number, rot = 0) {
     const band = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.06, 0.62), new THREE.MeshStandardMaterial({ color: 0x3a3632, metalness: 0.8, roughness: 0.5 }));
     band.position.y = 0.45; g.add(band);
   }
-  g.position.set(x, heightAt(x, z) + 0.05, z); g.rotation.y = rot;
+  g.position.set(x, placeGround(x, z) + 0.05, z); g.rotation.y = rot;
   g.scale.setScalar(cargoScale('crates'));
   G.scene.add(g);
   attachXray(g, 'loot');
@@ -229,7 +229,7 @@ export function followSite(id: string) {
   const yaw = new THREE.Euler().setFromQuaternion(o.quaternion, 'YXZ').y;
   const cs = cargoScale('crates');
   for (const c of containers) {
-    if (c.siteId !== id || c.locked || !c.local || c.state !== 'ground') continue;
+    if (c.siteId !== id || c.locked || !c.local || c.state !== 'ground' || c.name === 'model') continue;
     c.obj.position.copy(c.local).multiply(o.scale).applyQuaternion(o.quaternion).add(o.position);
     c.obj.rotation.set(0, (c.localRot ?? 0) + yaw, 0);
     c.obj.scale.set(cs * o.scale.x, cs * o.scale.y, cs * o.scale.z);
@@ -241,7 +241,7 @@ export function applyCargoScale() {
   const ls = cargoScale('logs'), cs = cargoScale('crates');
   for (const l of logs) if (l.state !== 'car') l.obj.scale.setScalar(ls);
   for (const c of containers) {
-    if (c.state === 'bed' || c.locked) continue;
+    if (c.state === 'bed' || c.locked || c.name === 'model') continue;
     const home = c.siteId ? sites.find((s) => s.id === c.siteId) : undefined;
     const sc = home?.obj.scale;
     c.obj.scale.set(cs * (sc?.x ?? 1), cs * (sc?.y ?? 1), cs * (sc?.z ?? 1));

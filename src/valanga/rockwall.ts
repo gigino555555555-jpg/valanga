@@ -2,7 +2,7 @@
 // The sculpted mountains are not climbable: only these faces are.
 import * as THREE from 'three';
 import { level, type RockWall } from './leveldata';
-import { heightAt, tex } from './terrain';
+import { heightAt, tex, placeGround } from './terrain';
 
 export const WALL_THICK = 0.42;
 export type { RockWall };
@@ -419,7 +419,7 @@ export function syncWall(w: RockWall) { buildMesh(w); }
 export function addWall(x: number, z: number, yaw: number, w: number, h: number, deck = false): RockWall {
   const wall: RockWall = {
     id: (deck ? 'dk' : 'rw') + Date.now().toString(36) + Math.floor(Math.random() * 999),
-    x: +x.toFixed(2), y: +heightAt(x, z).toFixed(2), z: +z.toFixed(2),
+    x: +x.toFixed(2), y: +placeGround(x, z).toFixed(2), z: +z.toFixed(2),
     yaw, rx: deck ? -Math.PI / 2 : 0, rz: 0, w, h,
     ...(deck ? { deck: true as const } : {}),
   };

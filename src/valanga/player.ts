@@ -6,18 +6,18 @@ import { level, defaultPackFit } from './leveldata';
 import { nearAxe } from './worldaxe';
 import { followGear, capturePlayerBases, bowFaceYaw } from './fitbridge';
 import { spawnChar, clips, Anim, findBone, makeRifleMesh, makeAxeMesh, makePackMesh, makeBowMesh, makeArrowMesh } from './models';
-import { resolve, query } from './collide';
+import { resolve, query, moveCircle } from './collide';
 import { ITEMS, RECIPES, carrySize } from './items';
 import { felled, buildings, setCutaway, treeAssets } from './world';
 import { pickups, removePickup, logs, spawnLog, containers, fires, spawnFire, shelters, spawnShelter, snares, spawnSnare, spawnPickup } from './entities';
 import { animals, damageAnimal, ACFG, raiders, damageRaider, alertRaiders, breath, spawnWolfPack, rollZone, lineClear } from './actors';
 import { bloodDrop } from './blood';
 import { floorAt } from './terrain';
-import { car, driveCar, carReady, setLights, carIdle, layoutLogs, distToCarEdge } from './vehicle';
+import { car, driveCar, carReady, setLights, carIdle, layoutLogs, distToCarEdge, isTestDrive, releaseBedCrate } from './vehicle';
 import { moveAxes, take, press, inp } from './input';
 import { angleDiff, clamp, smooth } from './util';
 import { sfx } from './audio';
-import { launchLog } from './physics';
+import { launchLog, stampCrate } from './physics';
 import { ripple, waveY, splash } from './water';
 import { gameDelta, TIME_SCALE } from './time';
 import { hookLog, unhookRope, rope, ropeKind } from './rope';
@@ -715,10 +715,18 @@ function findInteraction() {
 		run: () => climbDrop(P)
 	};
 	if (climbMode() !== "ground") return null;
-	// car — only within 3.2 m of the body, and nothing about it until the axe is in hand
+	// car — only within 3.2 m of the body, and nothing about it until the axe is in hand.
+	// A crate goes on the bed only when you are right against the truck, and only after it is repaired
+	// (the editor's Prova counts too).
 	const edge = distToCarEdge(p.x, p.z);
+	const crateBed = (!!G.flags.repaired || isTestDrive()) && edge <= 1.5;
 	if (edge <= 3.2 && !noteOpen()) {
 		const phase = survivalPhase();
+		if (crateBed && heldCrate && car.crates.length < 6) best.push({
+			label: `Carica la cassa sul cassone (${car.crates.length}/6)`,
+			d: edge - 2,
+			run: loadCrate
+		});
 		if (phase !== "FIND_AXE") {
 			if (!G.flags.noteRead && !G.flags.fire && !G.flags.repaired) best.push({
 				label: "Ispeziona il mezzo",
@@ -732,11 +740,6 @@ function findInteraction() {
 					d: edge - 2,
 					run: loadLog
 				});
-				if (heldCrate && car.crates.length < 6) best.push({
-					label: `Carica la cassa sul cassone (${car.crates.length}/6)`,
-					d: edge - 2,
-					run: loadCrate
-				});
 				if (!kind && !P.carrying && !heldCrate) {
 					if (!carReady()) best.push({
 						label: repairPrompt(),
@@ -749,17 +752,6 @@ function findInteraction() {
 						run: enterCar
 					});
 				}
-				if (car.logs.length) best.push({
-					label: `Scarica un tronco (${car.logs.length}/6)`,
-					d: edge + .3,
-					run: unloadLog,
-					key: "R"
-				});
-				if (car.crates.length) best.push({
-					label: `Scarica una cassa (${car.crates.length}/6)`,
-					d: edge + .35,
-					run: unloadCrate
-				});
 				if (!P.carrying && !kind) best.push({
 					label: "Apri il bagagliaio",
 					d: edge + .5,
@@ -1087,13 +1079,13 @@ function loadLog() {
 	notify(`Tronco caricato (${car.logs.length}/6)`, "good");
 }
 let heldCrate = null;
-function carryCrate(c) {
+function carryCrate(c, msg) {
 	if (!c || c.state !== "ground" || !c.loose || heldCrate || rope.on || P.carrying) return;
 	heldCrate = c;
 	c.state = "hands";
 	if (c.col) c.col.active = false;
 	sfx.thump();
-	notify("Cassa in spalla.", "info");
+	notify(msg || "Cassa in spalla.", "info");
 }
 function dropCrate() {
 	const c = heldCrate;
@@ -1105,13 +1097,15 @@ function dropCrate() {
 	c.obj.rotation.set(0, P.heading, 0);
 	if (c.col) {
 		c.col.active = true;
-		c.col.x = x;
-		c.col.z = z;
+		moveCircle(c.col, x, z);
 	}
+	stampCrate(c, P.heading, .9);
 }
 function loadCrate() {
 	const c = heldCrate;
 	if (!c || car.crates.length >= 6) return;
+	if (!G.flags.repaired && !isTestDrive()) return;
+	if (distToCarEdge(P.pos.x, P.pos.z) > 1.5) return;
 	heldCrate = null;
 	c.state = "bed";
 	if (c.col) c.col.active = false;
@@ -1123,23 +1117,27 @@ function loadCrate() {
 function unloadCrate() {
 	const c = car.crates.pop();
 	if (!c) return;
+	releaseBedCrate(c.obj);
 	layoutLogs();
 	if (heldCrate) dropCrate();
 	c.state = "ground";
 	c.loose = true;
 	const x = P.pos.x + Math.sin(P.heading) * 1.2, z = P.pos.z + Math.cos(P.heading) * 1.2;
 	c.obj.position.set(x, surfaceY(x, z) + .02, z);
-	carryCrate(c);
+	c.obj.rotation.set(0, P.heading, 0);
+	carryCrate(c, `Cassa in braccio (${car.crates.length}/6)`);
 }
 function unloadLog() {
 	const l = car.logs.pop();
 	if (!l) return;
 	layoutLogs();
-	const x = P.pos.x + Math.sin(P.heading) * 1.6, z = P.pos.z + Math.cos(P.heading) * 1.6;
+	const x = P.pos.x + Math.sin(P.heading) * 1.5, z = P.pos.z + Math.cos(P.heading) * 1.5;
 	l.state = "ground";
-	l.obj.position.set(x, surfaceY(x, z) + .12, z);
+	l.obj.position.set(x, surfaceY(x, z) + .2, z);
 	l.obj.rotation.set(0, P.heading + Math.PI / 2, 0, "YZX");
-	hookLog(l);
+	launchLog(l, 0, 0, 0);
+	sfx.thump();
+	notify(`Tronco a terra (${car.logs.length}/6)`, "good");
 }
 function repairCar() {
 	let did = "";
@@ -2249,14 +2247,20 @@ export function updatePlayer(dt) {
 			else if (!P.inCar && !P.carrying) attack();
 			else if (P.carrying && !rope.on) dropLog();
 		}
-		if (take("rotate") && !heldCrate && !rope.on && !P.carrying && !P.inCar) {
-			let near = null, best = 2.4;
-			for (const c of containers) {
-				if (!c.loose || c.state !== "ground") continue;
-				const d = c.pos.distanceTo(P.pos);
-				if (d < best) { best = d; near = c; }
+		if (take("rotate") && !P.inCar) {
+			const atBed = distToCarEdge(P.pos.x, P.pos.z) <= 3.2 && !noteOpen();
+			const freeHands = !heldCrate && !rope.on && !P.carrying;
+			if (atBed && car.crates.length && freeHands) unloadCrate();
+			else if (atBed && car.logs.length) unloadLog();
+			else if (freeHands) {
+				let near = null, best = 2.4;
+				for (const c of containers) {
+					if (!c.loose || c.state !== "ground") continue;
+					const d = c.pos.distanceTo(P.pos);
+					if (d < best) { best = d; near = c; }
+				}
+				if (near) carryCrate(near);
 			}
-			if (near) carryCrate(near);
 		}
 		if (take("attack") && !P.inCar) {
 			if (heldCrate) dropCrate();
@@ -2268,7 +2272,11 @@ export function updatePlayer(dt) {
 		if (take("rifle")) setHeld(G.held === "rifle" ? "axe" : "rifle");
 		if (take("bow")) setHeld(G.held === "bow" ? "none" : "bow");
 		if (rope.on) P.prompt2 = "Spazio: sgancia la corda · Shift: tira";
-		else if (heldCrate) P.prompt2 = "Spazio: posa la cassa";
+		else if (heldCrate) {
+			P.prompt2 = "Spazio: posa la cassa";
+			if (!P.inCar && distToCarEdge(P.pos.x, P.pos.z) <= 3.2 && car.logs.length) P.prompt2 += ` · R: Scarica tronco (${car.logs.length}/6)`;
+		} else if (!P.inCar && distToCarEdge(P.pos.x, P.pos.z) <= 3.2 && !P.carrying && car.crates.length) P.prompt2 = `R: Scarica cassa (${car.crates.length}/6)`;
+		else if (!P.inCar && distToCarEdge(P.pos.x, P.pos.z) <= 3.2 && car.logs.length) P.prompt2 = `R: Scarica tronco (${car.logs.length}/6)`;
 		else if (sec?.hint) P.prompt2 = sec.hint;
 		else if (!rope.on && !P.carrying) {
 			let near = false;

@@ -155,6 +155,12 @@ export function waterSurface(x: number, z: number) {
   const w = WL[j * N + i];
   return w < -1e8 ? -1e9 : w;
 }
+/** where a placed object sits: on the pond, or on the ground (raised rock included) */
+export function placeGround(x: number, z: number) {
+  const bed = heightAt(x, z);
+  const w = waterSurface(x, z);
+  return w > bed + 0.04 ? w : bed;
+}
 // ---- painted roads: an RGBA mask over the whole terrain (R mud, G gravel, B asphalt, A grassy verge)
 export let RS = 2; // mask texels per side
 export let roadData = new Uint8Array(RS * RS * 4);

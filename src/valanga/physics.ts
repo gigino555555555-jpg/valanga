@@ -244,7 +244,15 @@ export function updateLogs(dt: number, px: number, pz: number, pvx: number, pvz:
   void _n; void restAcc;
 }
 
-const crateVel = new WeakMap<Container, { vx: number; vz: number; vy: number; pitchVel: number; rollVel: number }>();
+const crateVel = new WeakMap<Container, { vx: number; vz: number; vy: number; pitchVel: number; rollVel: number; sx: number; sz: number }>();
+/** a furrow where a crate slid or was set back down. Same stamp the logs and the player use. */
+export function stampCrate(c: Container, heading: number, amount = 0.75) {
+  const p = c.obj.position;
+  const sc = Math.max(0.5, Math.min(2.6, Math.max(Math.abs(c.obj.scale.x), Math.abs(c.obj.scale.z)) || 1));
+  stampOval(p.x, p.z, heading, 0.32 * sc, 0.5 * sc, amount, true);
+  const v = crateVel.get(c);
+  if (v) { v.sx = p.x; v.sz = p.z; }
+}
 /** loose crates slide when you walk into them or the truck noses them. They stop against trees and walls. */
 export function updateCrates(dt: number, px: number, pz: number, pvx: number, pvz: number, truck: { on: boolean; x: number; z: number; h: number; vx: number; vz: number; sc: number } | null) {
   if (dt <= 0) return;
@@ -256,15 +264,17 @@ export function updateCrates(dt: number, px: number, pz: number, pvx: number, pv
     const p = c.obj.position;
     if (Math.abs(p.x - px) > 48 || Math.abs(p.z - pz) > 48) continue;
     let v = crateVel.get(c);
-    if (!v) { v = { vx: 0, vz: 0, vy: 0, pitchVel: 0, rollVel: 0 }; crateVel.set(c, v); }
+    if (!v) { v = { vx: 0, vz: 0, vy: 0, pitchVel: 0, rollVel: 0, sx: p.x, sz: p.z }; crateVel.set(c, v); }
+    const bodyR = c.col?.r ?? cr;
     const x0 = p.x, z0 = p.z;
     if (!truck?.on) {
       const dx = p.x - px, dz = p.z - pz, d = Math.hypot(dx, dz);
-      if (d < 0.55 + cr && d > 0.04) {
+      const reach = 0.55 + bodyR;
+      if (d < reach && d > 0.04) {
         const approach = (pvx * dx + pvz * dz) / d;
         if (approach > 0.2) {
-          const k = Math.min(1, (0.55 + cr - d) * 2.2);
-          const nudge = Math.min(0.28 * cs, (0.55 + cr - d) * 0.55);
+          const k = Math.min(1, (reach - d) * 2.2);
+          const nudge = Math.min(0.28 * (c.name === 'model' ? Math.max(cs, bodyR / 0.45) : cs), (reach - d) * 0.55);
           p.x += (dx / d) * nudge; p.z += (dz / d) * nudge;
           v.vx += (dx / d) * approach * 1.4 * k;
           v.vz += (dz / d) * approach * 1.4 * k;
@@ -274,7 +284,7 @@ export function updateCrates(dt: number, px: number, pz: number, pvx: number, pv
       const dx = p.x - truck.x, dz = p.z - truck.z;
       const fx = Math.sin(truck.h), fz = Math.cos(truck.h), rx = Math.cos(truck.h), rz = -Math.sin(truck.h);
       const lz = dx * fx + dz * fz, lx = dx * rx + dz * rz;
-      const hx = 1.15 * truck.sc + cr, hz = 2.35 * truck.sc + cr;
+      const hx = 1.15 * truck.sc + bodyR, hz = 2.35 * truck.sc + bodyR;
       const penX = hx - Math.abs(lx), penZ = hz - Math.abs(lz);
       if (penX > 0 && penZ > 0) {
         if (penX < penZ) {
@@ -301,7 +311,8 @@ export function updateCrates(dt: number, px: number, pz: number, pvx: number, pv
     const col = c.col as Circle | undefined;
     if (col) col.active = false;
     const q = { x: p.x, z: p.z };
-    if (resolve(q, Math.max(0.2, cr))) {
+    const slideR = c.name === 'model' ? Math.max(0.2, bodyR * 0.9) : Math.max(0.2, cr);
+    if (resolve(q, slideR)) {
       const nx = q.x - p.x, nz = q.z - p.z, L = Math.hypot(nx, nz) || 1;
       const vn = v.vx * nx + v.vz * nz;
       if (vn < 0) { v.vx -= (nx / L) * vn * 1.4; v.vz -= (nz / L) * vn * 1.4; }
@@ -360,6 +371,13 @@ export function updateCrates(dt: number, px: number, pz: number, pvx: number, pv
       if (moved || p.x !== x0 || p.z !== z0) {
         v.vy = 0;
         p.y += (ground + 0.02 - p.y) * Math.min(1, dt * 10);
+      }
+      const sdx = p.x - v.sx, sdz = p.z - v.sz, slide = Math.hypot(sdx, sdz);
+      if (slide > 0.18) {
+        const h = Math.atan2(sdx, sdz);
+        const sc = Math.max(0.5, Math.min(2.6, Math.max(Math.abs(c.obj.scale.x), Math.abs(c.obj.scale.z)) || 1));
+        if (slide > 0.75) stampOval((p.x + v.sx) * 0.5, (p.z + v.sz) * 0.5, h, 0.32 * sc, 0.48 * sc, 0.55, true);
+        stampCrate(c, h, Math.min(1, 0.5 + slide * 0.35));
       }
     }
   }

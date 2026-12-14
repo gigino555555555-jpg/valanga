@@ -256,18 +256,34 @@ function bedSlot(kind: 'logs' | 'crates', i: number): BedSlot {
 const _bed = new THREE.Vector3();
 const _bq = new THREE.Quaternion();
 const _eq = new THREE.Quaternion();
-function putOnBed(obj: THREE.Object3D, slot: BedSlot, kind: 'logs' | 'crates') {
+/** a crate on the bed draws after the truck silhouette, so it does not turn the vehicle into an xray */
+function bedCrateDraw(obj: THREE.Object3D, onBed: boolean) {
+  obj.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh || mesh.userData.xray) return;
+    if (onBed) {
+      if (mesh.userData._bedOrd == null) mesh.userData._bedOrd = mesh.renderOrder;
+      if (mesh.renderOrder < 4.5) mesh.renderOrder = 4.5;
+    } else if (mesh.userData._bedOrd != null) {
+      mesh.renderOrder = mesh.userData._bedOrd as number;
+      delete mesh.userData._bedOrd;
+    }
+  });
+}
+export function releaseBedCrate(obj: THREE.Object3D) { bedCrateDraw(obj, false); }
+function putOnBed(obj: THREE.Object3D, slot: BedSlot, kind: 'logs' | 'crates', keepScale = false) {
   car.obj.updateMatrix();
   _bed.set(slot.x, slot.y, slot.z).applyMatrix4(car.obj.matrix);
   obj.position.copy(_bed);
   _eq.setFromEuler(new THREE.Euler(slot.rx, slot.ry, slot.rz));
   _bq.copy(car.obj.quaternion).multiply(_eq);
   obj.quaternion.copy(_bq);
-  obj.scale.setScalar(cargoScale(kind));
+  if (!keepScale) obj.scale.setScalar(cargoScale(kind));
+  if (kind === 'crates') bedCrateDraw(obj, true);
 }
 export function layoutLogs() {
   car.logs.forEach((l, i) => putOnBed(l.obj, bedSlot('logs', i), 'logs'));
-  car.crates.forEach((c, i) => putOnBed(c.obj, bedSlot('crates', i), 'crates'));
+  car.crates.forEach((c, i) => putOnBed(c.obj, bedSlot('crates', i), 'crates', c.name === 'model'));
 }
 
 /** 0 ignore, 1 stop softly, 2 a real hit (tree, boulder, wall) */

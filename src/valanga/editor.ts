@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { G, notify } from './state';
-import { heightAt, snowThick } from './terrain';
+import { heightAt, snowThick, placeGround } from './terrain';
 import { trees, treeAssets, Chunked, Tree, layers, stumpMesh, sites, syncSite, type MapSite } from './world';
 import { logs, Log, makeLogMesh, makeCrateVisual, applyCargoScale, containers, fires, followSite, dropSiteCrates, removeCrate, retireFire, crateTitle, spawnContainer, spawnFire, spawnLog, type Container, type Fire } from './entities';
 import { beginRoad, extendRoad, endRoad, eraseRoads, undoRoad, clearRoads, ROAD_TYPES, onRoadsChanged } from './roads';
@@ -12,7 +12,7 @@ import { addWall, removeWall, syncWall, wallAxes } from './rockwall';
 import { beginSculpt, extendSculpt, endSculpt, undoSculpt, clearSculpt, SHAPES, onSculptChanged, brushOutline } from './terraform';
 import { beginSnow, extendSnow, endSnow, undoSnow, clearSnow, snowOutline, snowStrokeNow, SNOW_SHAPES } from './snowpaint';
 import { beginGrass, extendGrass, endGrass, undoGrass, clearGrass } from './grass';
-import { props, Prop, spawnProp, removeProp, refreshCol, saveLocal, dropLocal, readLocal, forgetTemplates, LOOT_NAMES, syncPropRole, wantsContainer } from './custom';
+import { props, Prop, spawnProp, removeProp, refreshCol, saveLocal, dropLocal, readLocal, forgetTemplates, LOOT_NAMES, syncPropRole, wantsContainer, bindCratePhysics } from './custom';
 import { ITEMS, newUid } from './items';
 import { EDITOR_ASSETS, previewOf } from './mapassets';
 import { BUILDING_GROUPS, BUILDING_LIB, attachExplorable, detachExplorable, refreshBuildingCut, setEditorInterior } from './buildings';
@@ -119,7 +119,7 @@ export function applyLevelTrees() {
     setM(t, _m.compose(_p, _q, _s));
   }
   for (const a of level.trees.added) {
-    const x = a.p[0] ?? 0, z = a.p[2] ?? 0, y = a.p[1] ?? heightAt(x, z) - 0.15;
+    const x = a.p[0] ?? 0, z = a.p[2] ?? 0, y = a.p[1] ?? placeGround(x, z) - 0.15;
     const t = addTree(a.type, _m.compose(_p.set(x, y, z), _q.fromArray(a.q), _s.fromArray(a.s)));
     addedOf.set(t, a);
   }
@@ -174,8 +174,8 @@ interface Item {
 }
 const treeItem = (t: Tree): Item => ({
   kind: 'tree', name: t.dead ? 'Albero secco' : 'Abete', r0: 2.2, tree: t,
-  get: (m) => getM(t, m), set: (m) => setM(t, m), record: () => recordTree(t), del: () => { recordDelete(t); hideTree(t); }, gy: (x, z) => heightAt(x, z) - 0.15,
-  copy: () => shot(t.dead ? 'Albero secco' : 'Abete', (m) => getM(t, m), (x, z) => heightAt(x, z) - 0.15, (m) => {
+  get: (m) => getM(t, m), set: (m) => setM(t, m), record: () => recordTree(t), del: () => { recordDelete(t); hideTree(t); }, gy: (x, z) => placeGround(x, z) - 0.15,
+  copy: () => shot(t.dead ? 'Albero secco' : 'Abete', (m) => getM(t, m), (x, z) => placeGround(x, z) - 0.15, (m) => {
     const born = addTree(t.dead ? 'dead' : 'pine', m);
     m.decompose(_p, _q, _s);
     const a: TreeAdd = { type: t.dead ? 'dead' : 'pine', p: arr(_p), q: arr(_q), s: arr(_s) };
@@ -187,10 +187,11 @@ const logItem = (l: Log): Item => ({
   kind: 'log', name: 'Tronco a terra', r0: 1.4, note: 'I tronchi nascono giocando: li sposti solo per questa sessione, non vanno nel file.',
   get: (m) => m.compose(l.obj.position, l.obj.quaternion, l.obj.scale),
   set: (m) => { m.decompose(l.obj.position, l.obj.quaternion, l.obj.scale); },
-  record: () => {}, del: () => { l.obj.removeFromParent(); const i = logs.indexOf(l); if (i >= 0) logs.splice(i, 1); }, gy: (x, z) => surfaceY(x, z) + 0.1,
-  copy: () => shot('Tronco a terra', (m) => m.compose(l.obj.position, l.obj.quaternion, l.obj.scale), (x, z) => surfaceY(x, z) + 0.1, (m) => {
+  record: () => {}, del: () => { l.obj.removeFromParent(); const i = logs.indexOf(l); if (i >= 0) logs.splice(i, 1); }, gy: (x, z) => placeGround(x, z) + 0.1,
+  copy: () => shot('Tronco a terra', (m) => m.compose(l.obj.position, l.obj.quaternion, l.obj.scale), (x, z) => placeGround(x, z) + 0.1, (m) => {
     m.decompose(_p, _q, _s);
     const n = spawnLog(_p.x, _p.z, 0);
+    n.placed = true;
     m.decompose(n.obj.position, n.obj.quaternion, n.obj.scale);
     return logItem(n);
   }),
@@ -202,10 +203,10 @@ const modelItem = (pr: Prop): Item => ({
   set: (m) => { m.decompose(pr.obj.position, pr.obj.quaternion, pr.obj.scale); pr.vel.set(0, 0, 0); refreshCol(pr); refreshBuildingCut(pr); },
   record: () => { pr.place.p = arr(pr.obj.position); pr.place.q = arr(pr.obj.quaternion); pr.place.s = arr(pr.obj.scale); },
   del: () => { const i = level.models.placed.indexOf(pr.place); if (i >= 0) level.models.placed.splice(i, 1); removeProp(pr); },
-  gy: (x, z) => heightAt(x, z),
+  gy: (x, z) => placeGround(x, z),
   copy: () => {
     const snap = JSON.parse(JSON.stringify(pr.place)) as ModelPlace;
-    return shot(pr.def.name, (m) => m.compose(pr.obj.position, pr.obj.quaternion, pr.obj.scale), (x, z) => heightAt(x, z), async (m) => {
+    return shot(pr.def.name, (m) => m.compose(pr.obj.position, pr.obj.quaternion, pr.obj.scale), (x, z) => placeGround(x, z), async (m) => {
       const place = JSON.parse(JSON.stringify(snap)) as ModelPlace;
       m.decompose(_p, _q, _s);
       place.p = arr(_p); place.q = arr(_q); place.s = arr(_s);
@@ -221,10 +222,10 @@ const entItem = (e: EntPlace): Item => ({
   kind: 'ent', name: e.name, ent: e,
   r0: e.k === 'ezone' || e.k === 'azone' ? 1 : e.k === 'trigger' ? 0.55 : e.k === 'house' ? 5 : 1,
   note: e.k === 'house' ? 'Le case girano solo a quarti di giro (0°, 90°, 180°, 270°).' : e.k === 'ezone' || e.k === 'azone' ? 'Scala per allargare o stringere la zona.' : e.k === 'trigger' ? 'Scala X, Y e Z per dare la forma alla zona invisibile (togli "Scala uniforme").' : undefined,
-  get: (m) => m.compose(_p.set(e.p[0], heightAt(e.p[0], e.p[2]), e.p[2]), _q.setFromAxisAngle(UP, e.r), _s.set(e.s[0], e.s[1], e.s[2])),
+  get: (m) => m.compose(_p.set(e.p[0], e.p[1] || placeGround(e.p[0], e.p[2]), e.p[2]), _q.setFromAxisAngle(UP, e.r), _s.set(e.s[0], e.s[1], e.s[2])),
   set: (m) => {
     m.decompose(_p, _q, _s);
-    e.p[0] = +_p.x.toFixed(2); e.p[2] = +_p.z.toFixed(2); e.p[1] = heightAt(_p.x, _p.z);
+    e.p[0] = +_p.x.toFixed(2); e.p[2] = +_p.z.toFixed(2); e.p[1] = +_p.y.toFixed(3);
     e.r = +new THREE.Euler().setFromQuaternion(_q, 'YXZ').y.toFixed(4);
     if (e.k === 'ezone' || e.k === 'azone') { const r = Math.max(2, +((_s.x + _s.z) / 2).toFixed(2)); e.s = [r, 1, r]; }
     else if (e.k === 'trigger') e.s = [Math.max(0.5, +_s.x.toFixed(2)), Math.max(0.5, +_s.y.toFixed(2)), Math.max(0.5, +_s.z.toFixed(2))];
@@ -233,10 +234,10 @@ const entItem = (e: EntPlace): Item => ({
   record: () => {},
   done: () => { if (e.k !== 'trigger' && e.k !== 'ezone' && e.k !== 'azone') { rebuildEnt(e); if (sel?.ent === e) select(entItem(e)); } },
   del: () => removeEnt(e),
-  gy: (x, z) => heightAt(x, z),
+  gy: (x, z) => placeGround(x, z),
   copy: () => {
     const k = e.k, o = { ...e.o }, nm = e.name;
-    return shot(e.name, (m) => m.compose(_p.set(e.p[0], heightAt(e.p[0], e.p[2]), e.p[2]), _q.setFromAxisAngle(UP, e.r), _s.set(e.s[0], e.s[1], e.s[2])), (x, z) => heightAt(x, z), (m) => {
+    return shot(e.name, (m) => m.compose(_p.set(e.p[0], e.p[1] || placeGround(e.p[0], e.p[2]), e.p[2]), _q.setFromAxisAngle(UP, e.r), _s.set(e.s[0], e.s[1], e.s[2])), (x, z) => placeGround(x, z), (m) => {
       m.decompose(_p, _q, _s);
       const L = addEnt(k, _p.x, _p.z, { ...o });
       L.e.o = { ...o };
@@ -244,7 +245,7 @@ const entItem = (e: EntPlace): Item => ({
       if (k === 'ezone' || k === 'azone') { const r = Math.max(2, +((_s.x + _s.z) / 2).toFixed(2)); L.e.s = [r, 1, r]; }
       else if (k === 'trigger') L.e.s = [Math.max(0.5, +_s.x.toFixed(2)), Math.max(0.5, +_s.y.toFixed(2)), Math.max(0.5, +_s.z.toFixed(2))];
       else L.e.s = [Math.max(0.05, +Math.abs(_s.x).toFixed(3)), Math.max(0.05, +Math.abs(_s.y).toFixed(3)), Math.max(0.05, +Math.abs(_s.z).toFixed(3))];
-      L.e.p[1] = heightAt(_p.x, _p.z);
+      L.e.p[1] = +_p.y.toFixed(3);
       const base = nm.replace(/ \(copia(?: \d+)?\)$/, '');
       let name = `${base} (copia)`, n = 2;
       while (level.ents.some((x) => x.name === name)) name = `${base} (copia ${n++})`;
@@ -275,8 +276,8 @@ const wallItem = (w: RockWall): Item => ({
   },
   record: () => {},
   del: () => { removeWall(w); if (w.deck) renderDeckList(); else renderWallList(); },
-  gy: (x, z) => heightAt(x, z),
-  copy: () => shot(w.deck ? 'Piano di appoggio' : 'Parete rocciosa', (m) => m.compose(_p.set(w.x, w.y, w.z), _q.setFromEuler(new THREE.Euler(w.rx || 0, w.yaw || 0, w.rz || 0, 'YXZ')), _s.set(w.w, w.h, 1)), (x, z) => heightAt(x, z), (m) => {
+  gy: (x, z) => placeGround(x, z),
+  copy: () => shot(w.deck ? 'Piano di appoggio' : 'Parete rocciosa', (m) => m.compose(_p.set(w.x, w.y, w.z), _q.setFromEuler(new THREE.Euler(w.rx || 0, w.yaw || 0, w.rz || 0, 'YXZ')), _s.set(w.w, w.h, 1)), (x, z) => placeGround(x, z), (m) => {
     m.decompose(_p, _q, _s);
     const born = addWall(_p.x, _p.z, new THREE.Euler().setFromQuaternion(_q, 'YXZ').y, Math.max(1.2, Math.abs(_s.x)), Math.max(1.2, Math.abs(_s.y)), !!w.deck);
     const it = wallItem(born);
@@ -312,8 +313,8 @@ const siteItem = (s: MapSite): Item => ({
     syncSite(s);
     dropSiteCrates(s.id);
   },
-  gy: (x, z) => heightAt(x, z),
-  copy: () => shot(s.name, (m) => m.compose(s.obj.position, s.obj.quaternion, s.obj.scale), (x, z) => heightAt(x, z), (m) => spawnSiteCopy(s, m)),
+  gy: (x, z) => placeGround(x, z),
+  copy: () => shot(s.name, (m) => m.compose(s.obj.position, s.obj.quaternion, s.obj.scale), (x, z) => placeGround(x, z), (m) => spawnSiteCopy(s, m)),
 });
 function fixtureOf(id: string): FixtureEdit {
   if (!level.fixtures) level.fixtures = [];
@@ -346,11 +347,11 @@ const crateItem = (c: Container): Item => ({
     e.del = true; delete e.p; delete e.q; delete e.s;
     removeCrate(c);
   },
-  gy: (x, z) => c.siteId && !c.locked ? c.obj.position.y : heightAt(x, z) + 0.05,
+  gy: (x, z) => c.siteId && !c.locked ? c.obj.position.y : placeGround(x, z) + 0.05,
   copy: () => {
     const kind = c.name;
     const loot = c.grid.items.map((s) => ({ ...s }));
-    return shot(crateTitle(c.name), (m) => m.compose(c.obj.position, c.obj.quaternion, c.obj.scale), (x, z) => heightAt(x, z) + 0.05, (m) => {
+    return shot(crateTitle(c.name), (m) => m.compose(c.obj.position, c.obj.quaternion, c.obj.scale), (x, z) => placeGround(x, z) + 0.05, (m) => {
       m.decompose(_p, _q, _s);
       const n = spawnContainer(kind, _p.x, _p.z, 0);
       n.grid.items = loot.map((s) => ({ ...s, uid: newUid() }));
@@ -382,10 +383,10 @@ const fireItem = (f: Fire): Item => ({
     if (f.editId) { const e = fixtureOf(f.editId); e.del = true; delete e.p; delete e.q; delete e.s; }
     retireFire(f);
   },
-  gy: (x, z) => heightAt(x, z),
+  gy: (x, z) => placeGround(x, z),
   copy: () => {
     const raider = f.raider, fuel = f.fuel;
-    return shot(f.raider ? 'Falò dei nemici' : 'Falò', (m) => m.compose(f.obj.position, f.obj.quaternion, f.obj.scale), (x, z) => heightAt(x, z), (m) => {
+    return shot(f.raider ? 'Falò dei nemici' : 'Falò', (m) => m.compose(f.obj.position, f.obj.quaternion, f.obj.scale), (x, z) => placeGround(x, z), (m) => {
       m.decompose(_p, _q, _s);
       const n = spawnFire(_p.x, _p.z, raider, 0);
       n.fuel = fuel;
@@ -531,7 +532,7 @@ function instItem(li: number, k: string, i: number): Item {
   const kind: Item['kind'] = li < 3 ? 'rock' : li === 3 ? 'bush' : 'grass';
   const o = c.buckets.get(k)![i];
   const oy = o.elements[13], ox = o.elements[12], oz = o.elements[14];
-  const off = oy - heightAt(ox, oz);
+  const off = oy - placeGround(ox, oz);
   const addedKey = `${li}|${k}|${i}`;
   return {
     kind, name: kind === 'rock' ? 'Roccia' : kind === 'bush' ? 'Cespuglio' : 'Ciuffo d\'erba', r0: kind === 'rock' ? 1.2 : kind === 'bush' ? 1.0 : 0.7,
@@ -553,8 +554,8 @@ function instItem(li: number, k: string, i: number): Item {
       if (!e) { e = { l: li, k, i, ox: +ox.toFixed(3), oz: +oz.toFixed(3) }; level.props.edits.push(e); }
       e.del = true; delete e.p; delete e.q; delete e.s;
     },
-    gy: (x, z) => heightAt(x, z) + off,
-    copy: () => shot(kind === 'rock' ? 'Roccia' : kind === 'bush' ? 'Cespuglio' : 'Ciuffo d\'erba', (m) => { c.meshes.get(k)!.getMatrixAt(i, m); return m; }, (x, z) => heightAt(x, z) + off, (m) => {
+    gy: (x, z) => placeGround(x, z) + off,
+    copy: () => shot(kind === 'rock' ? 'Roccia' : kind === 'bush' ? 'Cespuglio' : 'Ciuffo d\'erba', (m) => { c.meshes.get(k)!.getMatrixAt(i, m); return m; }, (x, z) => placeGround(x, z) + off, (m) => {
       const ref = chunkGrow(c, m);
       if (!ref) return null;
       m.decompose(_p, _q, _s);
@@ -1091,7 +1092,7 @@ function pick(cx: number, cy: number) {
   }
   for (const e of level.ents) {
     const L = liveOf(e); if (!L || !near(e.p[0], e.p[2], 60)) continue;
-    const gy = heightAt(e.p[0], e.p[2]);
+    const gy = e.p[1] || placeGround(e.p[0], e.p[2]);
     consider(e.p[0], gy, e.p[2], e.p[0], gy + 3.2, e.p[2], 0.8, -0.05, () => entItem(e));
     if (L.raider && !L.raider.dead) { const p = L.raider.pos; consider(p.x, p.y + 0.1, p.z, p.x, p.y + 1.8, p.z, 0.45, -0.04, () => entItem(e)); }
     if (L.house) { const b = L.house.b; consider(e.p[0], b.group.position.y + 0.5, e.p[2], e.p[0], b.group.position.y + 4, e.p[2], Math.min(b.maxX - b.minX, b.maxZ - b.minZ) * 0.45, 0.02, () => entItem(e)); }
@@ -1263,8 +1264,8 @@ function renderWorldList() {
 function placeNew(type: 'pine' | 'dead' | 'poplar', from?: Tree) {
   if (type === 'poplar') type = 'pine';
   const m = new THREE.Matrix4();
-  if (from) { getM(from, m).decompose(_p, _q, _s); _p.x += 3; _p.y = heightAt(_p.x, _p.z) - 0.15; }
-  else { _p.set(dbg.target.x, heightAt(dbg.target.x, dbg.target.z) - 0.15, dbg.target.z); _q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.random() * 6.28); _s.setScalar(0.8); }
+  if (from) { getM(from, m).decompose(_p, _q, _s); _p.x += 3; _p.y = placeGround(_p.x, _p.z) - 0.15; }
+  else { _p.set(dbg.target.x, placeGround(dbg.target.x, dbg.target.z) - 0.15, dbg.target.z); _q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.random() * 6.28); _s.setScalar(0.8); }
   m.compose(_p, _q, _s);
   const t = addTree(type, m);
   const a: TreeAdd = { type, p: arr(_p), q: arr(_q), s: arr(_s) };
@@ -2009,6 +2010,8 @@ function buildUI() {
               <div class="dz-help">Se “A caso” è spento, scegli cosa si trova rovistando. Una sola scelta per il raccoglibile; nel contenitore puoi segnarne più di uno.</div>
               <div class="dz-loot" id="dz-loot"></div>
             </div>
+            <label class="dz-check" id="dz-physrow" style="display:none"><input type="checkbox" id="dz-phys"> Ha fisica</label>
+            <div class="dz-help" id="dz-phystxt" style="display:none">Si sposta se la urti. Con R la prendi in spalla. Sul cassone solo se il fuoristrada è già riparato e gli sei addosso (in Prova dell'editor si può comunque). Il contenuto resta quello che hai scelto.</div>
           </div>
           <div class="dz-btns"><button id="dz-ground">A terra</button><button id="dz-dup">Duplica</button><button id="dz-focus">Centra (F)</button><button id="dz-del" class="warn">Elimina (Canc)</button></div>
         </div>
@@ -2134,6 +2137,14 @@ function buildUI() {
     pr.place.container = on;
     if (on) { pr.place.pickup = false; if (pr.place.random == null && !pr.place.lootItems?.length) pr.place.random = true; }
     syncPropRole(pr); markDirty(); fillRole();
+  };
+  q<HTMLInputElement>('#dz-phys').onchange = () => {
+    const pr = role(); if (!pr || pr.def.id !== 'lib_cassa') return;
+    pr.place.physics = q<HTMLInputElement>('#dz-phys').checked;
+    if (pr.place.physics && !wantsContainer(pr)) { pr.place.container = true; pr.place.pickup = false; syncPropRole(pr); }
+    else bindCratePhysics(pr);
+    markDirty(); fillRole();
+    status(pr.place.physics ? 'La cassa ha fisica: si sposta e si porta in spalla. Sul cassone solo a fuoristrada riparato, da vicinissimo.' : 'La cassa resta ferma.');
   };
   q<HTMLInputElement>('#dz-rand').onchange = () => {
     const pr = role(); if (!pr) return;
@@ -2699,7 +2710,7 @@ async function addModelFiles(files: FileList | File[]) {
 }
 async function addModel(id: string) {
   const def = level.models.defs.find((x) => x.id === id); if (!def) return;
-  const place: ModelPlace = { id, p: arr(_p.set(dbg.target.x, heightAt(dbg.target.x, dbg.target.z), dbg.target.z)), q: [0, 0, 0, 1], s: [1, 1, 1] };
+  const place: ModelPlace = { id, p: arr(_p.set(dbg.target.x, placeGround(dbg.target.x, dbg.target.z), dbg.target.z)), q: [0, 0, 0, 1], s: [1, 1, 1] };
   status('Carico il modello…');
   const pr = await spawnProp(place);
   if (!pr) { status('Questo modello non si carica (file mancante o non valido)', true); return; }
@@ -2732,7 +2743,7 @@ async function placeBuilding(id: string) {
   if (!level.models.defs.some((d) => d.id === id)) {
     level.models.defs.push({ id, name: lib.name, file: lib.file, opts: { ...defaultOpts(), height: lib.height, solid: true, house: false, pickable: false, physics: false } });
   }
-  const place: ModelPlace = { id, explorable: true, p: arr(_p.set(dbg.target.x, heightAt(dbg.target.x, dbg.target.z), dbg.target.z)), q: [0, 0, 0, 1], s: [1, 1, 1] };
+  const place: ModelPlace = { id, explorable: true, p: arr(_p.set(dbg.target.x, placeGround(dbg.target.x, dbg.target.z), dbg.target.z)), q: [0, 0, 0, 1], s: [1, 1, 1] };
   status('Carico l\'edificio…');
   const pr = await spawnProp(place);
   if (!pr) { status('Questo edificio non si carica', true); return; }
@@ -2746,7 +2757,7 @@ async function placeLib(id: string) {
   // rocks come out turned and sized a little differently every time
   const k = lib.spin ? 0.85 + Math.random() * 0.3 : 1;
   _q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), lib.spin ? Math.random() * 6.28 : 0);
-  const place: ModelPlace = { id, p: arr(_p.set(dbg.target.x, heightAt(dbg.target.x, dbg.target.z), dbg.target.z)), q: arr(_q), s: [k, k, k] };
+  const place: ModelPlace = { id, p: arr(_p.set(dbg.target.x, placeGround(dbg.target.x, dbg.target.z), dbg.target.z)), q: arr(_q), s: [k, k, k] };
   status('Carico il modello…');
   const pr = await spawnProp(place);
   if (!pr) { status('Questo modello non si carica', true); return; }
@@ -2812,6 +2823,13 @@ function fillRole() {
   const selItem = root.querySelector('#dz-pickitem') as HTMLSelectElement;
   if (place.item && [...selItem.options].some((o) => o.value === place.item) && document.activeElement !== selItem) selItem.value = place.item;
   if (document.activeElement !== rand) rand.checked = !!place.random;
+  const physRow = root.querySelector('#dz-physrow') as HTMLElement;
+  const physTxt = root.querySelector('#dz-phystxt') as HTMLElement;
+  const phys = root.querySelector('#dz-phys') as HTMLInputElement;
+  const isCrate = pr.def.id === 'lib_cassa';
+  physRow.style.display = isCrate ? '' : 'none';
+  physTxt.style.display = isCrate ? '' : 'none';
+  if (isCrate && document.activeElement !== phys) phys.checked = !!place.physics;
   const chosen = new Set(place.lootItems ?? []);
   root.querySelectorAll<HTMLInputElement>('#dz-loot input').forEach((el) => {
     if (document.activeElement === el) return;

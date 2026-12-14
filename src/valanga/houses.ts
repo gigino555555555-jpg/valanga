@@ -3,7 +3,7 @@
 // They stand on a stone footing that follows the slope, keep the snow out, open their roof when you walk
 // in like the valley's own huts, and can hold crates to search.
 import * as THREE from 'three';
-import { heightAt, floors } from './terrain';
+import { heightAt, floors, placeGround } from './terrain';
 import { mulberry32 } from './util';
 import { pbr, addSnowCover } from './materials';
 import { addBox, Box } from './collide';
@@ -43,7 +43,10 @@ export function buildHouse(scene: THREE.Scene, x: number, z: number, rot: number
   const wW = q % 2 ? D : W, wD = q % 2 ? W : D;
   // the footing: the floor sits on the highest ground under the house, the stone goes down to the lowest
   let hi = -1e9, lo = 1e9;
-  for (let i = 0; i <= 4; i++) for (let j = 0; j <= 4; j++) { const h = heightAt(x - wW / 2 - 0.3 + (wW + 0.6) * i / 4, z - wD / 2 - 0.3 + (wD + 0.6) * j / 4); hi = Math.max(hi, h); lo = Math.min(lo, h); }
+  for (let i = 0; i <= 4; i++) for (let j = 0; j <= 4; j++) {
+    const px = x - wW / 2 - 0.3 + (wW + 0.6) * i / 4, pz = z - wD / 2 - 0.3 + (wD + 0.6) * j / 4;
+    hi = Math.max(hi, placeGround(px, pz)); lo = Math.min(lo, heightAt(px, pz));
+  }
   const g = new THREE.Group(); g.position.set(x, hi + 0.1, z); g.rotation.y = ang; scene.add(g);
   const b: Building = { name: 'house', group: g, minX: x - wW / 2, maxX: x + wW / 2, minZ: z - wD / 2, maxZ: z + wD / 2, hideMats: [], inside: false, windows: [], shelter: 0.85, lights: [] };
   buildings.push(b);

@@ -5,7 +5,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { clone as skClone } from 'three/addons/utils/SkeletonUtils.js';
 import { G } from './state';
-import { heightAt, snowThick, waterDepth } from './terrain';
+import { heightAt, snowThick, waterDepth, placeGround } from './terrain';
 import { addCircle, resolve, addPoly } from './collide';
 import { surfaceY, stampOval } from './snowlayer';
 import type { Tree } from './world';
@@ -178,11 +178,12 @@ export function wantsContainer(pr: Prop) {
   if (pr.place.container === false) return false;
   return !!pr.def.opts.container;
 }
-/** map props use the mesh itself. Pines and dead trees placed with + Abete / + Albero secco keep the trunk circle. */
+/** map props use the mesh itself. Pines and dead trees placed with + Abete / + Albero secco keep the trunk circle.
+ *  Crates do not: their triangle soup (closed box, many degenerate edges) pulls the player and the wolves inside and traps them. */
 function wantsPoly(pr: Prop) {
   if (pr.place.noCol || pr.taken || !pr.obj.parent || pr.place.explorable) return false;
   if (pr.def.opts.tree || pr.def.opts.physics) return false;
-  if (NO_POLY.has(pr.def.id)) return false;
+  if (NO_POLY.has(pr.def.id) || pr.def.id === 'lib_cassa' || pr.def.id === 'lib_casse') return false;
   return pr.def.id.startsWith('lib_') || pr.def.id.startsWith('ed_');
 }
 function bakePoly(pr: Prop, local: Float32Array) {
@@ -228,8 +229,17 @@ export function refreshCol(pr: Prop) {
     pr.treeRef = t; pr.col = t.col;
     return;
   }
-  if (pr.place.explorable || pr.place.noCol) return;
-  if (!pr.obj.parent || pr.taken) return;
+  if (pr.place.explorable || pr.place.noCol || !pr.obj.parent || pr.taken) { bindCratePhysics(pr); return; }
+  // one circle, nothing else: drag, move, rotate, scale. Never a mesh that swallows a body.
+  if (pr.def.id === 'lib_cassa' || pr.def.id === 'lib_casse') {
+    if (!o.solid) { bindCratePhysics(pr); return; }
+    const p = pr.obj.position;
+    const hx = pr.size.x * Math.abs(pr.obj.scale.x) * 0.5;
+    const hz = pr.size.z * Math.abs(pr.obj.scale.z) * 0.5;
+    pr.col = addCircle(p.x, p.z, Math.max(0.22, Math.hypot(hx, hz) * 0.55), 'prop');
+    bindCratePhysics(pr);
+    return;
+  }
   if (wantsPoly(pr)) {
     const local = collisionOf(pr.def.id);
     if (local && local.length >= 9) { pr.col = bakePoly(pr, local); return; }
@@ -256,7 +266,7 @@ export async function spawnProp(place: ModelPlace): Promise<Prop | null> {
   if (!t) return null;
   registerItem(def);
   const obj = skClone(t.root) as THREE.Group;
-  obj.position.set(place.p[0] ?? 0, place.p[1] ?? heightAt(place.p[0] ?? 0, place.p[2] ?? 0), place.p[2] ?? 0); obj.quaternion.fromArray(place.q); obj.scale.fromArray(place.s);
+  obj.position.set(place.p[0] ?? 0, place.p[1] ?? placeGround(place.p[0] ?? 0, place.p[2] ?? 0), place.p[2] ?? 0); obj.quaternion.fromArray(place.q); obj.scale.fromArray(place.s);
   const pr: Prop = { place, def, obj, size: t.size.clone(), col: null, extra: [], shape: t.shape, vel: new THREE.Vector3(), roofs: [], walls: [], mats: [], ghost: 0, taken: false, plane: new THREE.Plane(new THREE.Vector3(0, -1, 0), 0), vy: 0, awake: true, still: 0, lastStamp: new THREE.Vector3(1e9, 0, 0) };
   if (def.opts.house) {
     // own materials, so opening one house never changes another
@@ -307,6 +317,16 @@ export function syncPropRole(pr: Prop) {
   }
   refreshCol(pr);
 }
+/** "+ Cassa" with Ha fisica: shove, carry and load like a valley crate. Does not rebuild the loot. */
+export function bindCratePhysics(pr: Prop) {
+  const c = pr.cont;
+  if (!c || pr.def.id !== 'lib_cassa') return;
+  const on = pr.place.physics === true;
+  c.loose = on;
+  c.locked = false;
+  if (on && pr.col && pr.col.kind === 'c') c.col = pr.col;
+  else c.col = undefined;
+}
 export function dropCols(pr: Prop) { if (pr.col) pr.col.active = false; for (const c of pr.extra) c.active = false; pr.extra = []; pr.col = null; }
 export function removeProp(pr: Prop) {
   pr.obj.removeFromParent();
@@ -347,7 +367,7 @@ export function updateProps(dt: number, px: number, pz: number, py: number) {
       if (!pr.awake) continue;
       // it sits a little into the snow, deeper where it has pressed its bed
       const th = snowThick(p.x, p.z);
-      const rest = surfaceY(p.x, p.z) - Math.min(0.12, th * 0.3);
+      const rest = Math.max(placeGround(p.x, p.z), surfaceY(p.x, p.z) - Math.min(0.12, th * 0.3));
       pr.vy -= 9.8 * dt; p.y += pr.vy * dt;
       let grounded = false;
       if (p.y <= rest) { p.y = rest; pr.vy = pr.vy < -2 ? -pr.vy * 0.15 : 0; grounded = true; }

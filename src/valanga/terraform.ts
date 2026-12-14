@@ -2,14 +2,16 @@
 // Strokes are kept as brush dabs and replayed at boot, before anything is placed, so the world is built
 // on the sculpted ground. While editing, everything standing in the changed area is moved with the ground.
 import * as THREE from 'three';
-import { grid, DL, WL, flatTargets, heightAt, refreshTerrainArea, initSculpt, liftAt, waterDepth } from './terrain';
+import { grid, DL, WL, flatTargets, heightAt, refreshTerrainArea, initSculpt, liftAt, waterDepth, placeGround } from './terrain';
 import { level, SculptStroke } from './leveldata';
 import { fbm, smooth } from './util';
-import { trees, layers, stumpMesh, Tree } from './world';
-import { pickups, logs, containers, fires, Pickup, Log, Container } from './entities';
+import { trees, layers, stumpMesh, Tree, sites, syncSite, type MapSite } from './world';
+import { pickups, logs, containers, fires, Pickup, Log, Container, followSite } from './entities';
 import { wakeLog } from './physics';
 import { surfaceY } from './snowlayer';
-import { props, refreshCol, dropCols, Prop } from './custom';
+import { props, refreshCol, Prop } from './custom';
+import { syncWall } from './rockwall';
+import { live, moveEnt } from './spawns';
 import { refreshSnowArea } from './snowlayer';
 import { plantsInBox, settle, buildVerges } from './roads';
 import { rebuildWater, recordPonds } from './water';
@@ -130,6 +132,37 @@ export function initSculptBoot() {
 // ---- keeping the world on the ground while sculpting
 const _m = new THREE.Matrix4();
 type Snap = { y0: number; x: number; z: number; set: (dy: number) => void };
+// offset from the rock top or the pond surface, captured once per stroke before the ground moves
+const clingSeen = new Set<object>();
+const clings: { x: number; z: number; off: number; set: (y: number) => void }[] = [];
+function rememberCling(key: object, x: number, z: number, y: number, set: (y: number) => void) {
+  if (clingSeen.has(key)) return;
+  clingSeen.add(key);
+  clings.push({ x, z, off: y - placeGround(x, z), set });
+}
+function applyClings() {
+  for (const c of clings) c.set(placeGround(c.x, c.z) + c.off);
+  clings.length = 0; clingSeen.clear();
+}
+function clearClings() { clings.length = 0; clingSeen.clear(); }
+function writeFixtureY(id: string | undefined, y: number, locked: boolean) {
+  if (!locked || !id || !level.fixtures) return;
+  const fe = level.fixtures.find((e) => e.id === id);
+  if (fe?.p) fe.p[1] = +y.toFixed(3);
+}
+/** a house the creator moved keeps its crates glued to it */
+function glueSite(s: MapSite) {
+  syncSite(s);
+  followSite(s.id);
+  const ed = level.sites.find((x) => x.id === s.id);
+  if (ed?.p) ed.p[1] = +s.obj.position.y.toFixed(3);
+  for (const c of containers) {
+    if (c.siteId !== s.id || c.locked || c.state !== 'ground' || !c.editId) continue;
+    const fe = level.fixtures?.find((e) => e.id === c.editId);
+    if (!fe?.p) continue;
+    fe.p[0] = +c.obj.position.x.toFixed(3); fe.p[1] = +c.obj.position.y.toFixed(3); fe.p[2] = +c.obj.position.z.toFixed(3);
+  }
+}
 function gather(b: Box): Snap[] {
   const out: Snap[] = [];
   const inside = (x: number, z: number) => x >= b.x0 && x <= b.x1 && z >= b.z0 && z <= b.z1;
@@ -142,22 +175,103 @@ function gather(b: Box): Snap[] {
       for (const e of level.trees.edits) if (e.p && Math.abs(e.p[0] - t.x) < 0.02 && Math.abs(e.p[2] - t.z) < 0.02) e.p[1] = +(e.p[1] + dy).toFixed(3);
       for (const r of t.refs) { const im = r.c.meshes.get(r.r.k); if (!im) continue; im.getMatrixAt(r.r.i, _m); _m.elements[13] += dy; im.setMatrixAt(r.r.i, _m); im.instanceMatrix.needsUpdate = true; }
     });
+    if (addedTree(t) && inside(t.x, t.z)) {
+      const y0 = t.h;
+      rememberCling(t, t.x, t.z, y0, (ny) => {
+        const dy = ny - t.h;
+        if (Math.abs(dy) < 1e-4) return;
+        t.h = ny;
+        for (const a of level.trees.added) if (Math.abs((a.p[0] ?? 0) - t.x) < 0.2 && Math.abs((a.p[2] ?? 0) - t.z) < 0.2) a.p[1] = +ny.toFixed(3);
+        for (const r of t.refs) { const im = r.c.meshes.get(r.r.k); if (!im) continue; im.getMatrixAt(r.r.i, _m); _m.elements[13] += dy; im.setMatrixAt(r.r.i, _m); im.instanceMatrix.needsUpdate = true; }
+      });
+    }
   }
   [...layers.rocks, ...layers.plants].forEach((c, li) => {
     for (const [k, list] of c.buckets) {
       const im = c.meshes.get(k); if (!im) continue;
-      list.forEach((o, i) => add(o.elements[12], o.elements[14], (dy) => {
-        o.elements[13] += dy;
-        im.getMatrixAt(i, _m); if (_m.elements[0] !== 0 || _m.elements[5] !== 0) { _m.elements[13] += dy; im.setMatrixAt(i, _m); }
-        im.instanceMatrix.needsUpdate = true;
-        const e = level.props.edits.find((x) => x.l === li && x.k === k && x.i === i); if (e?.p) e.p[1] = +(e.p[1] + dy).toFixed(3);
-      }));
+      list.forEach((o, i) => {
+        const e = o.elements, x = e[12], z = e[14], y = e[13];
+        add(x, z, (dy) => {
+          o.elements[13] += dy;
+          im.getMatrixAt(i, _m); if (_m.elements[0] !== 0 || _m.elements[5] !== 0) { _m.elements[13] += dy; im.setMatrixAt(i, _m); }
+          im.instanceMatrix.needsUpdate = true;
+          const ed = level.props.edits.find((q) => q.l === li && q.k === k && q.i === i); if (ed?.p) ed.p[1] = +(ed.p[1] + dy).toFixed(3);
+        });
+        if (!addedInst(li, x, z) || !inside(x, z)) return;
+        rememberCling(o, x, z, y, (ny) => {
+          o.elements[13] = ny;
+          im.getMatrixAt(i, _m);
+          if (_m.elements[0] !== 0 || _m.elements[5] !== 0) { _m.elements[13] = ny; im.setMatrixAt(i, _m); im.instanceMatrix.needsUpdate = true; }
+          for (const a of level.props.added ?? []) if (!a.del && a.l === li && Math.abs(a.p[0] - x) < 0.2 && Math.abs(a.p[2] - z) < 0.2) a.p[1] = +ny.toFixed(3);
+        });
+      });
     }
   });
   for (let i = 0; i < stumpMesh.count; i++) { stumpMesh.getMatrixAt(i, _m); const e = _m.elements; add(e[12], e[14], (dy) => { stumpMesh.getMatrixAt(i, _m); _m.elements[13] += dy; stumpMesh.setMatrixAt(i, _m); stumpMesh.instanceMatrix.needsUpdate = true; }); }
-  for (const c of containers) add(c.pos.x, c.pos.z, (dy) => { c.obj.position.y += dy; if (c.pos !== c.obj.position) c.pos.y += dy; });
-  for (const f of fires) add(f.pos.x, f.pos.z, (dy) => { f.obj.position.y += dy; if (f.pos !== f.obj.position) f.pos.y += dy; if (f.light.pos !== f.pos && f.light.pos !== f.obj.position) f.light.pos.y += dy; });
-  for (const pr of props) add(pr.obj.position.x, pr.obj.position.z, (dy) => { pr.obj.position.y += dy; pr.place.p[1] = pr.obj.position.y; refreshCol(pr); });
+  for (const c of containers) {
+    if (c.name !== 'model') add(c.pos.x, c.pos.z, (dy) => { c.obj.position.y += dy; if (c.pos !== c.obj.position) c.pos.y += dy; });
+    if (c.name === 'model' || !placedCrate(c) || !inside(c.pos.x, c.pos.z)) continue;
+    const y = c.obj.position.y;
+    rememberCling(c, c.pos.x, c.pos.z, y, (ny) => {
+      c.obj.position.y = ny; if (c.pos !== c.obj.position) c.pos.y = ny;
+      writeFixtureY(c.editId, ny, !!c.locked);
+    });
+  }
+  for (const f of fires) {
+    add(f.pos.x, f.pos.z, (dy) => { f.obj.position.y += dy; if (f.pos !== f.obj.position) f.pos.y += dy; if (f.light.pos !== f.pos && f.light.pos !== f.obj.position) f.light.pos.y += dy; });
+    if ((!f.locked && !f.editId?.startsWith('copia:')) || !inside(f.pos.x, f.pos.z)) continue;
+    const y = f.obj.position.y;
+    rememberCling(f, f.pos.x, f.pos.z, y, (ny) => {
+      f.obj.position.y = ny;
+      if (f.pos !== f.obj.position) f.pos.y = ny;
+      if (f.light.pos !== f.pos && f.light.pos !== f.obj.position) f.light.pos.y = ny + 0.9;
+      writeFixtureY(f.editId, ny, !!f.locked);
+    });
+  }
+  for (const pr of props) {
+    add(pr.obj.position.x, pr.obj.position.z, (dy) => { pr.obj.position.y += dy; pr.place.p[1] = pr.obj.position.y; refreshCol(pr); });
+    if (!inside(pr.obj.position.x, pr.obj.position.z)) continue;
+    const y = pr.obj.position.y, x = pr.obj.position.x, z = pr.obj.position.z;
+    rememberCling(pr, x, z, y, (ny) => { pr.obj.position.y = ny; pr.place.p[1] = +ny.toFixed(3); refreshCol(pr); });
+  }
+  for (const l of logs) if (l.placed && l.state === 'ground') {
+    add(l.pos.x, l.pos.z, (dy) => { l.obj.position.y += dy; });
+    if (!inside(l.pos.x, l.pos.z)) continue;
+    const y = l.obj.position.y;
+    rememberCling(l, l.pos.x, l.pos.z, y, (ny) => { l.obj.position.y = ny; });
+  }
+  for (const p of pickups) if (p.placed) {
+    add(p.pos.x, p.pos.z, (dy) => { p.obj.position.y += dy; p.glow.position.y += dy; });
+    if (!inside(p.pos.x, p.pos.z)) continue;
+    const y = p.obj.position.y;
+    rememberCling(p, p.pos.x, p.pos.z, y, (ny) => { p.obj.position.y = ny; p.glow.position.y = ny + 0.3; });
+  }
+  for (const s of sites) {
+    if (!s.obj.visible) continue;
+    const ed = level.sites.find((x) => x.id === s.id);
+    if (!ed || ed.del || !ed.p) continue;
+    const x = s.obj.position.x, z = s.obj.position.z, y = s.obj.position.y;
+    add(x, z, (dy) => { s.obj.position.y += dy; glueSite(s); });
+    if (inside(x, z)) rememberCling(s, x, z, y, (ny) => { s.obj.position.y = ny; glueSite(s); });
+  }
+  for (const w of level.walls) {
+    const y = w.y;
+    add(w.x, w.z, (dy) => { w.y = +(w.y + dy).toFixed(3); syncWall(w); });
+    if (inside(w.x, w.z)) rememberCling(w, w.x, w.z, y, (ny) => { w.y = +ny.toFixed(3); syncWall(w); });
+  }
+  for (const e of level.ents) {
+    const x = e.p[0], z = e.p[2];
+    if (!inside(x, z)) continue;
+    const L = live.get(e.id), house = L?.house;
+    if (house) {
+      const hy = house.b.group.position.y;
+      add(x, z, (dy) => { house.b.group.position.y += dy; });
+      rememberCling(house, x, z, hy, (ny) => { house.b.group.position.y = ny; });
+    }
+    const base = e.p[1] || placeGround(x, z);
+    rememberCling(e, x, z, base, (ny) => { e.p[1] = +ny.toFixed(3); moveEnt(e); });
+    add(x, z, (dy) => { e.p[1] = +((e.p[1] || base) + dy).toFixed(3); moveEnt(e); });
+  }
   return out;
 }
 function after(b: Box, snaps: Snap[]) {
@@ -169,9 +283,9 @@ function after(b: Box, snaps: Snap[]) {
   treesInBox(b);
 }
 
-// ---- nothing stays in the ponds or on the bare rock of raised ground: trees, rocks, bushes, stumps,
-// things to pick up, logs, crates and placed models are taken away there, and come back (on the ground
-// as it is now) if the pond or the rock is undone
+// ---- ponds and bare rock clear what the valley already had (trees, rocks, bushes, stumps,
+// pickups, logs, crates). Anything the creator added afterwards stays where they put it,
+// and comes back if a pond or a rock that had swallowed an old one is undone.
 const LIFT_MAX = 0.6, WATER_MAX = 0.03;
 const blockedPt = (x: number, z: number) => liftAt(x, z) > LIFT_MAX || waterDepth(x, z) > WATER_MAX;
 /** is this spot (with this footprint radius) in water or on raised rock? */
@@ -188,12 +302,34 @@ const pickHid: Pickup[] = [], logHid: Log[] = [], contHid: Container[] = [], pro
 const hidG0 = new WeakMap<object, number>(); // ground height when it was taken away
 const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
 const _p = new THREE.Vector3(), _q = new THREE.Quaternion(), _s = new THREE.Vector3();
+function addedTree(t: Tree) {
+  for (const a of level.trees.added) if (Math.abs((a.p[0] ?? 0) - t.x) < 0.2 && Math.abs((a.p[2] ?? 0) - t.z) < 0.2) return true;
+  return false;
+}
+function addedInst(li: number, x: number, z: number) {
+  for (const a of level.props.added ?? []) if (!a.del && a.l === li && Math.abs(a.p[0] - x) < 0.2 && Math.abs(a.p[2] - z) < 0.2) return true;
+  return false;
+}
+/** a crate the creator added, moved, or that belongs to a house still standing */
+function placedCrate(c: Container) {
+  if (c.name === 'model') return false;
+  if (c.locked || c.editId?.startsWith('copia:')) return true;
+  if (c.siteId && sites.some((s) => s.id === c.siteId && s.obj.visible)) return true;
+  return c.name === 'ent' && !c.siteId;
+}
 export function treesInBox(b: Box | null) {
   const out = (x: number, z: number) => !!b && (x < b.x0 || x > b.x1 || z < b.z0 || z > b.z1);
-  // trees
+  // trees that were already in the valley. Ones added in the editor stay.
   for (const t of trees) {
     if (out(t.x, t.z)) continue;
     const hid = sculptHid.get(t);
+    if (addedTree(t)) {
+      if (hid) {
+        t.refs.forEach((r, i) => { const im = r.c.meshes.get(r.r.k); if (!im) return; im.setMatrixAt(r.r.i, hid.ms[i]); im.instanceMatrix.needsUpdate = true; });
+        t.alive = true; t.col.active = true; sculptHid.delete(t);
+      }
+      continue;
+    }
     const blocked = sculptBlocked(t.x, t.z, 0.4 * t.s);
     if (blocked && !hid && t.alive) {
       const ms = t.refs.map((r) => { const m = new THREE.Matrix4(); r.c.meshes.get(r.r.k)?.getMatrixAt(r.r.i, m); return m; });
@@ -207,7 +343,7 @@ export function treesInBox(b: Box | null) {
       sculptHid.delete(t);
     }
   }
-  // the game's rocks
+  // the valley's rocks. Copies the creator added stay.
   layers.rocks.forEach((c, li) => {
     for (const [k, list] of c.buckets) {
       const im = c.meshes.get(k); if (!im) continue;
@@ -222,6 +358,10 @@ export function treesInBox(b: Box | null) {
         const r = e?.s ? Math.max(e.s[0], e.s[2]) : Math.max(Math.hypot(o[0], o[1], o[2]), Math.hypot(o[8], o[9], o[10]));
         const blocked = sculptBlocked(x, z, r * 0.8);
         const hid = rockHid.has(key), col = layers.rockColAt.get(key);
+        if (addedInst(li, x, z)) {
+          if (hid) { list[i].decompose(_p, _q, _s); if (e?.p) _p.fromArray(e.p); if (e?.q) _q.fromArray(e.q); if (e?.s) _s.fromArray(e.s); im.setMatrixAt(i, _m.compose(_p, _q, _s)); rockHid.delete(key); if (col) col.active = true; changed = true; }
+          continue;
+        }
         if (blocked && !hid) { im.setMatrixAt(i, ZERO); rockHid.add(key); if (col) col.active = false; changed = true; }
         else if (!blocked && hid) {
           list[i].decompose(_p, _q, _s);
@@ -232,7 +372,7 @@ export function treesInBox(b: Box | null) {
       if (changed) im.instanceMatrix.needsUpdate = true;
     }
   });
-  // bushes (the first plant layer). Grass stays.
+  // bushes (the first plant layer). Grass stays. Bushes the creator added stay too.
   const bushLi = layers.rocks.length;
   const bush = layers.plants[0];
   if (bush) {
@@ -248,6 +388,10 @@ export function treesInBox(b: Box | null) {
         const key = `bush|${k}|${i}`;
         const blocked = sculptBlocked(x, z, 0.7);
         const hid = rockHid.has(key);
+        if (addedInst(bushLi, x, z)) {
+          if (hid) { list[i].decompose(_p, _q, _s); if (e?.p) _p.fromArray(e.p); if (e?.q) _q.fromArray(e.q); if (e?.s) _s.fromArray(e.s); im.setMatrixAt(i, _m.compose(_p, _q, _s)); rockHid.delete(key); changed = true; }
+          continue;
+        }
         if (blocked && !hid) { im.setMatrixAt(i, ZERO); rockHid.add(key); changed = true; }
         else if (!blocked && hid) {
           list[i].decompose(_p, _q, _s);
@@ -270,37 +414,30 @@ export function treesInBox(b: Box | null) {
     else if (!blocked && hid) { hid.m.elements[13] += heightAt(x, z) - hid.g0; stumpMesh.setMatrixAt(i, hid.m); stumpHid.delete(i); sch = true; }
   }
   if (sch) stumpMesh.instanceMatrix.needsUpdate = true;
-  // things to pick up
-  for (const p of [...pickups]) if (!out(p.pos.x, p.pos.z) && sculptBlocked(p.pos.x, p.pos.z)) { pickups.splice(pickups.indexOf(p), 1); p.obj.visible = false; p.glow.visible = false; pickHid.push(p); }
+  // things to pick up that were already lying in the valley
+  for (const p of [...pickHid]) if (p.placed) { pickHid.splice(pickHid.indexOf(p), 1); if (!pickups.includes(p)) pickups.push(p); p.obj.visible = true; p.glow.visible = true; }
+  for (const p of [...pickups]) if (!p.placed && !out(p.pos.x, p.pos.z) && sculptBlocked(p.pos.x, p.pos.z)) { pickups.splice(pickups.indexOf(p), 1); p.obj.visible = false; p.glow.visible = false; pickHid.push(p); }
   for (const p of [...pickHid]) if (!out(p.pos.x, p.pos.z) && !sculptBlocked(p.pos.x, p.pos.z)) {
     pickHid.splice(pickHid.indexOf(p), 1); pickups.push(p); p.obj.visible = true; p.glow.visible = true;
     p.obj.position.y = surfaceY(p.pos.x, p.pos.z) - 0.04; p.glow.position.y = p.obj.position.y + 0.3;
   }
-  // logs lying on the ground
-  for (const l of [...logs]) if (l.state === 'ground' && !out(l.pos.x, l.pos.z) && sculptBlocked(l.pos.x, l.pos.z, 1)) { logs.splice(logs.indexOf(l), 1); l.obj.visible = false; logHid.push(l); }
+  // logs that were already on the ground
+  for (const l of [...logHid]) if (l.placed) { logHid.splice(logHid.indexOf(l), 1); if (!logs.includes(l)) logs.push(l); l.obj.visible = true; }
+  for (const l of [...logs]) if (l.state === 'ground' && !l.placed && !out(l.pos.x, l.pos.z) && sculptBlocked(l.pos.x, l.pos.z, 1)) { logs.splice(logs.indexOf(l), 1); l.obj.visible = false; logHid.push(l); }
   for (const l of [...logHid]) if (!out(l.pos.x, l.pos.z) && !sculptBlocked(l.pos.x, l.pos.z, 1)) {
     logHid.splice(logHid.indexOf(l), 1); logs.push(l); l.obj.visible = true; l.obj.position.y = surfaceY(l.pos.x, l.pos.z) + 0.6; wakeLog(l);
   }
-  // crates and other things to search (not the ones inside a placed model: those go with the model)
+  // crates that were already in the valley (not the ones inside a placed model, and not ones the creator added)
   const propConts = new Set(props.map((pr) => pr.cont).concat(propHid.map((pr) => pr.cont)));
-  for (const c of [...containers]) if (!propConts.has(c) && !out(c.pos.x, c.pos.z) && sculptBlocked(c.pos.x, c.pos.z, 0.5)) { containers.splice(containers.indexOf(c), 1); c.obj.visible = false; hidG0.set(c, heightAt(c.pos.x, c.pos.z)); contHid.push(c); }
+  for (const c of [...contHid]) if (placedCrate(c)) { contHid.splice(contHid.indexOf(c), 1); if (!containers.includes(c)) containers.push(c); c.obj.visible = true; }
+  for (const c of [...containers]) if (!propConts.has(c) && !placedCrate(c) && !out(c.pos.x, c.pos.z) && sculptBlocked(c.pos.x, c.pos.z, 0.5)) { containers.splice(containers.indexOf(c), 1); c.obj.visible = false; hidG0.set(c, heightAt(c.pos.x, c.pos.z)); contHid.push(c); }
   for (const c of [...contHid]) if (!out(c.pos.x, c.pos.z) && !sculptBlocked(c.pos.x, c.pos.z, 0.5)) { contHid.splice(contHid.indexOf(c), 1); containers.push(c); c.obj.visible = true;
     const dy = heightAt(c.pos.x, c.pos.z) - (hidG0.get(c) ?? heightAt(c.pos.x, c.pos.z)); c.obj.position.y += dy; if (c.pos !== c.obj.position) c.pos.y += dy;
   }
-  // placed models
-  for (const pr of [...props]) {
-    const p = pr.obj.position;
-    if (out(p.x, p.z) || !sculptBlocked(p.x, p.z, Math.min(3, Math.max(pr.size.x, pr.size.z) * 0.5))) continue;
-    props.splice(props.indexOf(pr), 1); pr.obj.visible = false; dropCols(pr); pr.awake = false;
-    if (pr.cont) { const i = containers.indexOf(pr.cont); if (i >= 0) containers.splice(i, 1); }
-    hidG0.set(pr, heightAt(p.x, p.z)); propHid.push(pr);
-  }
+  // models, crates and the rest placed from the editor stay on the rock or in the water
   for (const pr of [...propHid]) {
-    const p = pr.obj.position;
-    if (!level.models.placed.includes(pr.place)) { propHid.splice(propHid.indexOf(pr), 1); pr.obj.removeFromParent(); continue; } // deleted meanwhile
-    if (out(p.x, p.z) || sculptBlocked(p.x, p.z, Math.min(3, Math.max(pr.size.x, pr.size.z) * 0.5))) continue;
+    if (!level.models.placed.includes(pr.place)) { propHid.splice(propHid.indexOf(pr), 1); pr.obj.removeFromParent(); continue; }
     propHid.splice(propHid.indexOf(pr), 1); props.push(pr); pr.obj.visible = true; pr.awake = true; pr.still = 0;
-    p.y += heightAt(p.x, p.z) - (hidG0.get(pr) ?? heightAt(p.x, p.z)); pr.place.p[1] = p.y;
     if (pr.cont && !containers.includes(pr.cont)) containers.push(pr.cont);
     refreshCol(pr);
   }
@@ -313,6 +450,7 @@ export function onSculptChanged(f: () => void) { onChange = f; }
 function finish(b: Box | null) {
   computeWater();
   rebuildWater();
+  applyClings();
   if (b) { plantsInBox(b); treesInBox(b); settle(b); settleGrass(b); refreshSnowArea(b.x0, b.z0, b.x1, b.z1, true); }
   buildVerges();
   onChange?.();
@@ -328,6 +466,7 @@ export function beginSculpt(s: number, r: number, h: number, a: number, x: numbe
   cur = { s, r: +r.toFixed(2), h: +h.toFixed(2), a: +a.toFixed(3), p: [+x.toFixed(2), +z.toFixed(2)] };
   level.sculpt.push(cur);
   pend = null;
+  clearClings();
   put(cur, x, z);
 }
 export function extendSculpt(x: number, z: number) {
@@ -342,7 +481,7 @@ export function extendSculpt(x: number, z: number) {
   }
 }
 export function endSculpt() { if (!cur) return; cur = null; const b = pend; pend = null; finish(b); }
-function redo(b: Box) { const snaps = gather(b); replay(b); after(b, snaps); finish(b); }
+function redo(b: Box) { clearClings(); const snaps = gather(b); replay(b); after(b, snaps); finish(b); }
 export function undoSculpt() { const st = level.sculpt.pop(); if (!st) return false; redo(strokeBox(st)); return true; }
 export function clearSculpt() {
   if (!level.sculpt.length) return false;

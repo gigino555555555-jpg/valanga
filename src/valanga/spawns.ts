@@ -3,7 +3,7 @@
 // In the editor each one shows a marker and its name; in play only what it makes is seen.
 import * as THREE from 'three';
 import { G, notify } from './state';
-import { heightAt, waterDepth, floorAt, liftAt } from './terrain';
+import { heightAt, waterDepth, floorAt, liftAt, placeGround } from './terrain';
 import { level, EntPlace, EntKind, ENT_DEFAULTS } from './leveldata';
 import { spawnRaider, removeRaider, raiders, Raider, Weapon, defaultRaiderSpots, alertRaiders, spawnAnimal, removeAnimal, animals, Animal, AType, spawnWolfPack } from './actors';
 import { buildHouse, removeHouse, House } from './houses';
@@ -60,14 +60,14 @@ function drawHelper(L: Live) {
   const e = L.e, h = L.helper;
   for (const c of [...h.children]) { c.removeFromParent(); c.traverse((o) => { const m = o as THREE.Mesh; m.geometry?.dispose(); const mm = m.material as THREE.Material & { map?: THREE.Texture }; if (mm) { mm.map?.dispose(); mm.dispose(); } }); }
   const col = COL[e.k];
-  const gy = heightAt(e.p[0], e.p[2]);
+  const gy = e.p[1] || placeGround(e.p[0], e.p[2]);
   h.position.set(e.p[0], gy, e.p[2]); h.rotation.set(0, 0, 0);
   const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 3, 6), new THREE.MeshBasicMaterial({ color: col, fog: false, transparent: true, opacity: 0.85 }));
   pole.position.y = 1.5; h.add(pole);
   const lb = label(e.name + (L.on || e.k === 'house' ? '' : ' (spento)'), col); lb.position.y = e.k === 'house' ? 7 : 3.8; h.add(lb);
   if (e.k === 'ezone' || e.k === 'azone') {
     const rad = Math.max(1, e.s[0]), n = 72, pts = new Float32Array(n * 3);
-    for (let i = 0; i < n; i++) { const a = (i / n) * Math.PI * 2, x = e.p[0] + Math.cos(a) * rad, z = e.p[2] + Math.sin(a) * rad; pts.set([x - e.p[0], heightAt(x, z) - gy + 0.35, z - e.p[2]], i * 3); }
+    for (let i = 0; i < n; i++) { const a = (i / n) * Math.PI * 2, x = e.p[0] + Math.cos(a) * rad, z = e.p[2] + Math.sin(a) * rad; pts.set([x - e.p[0], placeGround(x, z) - gy + 0.35, z - e.p[2]], i * 3); }
     const gg = new THREE.BufferGeometry(); gg.setAttribute('position', new THREE.BufferAttribute(pts, 3));
     const ln = new THREE.LineLoop(gg, new THREE.LineBasicMaterial({ color: col, fog: false, depthTest: false, transparent: true }));
     ln.renderOrder = 19; h.add(ln);
@@ -141,8 +141,8 @@ function spawnObject(L: Live) {
     for (let j = 0; j < k; j++) { const id = pool[Math.floor(rnd() * pool.length)]; c.grid.add(id, 1 + Math.floor(rnd() * 2)); }
     L.crate = c;
   } else if (it === 'fire') L.fire = spawnFire(x, z, true, e.r);
-  else if (it === 'log') L.log = spawnLog(x, z, e.r);
-  else if (it.startsWith('pickup:') && ITEMS[it.slice(7)]) L.pick = spawnPickup(it.slice(7), Math.max(1, Math.round(num(o.n, 1))), x, z);
+  else if (it === 'log') { L.log = spawnLog(x, z, e.r); L.log.placed = true; }
+  else if (it.startsWith('pickup:') && ITEMS[it.slice(7)]) { L.pick = spawnPickup(it.slice(7), Math.max(1, Math.round(num(o.n, 1))), x, z); L.pick.placed = true; }
 }
 function despawnObject(L: Live) {
   if (L.crate) { const c = L.crate; c.obj.removeFromParent(); if (c.col) c.col.active = false; const i = containers.indexOf(c); if (i >= 0) containers.splice(i, 1); L.crate = undefined; }
@@ -157,7 +157,11 @@ function newSlots(L: Live): Slot[] {
 }
 function realize(L: Live) {
   const e = L.e, o = e.o;
-  e.p[1] = heightAt(e.p[0], e.p[2]);
+  if (!e.p[1]) e.p[1] = +placeGround(e.p[0], e.p[2]).toFixed(3);
+  else {
+    const bed = heightAt(e.p[0], e.p[2]), g = placeGround(e.p[0], e.p[2]);
+    if (g > bed + 0.04 && Math.abs(e.p[1] - bed) < 0.08) e.p[1] = +g.toFixed(3);
+  }
   if (e.k === 'enemy') { L.on = !o.wait; if (L.on) spawnEnemy(L); }
   else if (e.k === 'object') { L.on = !o.wait; if (L.on) spawnObject(L); }
   else if (e.k === 'house') {
@@ -171,7 +175,8 @@ function realize(L: Live) {
     refreshSnowArea(b.minX - 1.5, b.minZ - 1.5, b.maxX + 1.5, b.maxZ + 1.5);
   } else if (e.k === 'ezone' || e.k === 'azone') { L.on = o.on !== false; L.slots = newSlots(L); }
   else if (e.k === 'trigger') { L.on = o.on !== false; L.inside = false; L.pend = -1; }
-  drawHelper(L);
+  if (e.k === 'enemy' || e.k === 'object') moveEnt(e);
+  else drawHelper(L);
 }
 function unrealize(L: Live) {
   if (L.raider) { removeRaider(L.raider); L.raider = undefined; }
@@ -215,7 +220,7 @@ export function addEnt(k: EntKind, x: number, z: number, opts?: Record<string, s
   const s = k === 'ezone' || k === 'azone' ? [18, 1, 18] : k === 'trigger' ? [8, 4, 8] : [1, 1, 1];
   const o = { ...ENT_DEFAULTS[k], ...(opts ?? {}) };
   if (k === 'house') o.seed = 1 + Math.floor(R() * 99999);
-  const e: EntPlace = { id: 'e' + Date.now().toString(36) + Math.floor(R() * 1296).toString(36), k, name: nextName(k), p: [+x.toFixed(2), heightAt(x, z), +z.toFixed(2)], r: 0, s, o };
+  const e: EntPlace = { id: 'e' + Date.now().toString(36) + Math.floor(R() * 1296).toString(36), k, name: nextName(k), p: [+x.toFixed(2), +placeGround(x, z).toFixed(3), +z.toFixed(2)], r: 0, s, o };
   level.ents.push(e);
   return add(e);
 }
@@ -230,13 +235,13 @@ export function rebuildEnt(e: EntPlace) { const L = live.get(e.id); if (!L) retu
 export function moveEnt(e: EntPlace) {
   const L = live.get(e.id); if (!L) return;
   const x = e.p[0], z = e.p[2];
-  if (L.raider) { L.raider.pos.set(x, heightAt(x, z), z); L.raider.home.set(x, 0, z); L.raider.heading = e.r; L.raider.obj.rotation.y = e.r; }
+  const y = e.p[1] || placeGround(x, z);
+  if (L.raider) { L.raider.pos.set(x, y, z); L.raider.home.set(x, 0, z); L.raider.heading = e.r; L.raider.obj.rotation.y = e.r; }
   if (L.house) { L.house.b.group.position.x = x; L.house.b.group.position.z = z; L.house.b.group.rotation.y = e.r; }
-  if (L.crate) { L.crate.obj.position.set(x, heightAt(x, z) + 0.05, z); L.crate.obj.rotation.y = e.r; }
-  if (L.log) { L.log.obj.position.set(x, heightAt(x, z) + 0.3, z); L.log.obj.rotation.y = e.r; }
-  if (L.pick) { L.pick.obj.position.set(x, heightAt(x, z), z); L.pick.glow.position.set(x, heightAt(x, z) + 0.3, z); }
+  if (L.crate) { L.crate.obj.position.set(x, y + 0.05, z); L.crate.obj.rotation.y = e.r; }
+  if (L.log) { L.log.obj.position.set(x, y + 0.3, z); L.log.obj.rotation.y = e.r; }
+  if (L.pick) { L.pick.obj.position.set(x, y, z); L.pick.glow.position.set(x, y + 0.3, z); }
   if (L.fire) {
-    const y = heightAt(x, z);
     L.fire.obj.position.set(x, y, z);
     L.fire.obj.rotation.y = e.r;
     L.fire.pos.set(x, y, z);

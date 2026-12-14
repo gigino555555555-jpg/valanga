@@ -26,6 +26,8 @@ export interface ModelPlace {
   item?: string;
   /** searched like a crate. Mutually exclusive with pickup. */
   container?: boolean;
+  /** the player can shove it, carry it and load it on the truck. Loot stays. */
+  physics?: boolean;
   /** contents are a random draw from every item in the game */
   random?: boolean;
   lootItems?: string[];
@@ -199,6 +201,8 @@ export function adopt(src: unknown) {
         if (typeof a.item === 'string') o.item = a.item;
         if (a.container === true) o.container = true;
         if (a.container === false) o.container = false;
+        if (a.physics === true) o.physics = true;
+        if (a.physics === false) o.physics = false;
         if (a.random === true) o.random = true;
         if (a.random === false) o.random = false;
         if (Array.isArray(a.lootItems)) o.lootItems = a.lootItems.filter((x: unknown) => typeof x === 'string');
