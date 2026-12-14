@@ -1,0 +1,6 @@
+Checkpoint build 2026-12-14 19:58 CET
+Commit: 9df8219 (main)
+Archivio attuale: backups/build-ok-2026-12-14-1958.tar.gz
+Codice ripristinabile: .checkpoints/build-2026-12-14-1958 (copiare src/ sopra /workspace/src)
+Include: menu in tre schermate (splash, caricamento reale, menu), 1080p nativi con SMAA e senza downscale, inventario che cresce con borsa e zaino, editor che non sposta il giocatore, copia e incolla (Ctrl+C / Ctrl+V) e modalità posizione (E) e rotazione (R) sugli oggetti in mappa. Resta anche tutto il checkpoint precedente: Pennello Neve, ombre della neve, obiettivi in sequenza, salvataggio mondo su GitHub.
+I checkpoint precedenti sono stati rimossi. Questo è l'unico.

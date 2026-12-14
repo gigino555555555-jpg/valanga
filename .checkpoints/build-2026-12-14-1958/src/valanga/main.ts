@@ -19,7 +19,7 @@ import { initWater, updateWater, renderReflection } from './water';
 import { updateLogs, updateCrates } from './physics';
 import { updateRope } from './rope';
 import { initWalls } from './rockwall';
-import { initEditor, updateEditor, dbg, initTreeEdit, applyLevelTrees, setCamTargetRef } from './editor';
+import { initEditor, updateEditor, dbg, initTreeEdit, applyLevelTrees, setCamTargetRef, restoreCopiedSites } from './editor';
 import { Particles, Tracks, Shafts, FogBanks, LightPool, makeSnowfall, makeComposer } from './fx';
 import { softDot, smokeTex } from './materials';
 import { patchFog, makeLights, updateEnv, env, bindSkyBake } from './env';
@@ -34,7 +34,8 @@ import { registerObjectiveHighlight, bootObjectiveHighlights, updateObjectiveHig
 import { createPlayer, updatePlayer, P, hurt, wound, setCarTrunk, tesana } from './player';
 import { initBlood, updateBlood } from './blood';
 import { initEnts, updateEnts } from './spawns';
-import { buildHUD, updateHUD, uiKeys, showTitle, setLoading, showDeath } from './ui';
+import { preloadAssetCache } from './bootcache';
+import { buildHUD, updateHUD, uiKeys, setLoading, showMainMenu, showDeath, waitLoadingScreen } from './ui';
 import { updateBars } from './bars';
 import { updateCook } from './cook';
 import { initInput, inp, escOwner } from './input';
@@ -46,19 +47,32 @@ function gameHost() {
   if (!el) throw new Error('manca il contenitore del gioco');
   return el;
 }
+/** Native device pixels, never above 1920×1080 and never reduced later. */
+function pixelRatio1080(cssW: number, cssH: number) {
+  const dpr = window.devicePixelRatio || 1;
+  const natW = cssW * dpr, natH = cssH * dpr;
+  const fit = Math.min(1, 1920 / Math.max(natW, 1), 1080 / Math.max(natH, 1));
+  return dpr * fit;
+}
 async function waitSize(host: HTMLElement) {
   while (host.clientWidth < 2 || host.clientHeight < 2) await new Promise((r) => requestAnimationFrame(r));
 }
 async function boot() {
+  await waitLoadingScreen();
+  setLoading(0);
+  const paint = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
+  await paint();
   const rag = bootRagdoll();
   const host = gameHost();
   await waitSize(host);
   const lv = await loadLevel(); setBaked(lv.baked);
   await loadGear();
+  setLoading(0.03);
+  await preloadAssetCache((f) => setLoading(0.03 + f * 0.5));
   setMapScale(level.mapScale);
   patchFog();
   const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+  renderer.setPixelRatio(pixelRatio1080(host.clientWidth, host.clientHeight));
   renderer.setSize(host.clientWidth, host.clientHeight);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -109,6 +123,8 @@ async function boot() {
   G.smoke = new Particles(scene, 1600, false, smokeTex, 1);
   G.tracks = new Tracks(scene);
   G.lights = new LightPool(scene, 6);
+  setLoading(0.55);
+  await paint();
   buildHeights();
   await rag;
   initSculptBoot();
@@ -120,7 +136,11 @@ async function boot() {
   initWater(scene);
   initBlood(scene);
   makeSnowLayer(scene);
+  setLoading(0.58);
+  await paint();
   await loadProps();
+  setLoading(0.64);
+  await paint();
   buildVegetation(scene);
   updateTreeLod();
   initTreeEdit(scene);
@@ -128,8 +148,13 @@ async function boot() {
   initRoadWorld(scene);
   initGrass(scene);
   treesInBox(null);
+  setLoading(0.7);
+  await paint();
   await initProps(scene);
+  setLoading(0.76);
+  await paint();
   buildStructures(scene);
+  restoreCopiedSites();
   const snow = makeSnowfall(scene);
   const shafts = new Shafts(scene);
   for (const b of buildings) for (const w of b.windows) shafts.addShaft(w.p, w.w * 0.9, 5, true, w.n);
@@ -148,7 +173,7 @@ async function boot() {
   initInput(renderer.domElement);
   escOwner.busy = () => dbg.on || !!document.querySelector('.bigmap.on');
   let started = false;
-  showTitle((cont) => {
+  const beginGame = (cont: boolean) => {
     if (cont && !loadGame()) notify('Non sono riuscito a caricare la partita salvata: ne inizia una nuova.', 'bad');
     else if (cont) notify(`Bentornato: giorno ${G.day}.`, 'good');
     bootObjectiveHighlights();
@@ -158,10 +183,10 @@ async function boot() {
     G.mode = 'play';
     grade.uniforms.uWhite.value = 1;
     tesana.gameplay.levelStart({ levelId: 'valle', levelIndex: 0 });
-  });
-  setLoading(0);
-  await loadAll((f) => setLoading(f * 0.9));
-  await preloadMapPreviews((f) => setLoading(0.9 + f * 0.05));
+  };
+  setLoading(0.8);
+  await loadAll((f) => setLoading(0.8 + f * 0.1));
+  await preloadMapPreviews((f) => setLoading(0.9 + f * 0.03));
   populate();
   populateAnimals();
   initEnts(scene);
@@ -169,6 +194,10 @@ async function boot() {
   refreshTerrainThick();
   makeCar(); setCarTrunk();
   createPlayer();
+  P.anim.update(0.02);
+  P.obj.updateMatrixWorld(true);
+  setLoading(0.95);
+  await paint();
   initWorldAxe(scene);
   registerObjectiveHighlight('FIND_AXE', axeObject(), { optional: false, thickness: 0.025 });
   registerObjectiveHighlight('INSPECT_VEHICLE', car.obj, { optional: false, thickness: 0.045 });
@@ -199,7 +228,7 @@ async function boot() {
   sh.shadow.camera.updateProjectionMatrix();
   sh.shadow.autoUpdate = false;
   retireFire(warm);
-  setLoading(1);
+  setLoading(0.98);
   window.addEventListener('dead', () => showDeath());
   initMinimap();
   initEditor(scene, camera, renderer.domElement);
@@ -214,6 +243,9 @@ async function boot() {
   const resize = () => {
     const w = host.clientWidth, h = host.clientHeight;
     if (w < 2 || h < 2) return;
+    const pr = pixelRatio1080(w, h);
+    renderer.setPixelRatio(pr);
+    composer.setPixelRatio(pr);
     renderer.setSize(w, h); composer.setSize(w, h);
     camera.aspect = w / h; camera.updateProjectionMatrix();
     grade.uniforms.uRes.value.set(w, h);
@@ -221,20 +253,15 @@ async function boot() {
   };
   new ResizeObserver(resize).observe(host);
   resize();
-  // quality fallback: count slow frames, step down quickly
-  let slow = 0, frames = 0;
-  const applyQuality = () => {
-    if (G.quality === 1) { renderer.setPixelRatio(1); env.sun.shadow.mapSize.set(2048, 2048); env.sun.shadow.map?.dispose(); env.sun.shadow.map = null; resize(); }
-    if (G.quality === 0) { bloom.enabled = false; grade.uniforms.uTilt.value = 0; snow.geo.setDrawRange(0, 4000); env.sun.shadow.mapSize.set(1024, 1024); env.sun.shadow.map?.dispose(); env.sun.shadow.map = null; renderer.setPixelRatio(0.85); resize(); }
-  };
   const clock = new THREE.Clock();
   let whiteT = 0;
+  setLoading(1);
+  await paint();
+  await new Promise((r) => setTimeout(r, 160));
+  showMainMenu(beginGame);
   const loop = () => {
     requestAnimationFrame(loop);
     const rdt = Math.min(clock.getDelta(), 0.1);
-    frames++;
-    if (rdt > 1 / 38) slow++;
-    if (frames >= 150) { if (slow > 90 && G.quality > 0) { G.quality--; applyQuality(); } frames = 0; slow = 0; }
     const dt = dbg.on || G.uiOpen === 'pause' ? 0 : G.uiOpen && G.uiOpen !== 'fire' && G.uiOpen !== 'inv' ? rdt * 0.25 : rdt; // inventory stays live; only the pause menu and the editor freeze the world
     G.t += dt;
     sharedUniforms.uTime.value = G.t;

@@ -129,7 +129,11 @@ export function resolve(p: { x: number; z: number; y?: number }, r: number): boo
   for (const c of tmp) {
     if (c.kind === 'c') {
       const dx = p.x - c.x, dz = p.z - c.z, d = Math.hypot(dx, dz), m = r + c.r;
-      if (d < m && d > 1e-5) { p.x = c.x + (dx / d) * m; p.z = c.z + (dz / d) * m; hit = true; }
+      if (d < m) {
+        hit = true;
+        if (d > 1e-5) { p.x = c.x + (dx / d) * m; p.z = c.z + (dz / d) * m; }
+        else { p.x = c.x + m; p.z = c.z; }
+      }
     } else if (c.kind === 'p') {
       const y = p.y, head = (y ?? 0) + 1.75;
       for (let i = 0; i < c.n; i++) {

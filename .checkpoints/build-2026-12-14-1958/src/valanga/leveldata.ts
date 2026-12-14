@@ -12,6 +12,8 @@ export const PRESET_KEYS: PresetKey[] = ['mattina', 'pomeriggio', 'sera', 'notte
 export interface TreeEdit { i: number; ox: number; oz: number; p?: number[]; q?: number[]; s?: number[]; del?: boolean }
 export interface TreeAdd { type: 'pine' | 'dead' | 'poplar'; p: (number | null)[]; q: number[]; s: number[] }
 export interface PropEdit { l: number; k: string; i: number; ox: number; oz: number; p?: number[]; q?: number[]; s?: number[]; del?: boolean }
+/** a rock, bush or grass clump the editor copied: l is the layer, p/q/s the pose. Not an edit of one that was already there. */
+export interface PropAdd { l: number; p: number[]; q: number[]; s: number[]; del?: boolean }
 export interface ModelOpts { height: number; solid: boolean; pickable: boolean; container: boolean; loot: string; physics: boolean; house: boolean; cut: number; tree: boolean }
 export interface ModelDef { id: string; name: string; file: string; opts: ModelOpts }
 export interface ModelPlace {
@@ -128,8 +130,10 @@ export interface Cleared { trees: boolean; rocks: boolean; plants: boolean }
 export function defaultRifleGrip(): RifleGrip {
   return { bone: 'RightHand', p: [0, 0, 0], q: [-0.079197, -0.143697, 0.684089, 0.710705], s: [1, 1, 1] };
 }
-export interface SiteEdit { id: string; p?: number[]; q?: number[]; s?: number[]; del?: boolean }
-export interface LevelData { v: number; light: Record<PresetKey, LightPreset>; post: PostLook; spawn: SpawnPoint | null; axe: AxeSpawn | null; pack: PackFit | null; rifle: Record<string, RifleGrip> | null; gear: GearBook | null; vehicle: VehicleSpawn | null; bed: BedLayout | null; trees: { edits: TreeEdit[]; added: TreeAdd[] }; clear: Cleared; mapScale: number; props: { edits: PropEdit[] }; models: { defs: ModelDef[]; placed: ModelPlace[] }; roads: RoadStroke[]; sculpt: SculptStroke[]; waters: WaterBody[]; grass: GrassStroke[]; snow: SnowStroke[]; walls: RockWall[]; ents: EntPlace[]; entsInit: boolean; sites: SiteEdit[] }
+export interface SiteEdit { id: string; p?: number[]; q?: number[]; s?: number[]; del?: boolean; from?: string }
+/** a house, tent, crate or campfire the editor moved: same shape as a site edit */
+export type FixtureEdit = SiteEdit;
+export interface LevelData { v: number; light: Record<PresetKey, LightPreset>; post: PostLook; spawn: SpawnPoint | null; axe: AxeSpawn | null; pack: PackFit | null; rifle: Record<string, RifleGrip> | null; gear: GearBook | null; vehicle: VehicleSpawn | null; bed: BedLayout | null; trees: { edits: TreeEdit[]; added: TreeAdd[] }; clear: Cleared; mapScale: number; props: { edits: PropEdit[]; added: PropAdd[] }; models: { defs: ModelDef[]; placed: ModelPlace[] }; roads: RoadStroke[]; sculpt: SculptStroke[]; waters: WaterBody[]; grass: GrassStroke[]; snow: SnowStroke[]; walls: RockWall[]; ents: EntPlace[]; entsInit: boolean; sites: SiteEdit[]; fixtures: FixtureEdit[] }
 
 export function defaultLight(): Record<PresetKey, LightPreset> {
   return {
@@ -139,7 +143,7 @@ export function defaultLight(): Record<PresetKey, LightPreset> {
     notte: { h: 22, sunAz: 270, sunEl: -20, sunI: 0, sunCol: '#ff9654', moonAz: 219, moonEl: 49, moonI: 0.2, moonCol: '#8aa6d8', sky: '#24365a', ground: '#1a2230', ambI: 0.08, envI: 0.1, fogCol: '#0d1626', fogDen: 0.008, exposure: 1.15, contrast: 1.08, sat: 0.84, cold: 0.6, shafts: 0 },
   };
 }
-export function emptyLevel(): LevelData { return { v: 1, light: defaultLight(), post: defaultPost(), spawn: null, axe: null, pack: null, rifle: null, gear: null, vehicle: null, bed: null, trees: { edits: [], added: [] }, clear: { trees: false, rocks: false, plants: false }, mapScale: 1, props: { edits: [] }, models: { defs: [], placed: [] }, roads: [], sculpt: [], waters: [], grass: [], snow: [], walls: [], ents: [], entsInit: false, sites: [] }; }
+export function emptyLevel(): LevelData { return { v: 1, light: defaultLight(), post: defaultPost(), spawn: null, axe: null, pack: null, rifle: null, gear: null, vehicle: null, bed: null, trees: { edits: [], added: [] }, clear: { trees: false, rocks: false, plants: false }, mapScale: 1, props: { edits: [], added: [] }, models: { defs: [], placed: [] }, roads: [], sculpt: [], waters: [], grass: [], snow: [], walls: [], ents: [], entsInit: false, sites: [], fixtures: [] }; }
 
 /** the level in use; the editor changes it in place */
 export const level: LevelData = emptyLevel();
@@ -172,7 +176,10 @@ export function adopt(src: unknown) {
     if (Array.isArray(j.trees.edits)) d.trees.edits = j.trees.edits.filter((e) => e && typeof e.i === 'number');
     if (Array.isArray(j.trees.added)) d.trees.added = j.trees.added.filter((a) => a && Array.isArray(a.p) && Array.isArray(a.q) && Array.isArray(a.s)).map((a) => ({ type: (a.type === 'dead' ? 'dead' : 'pine') as TreeAdd['type'], p: a.p, q: a.q, s: a.s }));
   }
-  if (j.props && Array.isArray(j.props.edits)) d.props.edits = j.props.edits.filter((e) => e && typeof e.l === 'number' && typeof e.i === 'number' && typeof e.k === 'string');
+  if (j.props && typeof j.props === 'object') {
+    if (Array.isArray(j.props.edits)) d.props.edits = j.props.edits.filter((e) => e && typeof e.l === 'number' && typeof e.i === 'number' && typeof e.k === 'string');
+    if (Array.isArray(j.props.added)) d.props.added = j.props.added.filter((a) => a && typeof a.l === 'number' && Array.isArray(a.p) && a.p.length >= 3 && Array.isArray(a.q) && Array.isArray(a.s)).map((a) => ({ l: a.l, p: a.p.slice(0, 3), q: a.q.slice(0, 4), s: a.s.slice(0, 3), ...(a.del ? { del: true } : {}) }));
+  }
   if (j.models && typeof j.models === 'object') {
     const D = defaultOpts() as unknown as Record<string, unknown>;
     if (Array.isArray(j.models.defs)) for (const m of j.models.defs) {
@@ -208,7 +215,8 @@ export function adopt(src: unknown) {
     .map((g) => ({ r: Math.max(0.4, Math.min(30, g.r)), d: Math.max(0, Math.min(1, typeof g.d === 'number' ? g.d : 0.5)), sc: Math.max(0.2, Math.min(3, typeof g.sc === 'number' ? g.sc : 1)), e: g.e ? 1 : 0, p: g.p.slice(0, g.p.length & ~1) }));
   if (Array.isArray(j.snow)) d.snow = j.snow.filter((s) => s && typeof s.w === 'number' && typeof s.h === 'number' && Array.isArray(s.p) && s.p.length >= 2 && s.p.every((n) => typeof n === 'number' && isFinite(n)))
     .map((s) => ({ sh: Math.max(0, Math.min(3, Math.round(s.sh || 0))), w: Math.max(0.01, Math.min(10, s.w)), h: Math.max(0, Math.min(1.5, s.h)), e: s.e ? 1 : 0, a: typeof s.a === 'number' && isFinite(s.a) ? s.a : 0, seed: typeof s.seed === 'number' && isFinite(s.seed) ? s.seed : 1, p: s.p.slice(0, s.p.length & ~1) }));
-  if (Array.isArray(j.sites)) d.sites = j.sites.filter((s) => s && typeof s.id === 'string').map((s) => ({ id: s.id, ...(Array.isArray(s.p) ? { p: s.p.slice(0, 3) } : {}), ...(Array.isArray(s.q) ? { q: s.q.slice(0, 4) } : {}), ...(Array.isArray(s.s) ? { s: s.s.slice(0, 3) } : {}), ...(s.del ? { del: true } : {}) }));
+  if (Array.isArray(j.sites)) d.sites = j.sites.filter((s) => s && typeof s.id === 'string').map((s) => ({ id: s.id, ...(Array.isArray(s.p) ? { p: s.p.slice(0, 3) } : {}), ...(Array.isArray(s.q) ? { q: s.q.slice(0, 4) } : {}), ...(Array.isArray(s.s) ? { s: s.s.slice(0, 3) } : {}), ...(s.del ? { del: true } : {}), ...(typeof s.from === 'string' ? { from: s.from } : {}) }));
+  if (Array.isArray(j.fixtures)) d.fixtures = j.fixtures.filter((s) => s && typeof s.id === 'string').map((s) => ({ id: s.id, ...(Array.isArray(s.p) ? { p: s.p.slice(0, 3) } : {}), ...(Array.isArray(s.q) ? { q: s.q.slice(0, 4) } : {}), ...(Array.isArray(s.s) ? { s: s.s.slice(0, 3) } : {}), ...(s.del ? { del: true } : {}) }));
   if (Array.isArray(j.walls)) {
     const keys = ['x', 'y', 'z', 'yaw', 'w', 'h'] as const;
     d.walls = j.walls.filter((w): w is RockWall => !!w && typeof w.id === 'string' && keys.every((k) => typeof w[k] === 'number' && isFinite(w[k])))
@@ -348,7 +356,7 @@ export function adopt(src: unknown) {
     const sc = (v: unknown) => typeof v === 'number' && isFinite(v) ? Math.min(2.5, Math.max(0.3, v)) : 1;
     d.bed = { logs: take(raw.logs, BED_LOGS, dfl.logs), crates: take(raw.crates, BED_CRATES, dfl.crates), logS: sc((raw as { logS?: unknown }).logS), crateS: sc((raw as { crateS?: unknown }).crateS) };
   }
-  level.v = 1; level.light = d.light; level.post = d.post; level.spawn = d.spawn; level.axe = d.axe; level.pack = d.pack; level.rifle = d.rifle; level.gear = d.gear; level.vehicle = d.vehicle; level.bed = d.bed; level.trees = d.trees; level.clear = d.clear; level.mapScale = d.mapScale; level.props = d.props; level.models = d.models; level.roads = d.roads; level.sculpt = d.sculpt; level.waters = d.waters; level.grass = d.grass; level.snow = d.snow; level.walls = d.walls; level.ents = d.ents; level.entsInit = d.entsInit; level.sites = d.sites;
+  level.v = 1; level.light = d.light; level.post = d.post; level.spawn = d.spawn; level.axe = d.axe; level.pack = d.pack; level.rifle = d.rifle; level.gear = d.gear; level.vehicle = d.vehicle; level.bed = d.bed; level.trees = d.trees; level.clear = d.clear; level.mapScale = d.mapScale; level.props = d.props; level.models = d.models; level.roads = d.roads; level.sculpt = d.sculpt; level.waters = d.waters; level.grass = d.grass; level.snow = d.snow; level.walls = d.walls; level.ents = d.ents; level.entsInit = d.entsInit; level.sites = d.sites; level.fixtures = d.fixtures;
 }
 export function snapshot(): LevelData { return JSON.parse(JSON.stringify(level)); }
 
@@ -356,7 +364,7 @@ export function snapshot(): LevelData { return JSON.parse(JSON.stringify(level))
 function isWorld(b: unknown): boolean {
   if (!b || typeof b !== 'object') return false;
   const o = b as Record<string, unknown>;
-  return !!(o.light || o.sculpt || o.roads || o.models || o.trees || o.grass || o.snow || o.ents || o.props || o.walls);
+  return !!(o.light || o.sculpt || o.roads || o.models || o.trees || o.grass || o.snow || o.ents || o.props || o.walls || o.sites || o.fixtures);
 }
 /** at boot the file written by Salva il mondo IS the game. A leftover copy in this browser must not cover it. */
 export async function loadLevel() {

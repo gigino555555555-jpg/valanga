@@ -7,7 +7,7 @@ import { noteOpen, closeNote, survivalPhase } from './objectives';
 import { sfx } from './audio';
 import type { Container } from './entities';
 import { buildBusy, cancelBuild, hutFire } from './build';
-import { saveGame, saveInfo, deleteSave } from './save';
+import { saveGame, saveInfo } from './save';
 import { cookView } from './cook';
 import { itemIcon, slotIcon } from './icons';
 import * as THREE from 'three';
@@ -545,6 +545,7 @@ function syncCookCard() {
   if (fil) fil.style.width = Math.max(0, Math.min(100, v.k * 100)).toFixed(1) + '%';
 }
 export function uiKeys() {
+  if (G.mode === 'title') return;
   if (noteOpen()) {
     const shut = take('close');
     const use = take('interact');
@@ -671,32 +672,64 @@ function fireGame(o: FireGameOpts) {
 }
 window.addEventListener('fireGame', (e) => fireGame((e as CustomEvent).detail as FireGameOpts));
 
-// ---------------- title / death ----------------
-let goLabel = 'INIZIA';
-export function showTitle(onStart: (cont: boolean) => void) {
-  document.getElementById('boot-splash')?.remove();
-  const info = saveInfo();
-  goLabel = info ? 'CONTINUA' : 'INIZIA';
-  const t = $(`<div class="title" id="title"><h1>VALANGA</h1><p>La valanga ti ha travolto durante l'escursione. Ti risvegli sepolto nella neve, ferito, con addosso solo vestiti leggeri e una piccola ascia. Il freddo è il vero nemico.</p><button class="btn big t-btn" id="t-go">${goLabel}</button>
-  ${info ? `<div style="font-size:12px;opacity:.7;margin-top:6px">Partita salvata: ${when(info.hour, info.day)}</div><div id="t-newbox" style="margin-top:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:center"><button class="btn t-btn" id="t-new">NUOVA PARTITA</button></div>` : ''}
-  <div class="keys desk-only">WASD muovi · Alt cammina (niente stamina, nella neve alta sì) · Shift corri (con la corda: tira) · E interagisci e aggancia · Spazio taglia o sgancia<br>I inventario (mangia, bevi, curati) · C crafting (falò, acqua, attrezzi) · T torcia · 1 ascia · 2 fucile · M mappa · rotella zoom</div>
-  <div class="keys touch-only">Stick a sinistra per muoverti · pulsanti a destra per agire</div></div>`);
-  root().appendChild(t);
-  t.querySelector('#t-go')!.addEventListener('click', () => { t.remove(); onStart(!!info); });
-  const nb = t.querySelector('#t-new') as HTMLButtonElement | null;
-  if (nb) nb.addEventListener('click', () => {
-    const box = t.querySelector('#t-newbox') as HTMLElement;
-    box.innerHTML = '<span style="font-size:13px;opacity:.9">La partita salvata verrà cancellata.</span><button class="btn t-btn" id="t-yes">Cancella e ricomincia</button><button class="btn t-btn" id="t-no">Annulla</button>';
-    box.querySelector('#t-yes')!.addEventListener('click', () => { deleteSave(); t.remove(); onStart(false); });
-    box.querySelector('#t-no')!.addEventListener('click', () => { box.innerHTML = ''; box.appendChild(nb); });
+// ---------------- boot screens: splash, then loading, then the menu. Never together. ----------------
+export function waitLoadingScreen() {
+  return new Promise<void>((resolve) => {
+    const w = window as unknown as { __valangaLoading?: boolean };
+    if (w.__valangaLoading) { resolve(); return; }
+    const done = () => resolve();
+    window.addEventListener('valanga-loading', done, { once: true });
+    if (w.__valangaLoading) { window.removeEventListener('valanga-loading', done); resolve(); }
   });
 }
 export function setLoading(f: number) {
-  const b = document.getElementById('t-go') as HTMLButtonElement | null;
-  if (!b) return;
-  b.disabled = f < 1;
-  b.textContent = f < 1 ? `CARICAMENTO ${Math.round(f * 100)}%` : goLabel;
-  for (const o of document.querySelectorAll<HTMLButtonElement>('#title .t-btn')) if (o !== b) o.disabled = f < 1;
+  const k = Math.max(0, Math.min(1, f));
+  const fill = document.getElementById('boot-fill');
+  const pct = document.getElementById('boot-pct');
+  if (fill) (fill as HTMLElement).style.width = (k * 100).toFixed(1) + '%';
+  if (pct) pct.textContent = Math.round(k * 100) + '%';
+}
+export function showMainMenu(onStart: (cont: boolean) => void) {
+  const load = document.getElementById('boot-loading') as HTMLElement | null;
+  if (load) { load.hidden = true; load.style.display = 'none'; }
+  document.getElementById('boot-menu')?.remove();
+  const saved = saveInfo();
+  const t = $(`<div id="boot-menu" class="boot-screen menu">
+    <img class="menu-bg" alt="" src="assets/ui/menu_bg.jpg" />
+    <div class="menu-vignette"></div>
+    <div class="menu-snow"></div>
+    <div class="menu-stack">
+      <h1>VALANGA</h1>
+      <p>Ti risvegli sotto la neve. Il freddo non aspetta.</p>
+      <div class="menu-col">
+        <button type="button" id="m-new">NUOVA PARTITA</button>
+        <button type="button" id="m-load" ${saved ? '' : 'disabled'}>CARICA PARTITA</button>
+        <button type="button" id="m-quit">ESCI DAL GIOCO</button>
+      </div>
+    </div>
+  </div>`);
+  root().appendChild(t);
+  requestAnimationFrame(() => t.classList.add('in'));
+  const begin = (cont: boolean) => {
+    document.body.classList.add('in-game');
+    const game = document.getElementById('game');
+    if (game) game.style.visibility = 'visible';
+    t.remove();
+    onStart(cont);
+  };
+  t.querySelector('#m-new')!.addEventListener('click', () => begin(false));
+  const loadBtn = t.querySelector('#m-load') as HTMLButtonElement;
+  if (!loadBtn.disabled) loadBtn.addEventListener('click', () => begin(true));
+  t.querySelector('#m-quit')!.addEventListener('click', () => {
+    window.close();
+    setTimeout(() => {
+      if (document.visibilityState === 'hidden') return;
+      const stack = t.querySelector('.menu-stack');
+      if (!stack) return;
+      stack.innerHTML = `<p class="bye">Sessione terminata</p><div class="menu-col"><button type="button" id="m-back">Torna al menu</button></div>`;
+      stack.querySelector('#m-back')!.addEventListener('click', () => showMainMenu(onStart));
+    }, 280);
+  });
 }
 export function showDeath() {
   closePanel();

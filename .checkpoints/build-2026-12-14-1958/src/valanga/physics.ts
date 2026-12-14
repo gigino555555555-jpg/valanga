@@ -252,7 +252,7 @@ export function updateCrates(dt: number, px: number, pz: number, pvx: number, pv
   const cs = cargoScale('crates');
   const cr = 0.45 * cs;
   for (const c of containers) {
-    if (!c.loose || c.state !== 'ground' || c.towed) continue;
+    if (!c.loose || c.state !== 'ground' || c.towed || c.locked) continue;
     const p = c.obj.position;
     if (Math.abs(p.x - px) > 48 || Math.abs(p.z - pz) > 48) continue;
     let v = crateVel.get(c);

@@ -786,8 +786,35 @@ function wallCols(b: Building, cx: number, cz: number, segs: [number, number, nu
   void b;
 }
 
-export interface Spot { x: number; z: number; y: number; kind: string; rot?: number }
+export interface Spot { x: number; z: number; y: number; kind: string; rot?: number; id?: string; site?: string; lx?: number; ly?: number; lz?: number; lrot?: number }
 export const spots: Spot[] = [];
+let crateN = 0, fireN = 0;
+const _spot = new THREE.Vector3(), _spotE = new THREE.Euler();
+/** a crate remembers where it sat inside its house, so moving the house takes the crate with it */
+function addSpot(s: Spot) {
+  if (s.kind.startsWith('crate:')) {
+    s.id = 'cassa:' + (crateN++);
+    if (site) {
+      const o = site.obj;
+      _spot.set(s.x, s.y, s.z).sub(o.position).applyQuaternion(o.quaternion.clone().invert()).divide(o.scale);
+      s.lx = _spot.x; s.ly = _spot.y; s.lz = _spot.z;
+      s.lrot = (s.rot ?? 0) - _spotE.setFromQuaternion(o.quaternion, 'YXZ').y;
+      s.site = site.id;
+    }
+  } else if (s.kind.startsWith('campfire')) s.id = 'falo:' + (fireN++);
+  spots.push(s);
+}
+/** where a spot stands now: inside a moved house, or where it was built */
+export function spotPose(s: Spot): { x: number; y: number; z: number; rot: number } | null {
+  if (s.site != null && s.lx != null && s.ly != null && s.lz != null) {
+    const home = sites.find((x) => x.id === s.site);
+    if (!home || !home.obj.visible) return null;
+    const o = home.obj;
+    _spot.set(s.lx, s.ly, s.lz).multiply(o.scale).applyQuaternion(o.quaternion).add(o.position);
+    return { x: _spot.x, y: _spot.y, z: _spot.z, rot: (s.lrot ?? 0) + _spotE.setFromQuaternion(o.quaternion, 'YXZ').y };
+  }
+  return { x: s.x, y: s.y, z: s.z, rot: s.rot ?? 0 };
+}
 
 function furniture(b: Building, origin: THREE.Vector3, plank: THREE.Material, list: [string, number, number, number?][]) {
   const metal = new THREE.MeshStandardMaterial({ color: 0x2a2826, roughness: 0.6, metalness: 0.8 });
@@ -812,13 +839,13 @@ function furniture(b: Building, origin: THREE.Vector3, plank: THREE.Material, li
       const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 2.2, 8), metal);
       pipe.position.set(0, 2.0, -0.15); g.add(pipe);
       addBox(wp.x, wp.z, 0.8, 0.7);
-      spots.push({ x: wp.x, z: wp.z, y: wp.y + 1, kind: 'stove' });
+      addSpot({ x: wp.x, z: wp.z, y: wp.y + 1, kind: 'stove' });
     } else if (kind === 'shelf') {
       for (let i = 0; i < 4; i++) boxMesh(1.4, 0.05, 0.4, plank, 0, 0.3 + i * 0.5, 0, g, wp);
       boxMesh(0.05, 1.9, 0.4, plank, -0.7, 0.95, 0, g, wp); boxMesh(0.05, 1.9, 0.4, plank, 0.7, 0.95, 0, g, wp);
       addBox(wp.x, wp.z, rot ? 0.4 : 1.4, rot ? 1.4 : 0.4);
     } else if (kind === 'crate') {
-      spots.push({ x: wp.x, z: wp.z, y: wp.y, kind: 'crate:' + b.name, rot });
+      addSpot({ x: wp.x, z: wp.z, y: wp.y, kind: 'crate:' + b.name, rot });
     }
   }
 }
@@ -852,7 +879,7 @@ export function buildStructures(scene: THREE.Scene) {
     gableRoof(b, W, D, H, 0.55, cloneHide(roofMat, b), up, o);
     // chimney
     boxMesh(0.8, 2.6, 0.8, cloneHide(stone, b), -3.2, H + 0.9, -1.4, b.group, o);
-    spots.push({ x: cx - 3.2, z: cz - 1.4, y: o.y + H + 2.4, kind: 'chimney' });
+    addSpot({ x: cx - 3.2, z: cz - 1.4, y: o.y + H + 2.4, kind: 'chimney' });
     furniture(b, o, plank, [['stove', -3.4, -2.6], ['table', -1.6, -0.4], ['shelf', -0.2, -3.1], ['bed', 3.4, -2.0], ['crate', 3.6, 2.3], ['crate', -4.0, 2.5]]);
     // porch + woodpile
     boxMesh(W, 0.2, 1.8, plank, 0, 0.05, D / 2 + 0.95, b.group, o);
@@ -865,7 +892,7 @@ export function buildStructures(scene: THREE.Scene) {
       b.group.add(lg);
     }
     addBox(cx + W / 2 + 0.9, cz - 0.6, 1.5, 1.2);
-    spots.push({ x: cx + 1.5, z: cz + D / 2 + 3.5, y: o.y, kind: 'campfire' });
+    addSpot({ x: cx + 1.5, z: cz + D / 2 + 3.5, y: o.y, kind: 'campfire' });
   }
   // ---- hunter shack ----
   {
@@ -1004,8 +1031,8 @@ export function buildStructures(scene: THREE.Scene) {
     const dome = new THREE.Mesh(new THREE.SphereGeometry(7.8, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2), rockUp);
     dome.scale.set(1, 0.55, 1); dome.position.y = 2.6; dome.castShadow = true; b.group.add(dome);
     boxMesh(11, 0.2, 11, rockM, 0, -0.05, 0, b.group, o);
-    spots.push({ x: cx - 2, z: cz + 1, y: o.y, kind: 'crate:cave' });
-    spots.push({ x: cx - 1, z: cz - 1, y: o.y, kind: 'bearden' });
+    addSpot({ x: cx - 2, z: cz + 1, y: o.y, kind: 'crate:cave' });
+    addSpot({ x: cx - 1, z: cz - 1, y: o.y, kind: 'bearden' });
   }
   // ---- raider camp ----
   {
@@ -1026,9 +1053,10 @@ export function buildStructures(scene: THREE.Scene) {
       addCircle(cx + tx, cz + tz, 1.7);
       closeSite();
     });
-    spots.push({ x: cx, z: cz, y, kind: 'campfire:raider' });
-    spots.push({ x: cx + 3, z: cz + 2.5, y, kind: 'crate:camp' }, { x: cx - 3.5, z: cz + 1.5, y, kind: 'crate:camp' });
-    spots.push({ x: cx - 1, z: cz - 6, y, kind: 'crate:camp' });
+    addSpot({ x: cx, z: cz, y, kind: 'campfire:raider' });
+    addSpot({ x: cx + 3, z: cz + 2.5, y, kind: 'crate:camp' });
+    addSpot({ x: cx - 3.5, z: cz + 1.5, y, kind: 'crate:camp' });
+    addSpot({ x: cx - 1, z: cz - 6, y, kind: 'crate:camp' });
     const logMat = addSnowCover(pbr('bark014', 1, { tint: 0x9a8a70 }), 0.5);
     const logsG = new THREE.Group(); logsG.position.set(cx, y, cz); scene.add(logsG);
     beginSite('camp:logs', 'Legna del campo', logsG);
