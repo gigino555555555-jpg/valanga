@@ -5,7 +5,8 @@ import { smooth } from './util';
 
 // A deformable snow blanket that follows the player: footsteps, paws and tyres carve real trenches
 // (with a small berm of pushed snow) that slowly fill again as it snows.
-const S = 64, N = 512, SEG = 192;
+// SEG matches the trail map (12.5 cm): coarser than that and a raised or dug patch turns into facets.
+const S = 64, N = 512, SEG = 512;
 const data = new Uint8Array(N * N);
 const val = new Float32Array(N * N); // shown: -0.35 (berm) .. 1 (pressed)
 const tgt = new Float32Array(N * N); // where the snow is heading: stamps set it, the shown value sinks toward it over a moment
@@ -100,25 +101,49 @@ function recenter(cx: number, cz: number) {
     a.setXYZ(i, th, fade, roadAt(wx, wz)[0]);
   }
   p.needsUpdate = true; a.needsUpdate = true; geo.attributes.aLift.needsUpdate = true;
-  geo.computeVertexNormals();
+  snowNormals();
   dirty = true;
+}
+/** grid normals from the raised cover. Cheaper than a full recompute, and only the edited patch when painting. */
+function snowNormals(i0 = 0, j0 = 0, i1 = SEG, j1 = SEG) {
+  const n = SEG + 1, step = S / SEG;
+  const p = geo.attributes.position as THREE.BufferAttribute, nm = geo.attributes.normal as THREE.BufferAttribute;
+  const ia = Math.max(0, i0), ib = Math.min(SEG, i1), ja = Math.max(0, j0), jb = Math.min(SEG, j1);
+  for (let j = ja; j <= jb; j++) {
+    const jL = j > 0 ? j - 1 : j, jH = j < SEG ? j + 1 : j;
+    for (let i = ia; i <= ib; i++) {
+      const iL = i > 0 ? i - 1 : i, iH = i < SEG ? i + 1 : i;
+      const hx = p.getY(j * n + iH) - p.getY(j * n + iL);
+      const hz = p.getY(jH * n + i) - p.getY(jL * n + i);
+      const sx = (iH - iL) * step, sz = (jH - jL) * step;
+      const nx = -hx * sz, ny = sx * sz, nz = -sx * hz;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      nm.setXYZ(j * n + i, nx / len, ny / len, nz / len);
+    }
+  }
+  nm.needsUpdate = true;
 }
 /** the ground changed under the blanket (a road was painted): rebuild its depth in that box */
 export function refreshSnowArea(x0: number, z0: number, x1: number, z1: number, ground = false) {
   refreshTerrainThick(x0, z0, x1, z1);
   if (!geo || x1 < origin.x - S / 2 || x0 > origin.x + S / 2 || z1 < origin.y - S / 2 || z0 > origin.y + S / 2) return;
   const a = geo.attributes.aSnow as THREE.BufferAttribute, p = geo.attributes.position as THREE.BufferAttribute, lfa = geo.attributes.aLift as THREE.BufferAttribute;
-  for (let i = 0; i < p.count; i++) {
-    const wx = p.getX(i) + origin.x, wz = p.getZ(i) + origin.y;
-    if (wx < x0 || wx > x1 || wz < z0 || wz > z1) continue;
-    const th = snowThick(wx, wz), fade = a.getY(i);
-    a.setX(i, th); a.setZ(i, roadAt(wx, wz)[0]);
-    p.setY(i, heightAt(wx, wz) + 0.03 + th * fade);
-    if (ground) lfa.setX(i, liftAt(wx, wz));
+  const step = S / SEG, n = SEG + 1;
+  const i0 = Math.max(0, Math.floor((x0 - origin.x + S / 2) / step));
+  const i1 = Math.min(SEG, Math.ceil((x1 - origin.x + S / 2) / step));
+  const j0 = Math.max(0, Math.floor((z0 - origin.y + S / 2) / step));
+  const j1 = Math.min(SEG, Math.ceil((z1 - origin.y + S / 2) / step));
+  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+    const k = j * n + i;
+    const wx = p.getX(k) + origin.x, wz = p.getZ(k) + origin.y;
+    const th = snowThick(wx, wz), fade = a.getY(k);
+    a.setX(k, th); a.setZ(k, roadAt(wx, wz)[0]);
+    p.setY(k, heightAt(wx, wz) + 0.03 + th * fade);
+    if (ground) lfa.setX(k, liftAt(wx, wz));
   }
   a.needsUpdate = true; p.needsUpdate = true;
   if (ground) lfa.needsUpdate = true;
-  geo.computeVertexNormals();
+  snowNormals(i0 - 1, j0 - 1, i1 + 1, j1 + 1);
 }
 /** move the blanket to (cx, cz) now, e.g. where the editor camera looks */
 export function focusSnow(cx: number, cz: number) { if (geo && (Math.abs(cx - origin.x) > 10 || Math.abs(cz - origin.y) > 10)) recenter(cx, cz); }
