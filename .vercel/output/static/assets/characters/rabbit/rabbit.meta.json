@@ -1,0 +1,14 @@
+{
+  "forward": "+z",
+  "up": "y",
+  "rootRotationY": 0,
+  "height": 0.3493,
+  "humanoid": false,
+  "facingConvention": "web:+z",
+  "facingCertified": false,
+  "facingNote": "Its facing was not measured (its skeleton has no head joint or wing pair to measure it by), so forward \"+z\" is only how it usually comes out: not certified. Do not write or say that it faces +Z, or that its facing is verified, until a screenshot from the side or above shows it; if it faces another way, turn its root about Y.",
+  "fileBytes": 540136,
+  "textureMaxPx": 1024,
+  "textureFormat": "image/webp",
+  "webReady": true
+}

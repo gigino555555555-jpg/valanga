@@ -1,0 +1,13 @@
+{
+  "forward": "+z",
+  "up": "y",
+  "rootRotationY": 0,
+  "height": 0.6086,
+  "humanoid": false,
+  "facingConvention": "web:+z",
+  "facingCertified": true,
+  "fileBytes": 598984,
+  "textureMaxPx": 1024,
+  "textureFormat": "image/webp",
+  "webReady": true
+}

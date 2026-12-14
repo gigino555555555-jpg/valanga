@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "id": "rock022",
+  "sourceId": "ambientcg:Rock022",
+  "license": "CC0 (AmbientCG)",
+  "maps": {
+    "aoMap": "assets/materials/rock022/ao.jpg",
+    "map": "assets/materials/rock022/color.jpg",
+    "displacementMap": "assets/materials/rock022/height.jpg",
+    "normalMap": "assets/materials/rock022/normal_gl.jpg",
+    "roughnessMap": "assets/materials/rock022/roughness.jpg"
+  },
+  "tileSizeM": [
+    2.5,
+    2.5
+  ],
+  "repeatsPerMetre": 0.4,
+  "displacementAmpM": 0.11,
+  "carveMode": "carve",
+  "surfaceRole": [
+    "rock",
+    "wall",
+    "ground"
+  ],
+  "normalConvention": "opengl"
+}

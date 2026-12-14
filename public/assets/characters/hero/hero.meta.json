@@ -1,0 +1,14 @@
+{
+  "forward": "+z",
+  "up": "y",
+  "rootRotationY": 0,
+  "height": 1.7,
+  "humanoid": true,
+  "facingConvention": "web:+z",
+  "facingCertified": true,
+  "facingContract": "tesana-character-facing-canonical-v1",
+  "fileBytes": 3984704,
+  "textureMaxPx": 2048,
+  "textureFormat": "image/webp",
+  "webReady": true
+}

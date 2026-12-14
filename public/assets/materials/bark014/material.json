@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "id": "bark014",
+  "sourceId": "ambientcg:Bark014",
+  "license": "CC0 (AmbientCG)",
+  "maps": {
+    "aoMap": "assets/materials/bark014/ao.jpg",
+    "map": "assets/materials/bark014/color.jpg",
+    "displacementMap": "assets/materials/bark014/height.jpg",
+    "normalMap": "assets/materials/bark014/normal_gl.jpg",
+    "roughnessMap": "assets/materials/bark014/roughness.jpg"
+  },
+  "tileSizeM": [
+    1.2,
+    1.2
+  ],
+  "repeatsPerMetre": 0.8333,
+  "displacementAmpM": 0.05,
+  "carveMode": "carve",
+  "surfaceRole": [
+    "trim"
+  ],
+  "normalConvention": "opengl"
+}

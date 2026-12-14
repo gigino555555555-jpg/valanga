@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "id": "snow008a",
+  "sourceId": "ambientcg:Snow008A",
+  "license": "CC0 (AmbientCG)",
+  "maps": {
+    "aoMap": "assets/materials/snow008a/ao.jpg",
+    "map": "assets/materials/snow008a/color.jpg",
+    "displacementMap": "assets/materials/snow008a/height.jpg",
+    "normalMap": "assets/materials/snow008a/normal_gl.jpg",
+    "roughnessMap": "assets/materials/snow008a/roughness.jpg"
+  },
+  "tileSizeM": [
+    3,
+    3
+  ],
+  "repeatsPerMetre": 0.3333,
+  "displacementAmpM": 0.045,
+  "carveMode": "raise",
+  "surfaceRole": [
+    "ground"
+  ],
+  "normalConvention": "opengl"
+}

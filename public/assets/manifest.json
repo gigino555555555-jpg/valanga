@@ -1,0 +1,71 @@
+{
+  "characters": {
+    "raider": {
+      "baseModel": "assets/characters/raider/raider.glb",
+      "rigTaskId": "library:8d13332858b7f69069e6d60d66429beca4306742eae978098f6ade6746ebf5f7",
+      "animations": {},
+      "forward": "+z",
+      "facingCertified": true,
+      "facingContract": "tesana-character-facing-canonical-v1"
+    },
+    "boar": {
+      "baseModel": "assets/characters/boar/boar.glb",
+      "rigTaskId": "library:aed6226ce3f388c049cbcff933ba68c1b19526bc21b247aec2e32f70b690685f",
+      "animations": {}
+    },
+    "deer": {
+      "baseModel": "assets/characters/deer/deer.glb",
+      "rigTaskId": "f33033d8-5a5e-4262-be11-e8df67a0c9a7",
+      "animations": {}
+    },
+    "bear": {
+      "baseModel": "assets/characters/bear/bear.glb",
+      "rigTaskId": "library:06196272a3e85d3c750223eb87691fb2918f545f6b403d31c6a94ffb1df01924",
+      "animations": {}
+    },
+    "wolf": {
+      "baseModel": "assets/characters/wolf/wolf.glb",
+      "rigTaskId": "library:72cbfd0041abc599ead4cf06516f6575de629a1bb9e61614d2ad0785bff09276",
+      "animations": {}
+    },
+    "rabbit": {
+      "baseModel": "assets/characters/rabbit/rabbit.glb",
+      "rigTaskId": "library:15591e651ad463d7a326268d963384986101ee19970f2058d5ecac586eada531",
+      "animations": {}
+    },
+    "hero": {
+      "baseModel": "assets/characters/hero/hero.glb",
+      "rigTaskId": "375e59b5-a391-4a4c-8d17-11ecd1a21d55",
+      "animations": {},
+      "forward": "+z",
+      "facingCertified": true,
+      "facingContract": "tesana-character-facing-canonical-v1"
+    }
+  },
+  "props": {
+    "offroad": {
+      "model": "assets/props/vehicles/offroad.glb",
+      "taskId": "vision-check:5400"
+    }
+  },
+  "environment": {},
+  "weapons": {},
+  "oriented": {
+    "offroad": {
+      "model": "assets/props/vehicles/offroad.glb",
+      "sha256": "9ca3289ca048719b545b387ca050619471eb6bbe078105a059500a22e8645278",
+      "driver_image_sha256": "1d2e5ec44070ee783556c3f78e89023eb4128ea404a701b4fb0f5be0b9e8cc61",
+      "kind": "prop",
+      "category": "vehicles",
+      "orient_class": "profile",
+      "pipeline_version": 1,
+      "pipeline_contract": "tesana-vision-orientation-v1",
+      "tripo_model_version": "unknown",
+      "model_task_id": "vision:orient-v2-full",
+      "convert_task_id": "vision-check:5400",
+      "orientation_contract": "tesana-vision-front-minus-z-v1",
+      "bake_y_deg": -90,
+      "forward": "+z"
+    }
+  }
+}

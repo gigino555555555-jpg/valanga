@@ -1,0 +1,44 @@
+import * as THREE from 'three';
+import { Grid, Stack } from './items';
+import type { Particles, Tracks, LightPool } from './fx';
+
+export const G = {
+  scene: null as unknown as THREE.Scene,
+  camera: null as unknown as THREE.PerspectiveCamera,
+  renderer: null as unknown as THREE.WebGLRenderer,
+  add: null as unknown as Particles, // additive particles (fire)
+  smoke: null as unknown as Particles, // alpha particles
+  tracks: null as unknown as Tracks,
+  lights: null as unknown as LightPool,
+  t: 0, // seconds since start
+  hour: 7.6, day: 1,
+  weather: { kind: 'Sereno', icon: '☀️', wind: 0.2, snow: 0.12, fog: 0.35, tempOff: 0, target: { wind: 0.2, snow: 0.12, fog: 0.35, tempOff: 0 }, next: 240 },
+  windDir: new THREE.Vector3(1, 0, 0.4).normalize(),
+  windVec: new THREE.Vector3(),
+  outsideT: -8,
+  stats: { hp: 72, warmth: 55, stamina: 100, food: 70, water: 65 },
+  inv: new Grid(4, 3, 'Inventario'),
+  worn: { jacket: null as Stack | null, suit: null as Stack | null, bag: null as Stack | null, backpack: null as Stack | null },
+  axeDur: 70,
+  torchFuel: 0, torchLit: false,
+  held: 'none' as 'axe' | 'rifle' | 'bow' | 'none',
+  mode: 'title' as 'title' | 'play' | 'dead' | 'menu',
+  uiOpen: '' as '' | 'inv' | 'craft' | 'fire' | 'pause',
+  insideB: null as null | { name: string; shelter: number },
+  nearFire: 0, nearShelter: false,
+  flags: { fire: false, shelter: false, foundCar: false, cabin: false, repaired: false, drove: false } as Record<string, boolean>,
+  car: { battery: false, parts: 0, fuelIn: false },
+  deathCause: '',
+  isTouch: false,
+  shake: 0, flash: 0,
+  quality: 2,
+  killed: 0,
+  snowEff: 0,
+  /** 0 dry, 1 soaked (in the pond or still wet after climbing out) */
+  wet: 0,
+  inWater: false,
+  waterD: 0,
+};
+export function notify(msg: string, kind: 'good' | 'bad' | 'info' = 'info') {
+  window.dispatchEvent(new CustomEvent('notify', { detail: { msg, kind } }));
+}

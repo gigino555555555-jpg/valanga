@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "id": "woodsiding006",
+  "sourceId": "ambientcg:WoodSiding006",
+  "license": "CC0 (AmbientCG)",
+  "maps": {
+    "aoMap": "assets/materials/woodsiding006/ao.jpg",
+    "map": "assets/materials/woodsiding006/color.jpg",
+    "displacementMap": "assets/materials/woodsiding006/height.jpg",
+    "normalMap": "assets/materials/woodsiding006/normal_gl.jpg",
+    "roughnessMap": "assets/materials/woodsiding006/roughness.jpg"
+  },
+  "tileSizeM": [
+    2,
+    2
+  ],
+  "repeatsPerMetre": 0.5,
+  "displacementAmpM": 0.03,
+  "carveMode": "carve",
+  "surfaceRole": [
+    "wall"
+  ],
+  "normalConvention": "opengl"
+}

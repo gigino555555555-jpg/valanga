@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "id": "planks025c",
+  "sourceId": "ambientcg:Planks025C",
+  "license": "CC0 (AmbientCG)",
+  "maps": {
+    "aoMap": "assets/materials/planks025c/ao.jpg",
+    "map": "assets/materials/planks025c/color.jpg",
+    "displacementMap": "assets/materials/planks025c/height.jpg",
+    "metalnessMap": "assets/materials/planks025c/metalness.jpg",
+    "normalMap": "assets/materials/planks025c/normal_gl.jpg",
+    "roughnessMap": "assets/materials/planks025c/roughness.jpg"
+  },
+  "tileSizeM": [
+    2,
+    2
+  ],
+  "repeatsPerMetre": 0.5,
+  "displacementAmpM": 0.025,
+  "carveMode": "carve",
+  "surfaceRole": [
+    "wall",
+    "floor"
+  ],
+  "normalConvention": "opengl"
+}
