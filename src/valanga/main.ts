@@ -118,7 +118,7 @@ async function boot() {
   makeSnowLayer(scene);
   await loadProps();
   buildVegetation(scene);
-  updateTreeLod(POI.start.x, POI.start.z);
+  updateTreeLod();
   initTreeEdit(scene);
   applyLevelTrees();
   initRoadWorld(scene);
@@ -174,6 +174,16 @@ async function boot() {
   sh.shadow.camera.updateProjectionMatrix();
   sh.shadow.autoUpdate = true;
   sh.shadow.needsUpdate = true;
+  // pose the menu camera first, so the warmup frame only draws pines the camera frames at full detail
+  {
+    const sx = level.spawn?.x ?? POI.start.x, sz = level.spawn?.z ?? POI.start.z;
+    const pitch = THREE.MathUtils.degToRad(56), D = 30;
+    const ty = P.pos.y + 1;
+    camera.position.set(sx + Math.cos(pitch) * D * 0.7071, ty + Math.sin(pitch) * D, sz - 10 + Math.cos(pitch) * D * 0.7071);
+    camera.lookAt(sx, ty, sz - 10);
+    camera.updateMatrixWorld();
+    updateTreeLod(camera);
+  }
   renderer.compile(scene, camera);
   renderer.render(scene, camera);
   sh.intensity = 0;
@@ -244,7 +254,6 @@ async function boot() {
       updateEnts(dt, P.pos.x, P.pos.z, P.inCar);
       updateFires(dt);
       updateCook(dt, G.uiOpen === 'pause' ? 0 : rdt);
-      updateTreeLod(P.pos.x, P.pos.z);
       updateSnares(dt);
       updateProps(dt, P.pos.x, P.pos.z, P.pos.y);
       updateLogs(dt, P.pos.x, P.pos.z, P.inCar ? Math.sin(car.heading) * car.speed : Math.sin(P.heading) * P.speed, P.inCar ? Math.cos(car.heading) * car.speed : Math.cos(P.heading) * P.speed);
@@ -273,6 +282,8 @@ async function boot() {
     }
     updateBars(playing ? rdt : 0);
     updateEditor(rdt);
+    camera.updateMatrixWorld();
+    updateTreeLod(camera);
     syncAxe(dbg.on);
     // effects
     const W = G.weather;

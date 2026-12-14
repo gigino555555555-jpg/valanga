@@ -430,7 +430,6 @@ export async function loadProps() {
   const u = (k: number) => new THREE.Vector3(k, k, k);
   await Promise.all([
     loadParts('pine', 'assets/models/pine.glb', 10),
-    loadParts('poplar', 'assets/models/pioppo.glb', 10),
     loadParts('deadpine', 'assets/models/dead_pine.glb', 10),
     loadParts('bush', 'assets/models/bush.glb', 1.45),
     loadProp('stone', 'assets/models/stone.glb', (s) => u(0.46 / Math.max(s.x, s.z)), true),
@@ -442,8 +441,7 @@ export async function loadProps() {
 }
 
 /** one model, every mesh, same fit: height in metres, feet on y = 0. Keeps each material (bark, leaves).
- *  The files are far too heavy to instance across the valley, so each mesh is reduced.
- *  Pines also keep a coarser copy for the distance. */
+ *  Heavy meshes are reduced. A framed pine stays the authored model; only the copy outside the camera is reduced. */
 async function loadParts(name: string, file: string, height: number) {
   try {
     const g = await loader.loadAsync(file);
@@ -463,7 +461,28 @@ async function loadParts(name: string, file: string, height: number) {
       const src = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshStandardMaterial;
       const mat = src.clone();
       mat.vertexColors = false;
-      if (mat.alphaTest > 0 || mat.transparent || mat.alphaMap) {
+      mat.name = src.name || m.name || mat.name;
+      const leaf = isLeafName(mat.name);
+      const cutoff = mat.alphaTest || 0;
+      if (leaf && name === 'pine') {
+        mat.color.set(0xffffff);
+        mat.emissive.set(0x000000);
+        mat.alphaTest = cutoff > 0.05 ? cutoff : 0.3;
+        mat.transparent = false;
+        mat.depthWrite = true;
+        mat.side = THREE.DoubleSide;
+        if (mat.map) {
+          const white = whiteNeedleMap(mat.map);
+          mat.map = white;
+          const depth = new THREE.MeshDepthMaterial({
+            depthPacking: THREE.RGBADepthPacking,
+            map: white,
+            alphaTest: mat.alphaTest,
+            side: THREE.DoubleSide,
+          });
+          mat.userData.leafDepth = depth;
+        }
+      } else if (mat.alphaTest > 0 || mat.transparent || mat.alphaMap) {
         mat.alphaTest = Math.max(mat.alphaTest || 0, 0.35);
         mat.transparent = false;
         mat.depthWrite = true;
@@ -480,7 +499,9 @@ async function loadParts(name: string, file: string, height: number) {
       : name === 'bush'
         ? [{ tris: 1800, err: 0.05 }, { tris: 1600, err: 0.07 }]
         : [{ tris: 4000, err: 0.04 }];
-    const far = tree ? [{ tris: 700, err: 0.08 }, { tris: 1400, err: 0.1 }] : null;
+    const far = name === 'pine'
+      ? [{ tris: 1600, err: 0.12 }, { tris: 2200, err: 0.14 }]
+      : tree ? [{ tris: 700, err: 0.08 }, { tris: 1400, err: 0.1 }] : null;
     const parts: PropPart[] = [];
     const lods: PropPart[] = [];
     for (let i = 0; i < baked.length; i++) {
@@ -490,7 +511,7 @@ async function loadParts(name: string, file: string, height: number) {
       const raw = takeMesh(geo);
       geo.dispose();
       const spec = cap[Math.min(i, cap.length - 1)];
-      const near = await decimate(raw, spec.tris, spec.err);
+      const near = name === 'pine' ? raw : await decimate(raw, spec.tris, spec.err);
       parts.push({ geo: toGeo(near), mat: mats[i] });
       if (far) {
         const f = far[Math.min(i, far.length - 1)];
@@ -529,6 +550,38 @@ function toGeo(m: RawMesh) {
   g.computeBoundingBox();
   g.computeBoundingSphere();
   return g;
+}
+function isLeafName(name: string) {
+  const n = name.toLowerCase();
+  if (/branch|bark|trunk|wood|ramo|tronco/.test(n)) return false;
+  return /leaf|leave|frond|foglie|needle|chioma/.test(n);
+}
+function whiteNeedleMap(src: THREE.Texture) {
+  try {
+    const image = src.image as CanvasImageSource & { width?: number; height?: number };
+    const w = image?.width ?? 0, h = image?.height ?? 0;
+    if (!w || !h) return src;
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    if (!g) return src;
+    g.drawImage(image, 0, 0);
+    const im = g.getImageData(0, 0, w, h);
+    const d = im.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const l = (d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11) / 255;
+      const v = 236 + Math.round(l * 19);
+      d[i] = v; d[i + 1] = v; d[i + 2] = Math.min(255, v + 2);
+    }
+    g.putImageData(im, 0, 0);
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.wrapS = src.wrapS; t.wrapT = src.wrapT;
+    t.flipY = src.flipY;
+    t.anisotropy = src.anisotropy || 8;
+    t.needsUpdate = true;
+    return t;
+  } catch { return src; }
 }
 function compact(idx: Uint32Array, pos: Float32Array, nrm: Float32Array, uv: Float32Array): RawMesh {
   const map = new Int32Array(pos.length / 3).fill(-1);

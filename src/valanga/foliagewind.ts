@@ -17,6 +17,7 @@ interface LocalWind {
   uFlutterScale: { value: number };
   uFreq: { value: number };
   uSnow: { value: number };
+  uWhite: { value: number };
   uCrouch: { value: number };
   uMinY: { value: number };
   uMaxY: { value: number };
@@ -85,6 +86,7 @@ const VERT_BODY = `
 
 const FRAG_HEAD = `
 uniform float uSnow;
+uniform float uWhite;
 uniform float uTime;
 varying vec3 vFolN;
 varying vec3 vFolP;
@@ -106,6 +108,9 @@ float folNoise(vec3 p){
 `;
 
 const FRAG_BODY = `
+if (uWhite > 0.5) {
+  diffuseColor.rgb = vec3(0.96, 0.985, 1.0);
+}
 if (uSnow > 0.5) {
   vec3 fn = normalize(vFolN);
   float jag = folNoise(vFolP * 7.5) * 0.62 + folNoise(vFolP * 21.0) * 0.38;
@@ -129,10 +134,10 @@ function isLeaves(name: string, index: number, count: number) {
 }
 
 function profile(kind: 'pine' | 'dead' | 'bush', name: string, index: number, count: number) {
-  if (kind === 'dead') return { sway: 0.25, flutter: 0.05, freq: 1, snow: 0, crouch: 0 };
   const leaves = isLeaves(name, index, count);
-  if (kind === 'bush') return { sway: 0.65, flutter: leaves ? 0.55 : 0.1, freq: 2.2, snow: leaves ? 1 : 0, crouch: 1 };
-  return { sway: 1, flutter: leaves ? 1 : 0, freq: 1, snow: leaves ? 1 : 0, crouch: 0 };
+  if (kind === 'dead') return { sway: 0.25, flutter: 0.05, freq: 1, snow: 0, white: 0, crouch: 0 };
+  if (kind === 'bush') return { sway: 0.65, flutter: leaves ? 0.55 : 0.1, freq: 2.2, snow: leaves ? 1 : 0, white: 0, crouch: 1 };
+  return { sway: 1, flutter: leaves ? 1 : 0, freq: 1, snow: leaves ? 1 : 0, white: leaves ? 1 : 0, crouch: 0 };
 }
 
 function dress(mat: THREE.MeshStandardMaterial, local: LocalWind) {
@@ -147,7 +152,7 @@ function dress(mat: THREE.MeshStandardMaterial, local: LocalWind) {
       .replace('#include <common>', `#include <common>\n${FRAG_HEAD}`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>\n${FRAG_BODY}`);
   };
-  mat.customProgramCacheKey = () => 'foliageWind1';
+  mat.customProgramCacheKey = () => 'foliageWind2';
 }
 
 /** Bend living pines, stiffen dead ones, shiver bushes. Snow only on leaves. */
@@ -165,6 +170,7 @@ export function applyFoliageWind(mat: THREE.Material | THREE.Material[], kind: '
       uFlutterScale: { value: p.flutter },
       uFreq: { value: p.freq },
       uSnow: { value: p.snow },
+      uWhite: { value: p.white },
       uCrouch: { value: p.crouch },
       uMinY: { value: minY },
       uMaxY: { value: maxY },
@@ -187,12 +193,13 @@ export function stillFoliage(src: THREE.Material | THREE.Material[]): THREE.Mate
         uFlutterScale: { value: 0 },
         uFreq: { value: wind.uFreq.value },
         uSnow: { value: wind.uSnow.value },
+        uWhite: { value: wind.uWhite?.value ?? 0 },
         uCrouch: { value: 0 },
         uMinY: { value: wind.uMinY.value },
         uMaxY: { value: wind.uMaxY.value },
       };
       c.onBeforeCompile = m.onBeforeCompile;
-      c.customProgramCacheKey = () => 'foliageWind1';
+      c.customProgramCacheKey = () => 'foliageWind2';
     }
     stillCache.set(m, c);
     return c;

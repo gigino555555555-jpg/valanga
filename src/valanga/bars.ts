@@ -79,7 +79,7 @@ function gather(out: Item[]) {
     const show = pulse(t, t.hp / t.maxHp, 4);
     if (show === 'hide') continue;
     const y = heightAt(t.x, t.z) + 1.05 + t.s * 1.55;
-    out.push({ key: kid(t, 'pine'), x: t.x, y, z: t.z, k: t.hp / t.maxHp, kind: 'wood', label: t.kind === 'poplar' ? 'PIOPPO' : 'PINO', wide: false, show });
+    out.push({ key: kid(t, 'pine'), x: t.x, y, z: t.z, k: t.hp / t.maxHp, kind: 'wood', label: 'PINO', wide: false, show });
   }
   for (const d of downed) {
     if (d.hp <= 0 || !near(d.x, d.z, 22)) continue;

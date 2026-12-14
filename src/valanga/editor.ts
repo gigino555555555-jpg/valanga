@@ -80,11 +80,12 @@ function hideTree(t: Tree) {
   t.alive = false; t.col.active = false;
 }
 function addTree(type: 'pine' | 'dead' | 'poplar', m: THREE.Matrix4) {
-  const c = type === 'dead' ? poolD : type === 'poplar' ? poolP! : poolF;
+  if (type === 'poplar') type = 'pine';
+  const c = type === 'dead' ? poolD : poolF;
   const refs: Tree['refs'] = [{ c, r: poolAdd(c, m) }];
   m.decompose(_p, _q, _s);
   const col = addCircle(_p.x, _p.z, 0.35 * _s.x + 0.1, 'tree');
-  const t: Tree = { x: _p.x, z: _p.z, s: _s.y, hp: 5, maxHp: 5, alive: true, dead: type === 'dead', kind: type === 'poplar' ? 'poplar' : undefined, col, refs, h: _p.y + 0.15 };
+  const t: Tree = { x: _p.x, z: _p.z, s: _s.y, hp: 5, maxHp: 5, alive: true, dead: type === 'dead', col, refs, h: _p.y + 0.15 };
   col.ref = t;
   trees.push(t);
   return t;
@@ -150,7 +151,7 @@ interface Item {
   get(m: THREE.Matrix4): THREE.Matrix4; set(m: THREE.Matrix4): void; record(): void; del(): void; gy(x: number, z: number): number;
 }
 const treeItem = (t: Tree): Item => ({
-  kind: 'tree', name: t.dead ? 'Albero secco' : t.kind === 'poplar' ? 'Pioppo' : 'Abete', r0: 2.2, tree: t,
+  kind: 'tree', name: t.dead ? 'Albero secco' : 'Abete', r0: 2.2, tree: t,
   get: (m) => getM(t, m), set: (m) => setM(t, m), record: () => recordTree(t), del: () => { recordDelete(t); hideTree(t); }, gy: (x, z) => heightAt(x, z) - 0.15,
 });
 const logItem = (l: Log): Item => ({
@@ -707,7 +708,7 @@ function delSel() {
   if (it.ent) renderEntList();
 }
 function placeNew(type: 'pine' | 'dead' | 'poplar', from?: Tree) {
-  if (type === 'poplar' && !poolP) return;
+  if (type === 'poplar') type = 'pine';
   const m = new THREE.Matrix4();
   if (from) { getM(from, m).decompose(_p, _q, _s); _p.x += 3; _p.y = heightAt(_p.x, _p.z) - 0.15; }
   else { _p.set(dbg.target.x, heightAt(dbg.target.x, dbg.target.z) - 0.15, dbg.target.z); _q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.random() * 6.28); _s.setScalar(0.8); }
@@ -1253,7 +1254,7 @@ function buildUI() {
     <div class="dz-body">
       <section data-p="map">
         <div class="dz-help">Trascina per muoverti · tasto destro (o Shift) per ruotare la visuale · rotella per lo zoom · WASD/frecce per scorrere · Q/E per girare · clic su qualsiasi elemento per sceglierlo</div>
-        <div class="dz-btns"><button id="dz-addp">+ Abete</button><button id="dz-addpo">+ Pioppo</button><button id="dz-addd">+ Albero secco</button><button id="dz-addaxe">+ Ascia del giocatore</button></div>
+        <div class="dz-btns"><button id="dz-addp">+ Abete</button><button id="dz-addd">+ Albero secco</button><button id="dz-addaxe">+ Ascia del giocatore</button></div>
         <div class="dz-btns">${LIBRARY.map((l) => `<button data-lib="${l.id}">+ ${l.name}</button>`).join('')}<button id="dz-addfire">+ Falò</button></div>
         <details class="dz-clear dz-scale"><summary>Dimensione della mappa</summary>
           <label class="dz-row"><span>Scala</span><select id="dz-mscale"><option value="1">1× · 500 m</option><option value="1.5">1,5× · 750 m</option><option value="2">2× · 1 km</option><option value="3">3× · 1,5 km</option><option value="4">4× · 2 km</option></select></label>
@@ -1462,7 +1463,6 @@ function buildUI() {
   }));
   // map
   q('#dz-addp').onclick = () => placeNew('pine');
-  q('#dz-addpo').onclick = () => placeNew('poplar');
   q('#dz-addd').onclick = () => placeNew('dead');
   q('#dz-addaxe').onclick = () => { moveAxe(dbg.target.x, dbg.target.z, dbg.yaw); select(axeItem()); markDirty(); };
   q('#dz-addfire').onclick = () => {
@@ -1506,7 +1506,7 @@ function buildUI() {
     const st = readStore(); st.active = snapshot(); st.versions.unshift({ name: 'Elementi ripristinati', t: Date.now(), data: st.active }); writeStore(st); reopen();
   };
   q('#dz-dup').onclick = () => {
-    if (sel?.tree) placeNew(sel.tree.kind === 'poplar' ? 'poplar' : sel.tree.dead ? 'dead' : 'pine', sel.tree);
+    if (sel?.tree) placeNew(sel.tree.dead ? 'dead' : 'pine', sel.tree);
     else if (sel?.ent) { const e = sel.ent; const L = addEnt(e.k, e.p[0] + 4, e.p[2] + 4, { ...e.o, ...(e.k === 'house' ? { seed: 1 + Math.floor(Math.random() * 99999) } : {}) }); L.e.r = e.r; L.e.s = e.s.slice(); rebuildEnt(L.e); select(entItem(L.e)); markDirty(); renderEntList(); }
   };
   root.querySelectorAll<HTMLElement>('.dz-eadd button').forEach((b) => (b.onclick = () => {

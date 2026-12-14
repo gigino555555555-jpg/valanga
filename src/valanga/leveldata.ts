@@ -155,7 +155,7 @@ export function adopt(src: unknown) {
   }
   if (j.trees && typeof j.trees === 'object') {
     if (Array.isArray(j.trees.edits)) d.trees.edits = j.trees.edits.filter((e) => e && typeof e.i === 'number');
-    if (Array.isArray(j.trees.added)) d.trees.added = j.trees.added.filter((a) => a && Array.isArray(a.p) && Array.isArray(a.q) && Array.isArray(a.s)).map((a) => ({ type: (a.type === 'poplar' || a.type === 'dead' ? a.type : 'pine') as TreeAdd['type'], p: a.p, q: a.q, s: a.s }));
+    if (Array.isArray(j.trees.added)) d.trees.added = j.trees.added.filter((a) => a && Array.isArray(a.p) && Array.isArray(a.q) && Array.isArray(a.s)).map((a) => ({ type: (a.type === 'dead' ? 'dead' : 'pine') as TreeAdd['type'], p: a.p, q: a.q, s: a.s }));
   }
   if (j.props && Array.isArray(j.props.edits)) d.props.edits = j.props.edits.filter((e) => e && typeof e.l === 'number' && typeof e.i === 'number' && typeof e.k === 'string');
   if (j.models && typeof j.models === 'object') {
