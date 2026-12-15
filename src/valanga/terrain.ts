@@ -333,6 +333,37 @@ export const sharedUniforms = {
   uWindT: { value: 0 }, // wind clock: runs slow when the gauge says Calmo, full speed in a blizzard
 };
 
+export const CAVE_MAX = 128;
+const _caveA = Array.from({ length: CAVE_MAX }, () => new THREE.Vector4());
+const _caveB = Array.from({ length: CAVE_MAX }, () => new THREE.Vector4());
+export const caveU = {
+  uCaveA: { value: _caveA },
+  uCaveB: { value: _caveB },
+  uCaveN: { value: 0 },
+  uCaveBox: { value: new THREE.Vector4() },
+  uCaveY: { value: new THREE.Vector2() },
+};
+/** holes the cave brush cut. Each dab is a horizontal cylinder: A = mouth xyz + radius, B = inward xz + depth. */
+export function uploadCaves(dabs: { x: number; y: number; z: number; r: number; ix: number; iz: number; d: number }[]) {
+  const n = Math.min(CAVE_MAX, dabs.length);
+  let minx = 1e9, minz = 1e9, maxx = -1e9, maxz = -1e9, miny = 1e9, maxy = -1e9;
+  for (let i = 0; i < n; i++) {
+    const c = dabs[i];
+    _caveA[i].set(c.x, c.y, c.z, c.r);
+    _caveB[i].set(c.ix, c.iz, c.d, 0);
+    const R = c.r + 2;
+    minx = Math.min(minx, c.x - R, c.x + c.ix * c.d - R);
+    maxx = Math.max(maxx, c.x + R, c.x + c.ix * c.d + R);
+    minz = Math.min(minz, c.z - R, c.z + c.iz * c.d - R);
+    maxz = Math.max(maxz, c.z + R, c.z + c.iz * c.d + R);
+    miny = Math.min(miny, c.y - R);
+    maxy = Math.max(maxy, c.y + R);
+  }
+  caveU.uCaveN.value = n;
+  if (n === 0) { caveU.uCaveBox.value.set(0, 0, 0, 0); caveU.uCaveY.value.set(0, 0); }
+  else { caveU.uCaveBox.value.set(minx, minz, maxx, maxz); caveU.uCaveY.value.set(miny, maxy); }
+}
+
 let terrainGeo: THREE.BufferGeometry | null = null, terrainSegs = 0;
 export let terrainMesh: THREE.Mesh | null = null;
 type BvhGeo = THREE.BufferGeometry & { boundsTree?: { refit: () => void }; computeBoundsTree?: () => void };
@@ -407,7 +438,7 @@ export function terrainMaterial(vtx: string, vtxPars = '', extraU: Record<string
     sAO: { value: tex('assets/materials/snow008a/ao.jpg') },
     rColor: { value: tex('assets/materials/userrock/color.jpg', true) },
     rNormal: { value: tex('assets/materials/userrock/normal_height.png') },
-    ...sharedUniforms, ...roadU, ...roadArrU,
+    ...sharedUniforms, ...roadU, ...roadArrU, ...caveU,
   };
   mat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, U, extraU);
@@ -423,6 +454,24 @@ uniform sampler2D sColor, sNormal, tColor, tNormal, sAO, rColor, rNormal;
 uniform sampler2D uRoad; uniform vec2 uRoadXf; uniform float uRoadOn;
 uniform mediump sampler2DArray uGArr, uNArr; uniform sampler2D uNoise;
 uniform float uTime; uniform vec3 uSunDir; uniform vec3 uSunCol;
+uniform vec4 uCaveA[128]; uniform vec4 uCaveB[128]; uniform float uCaveN; uniform vec4 uCaveBox; uniform vec2 uCaveY;
+bool caveCut(){
+  if (uCaveN < 0.5) return false;
+  if (vWPos.x < uCaveBox.x || vWPos.x > uCaveBox.z || vWPos.z < uCaveBox.y || vWPos.z > uCaveBox.w) return false;
+  if (vWPos.y < uCaveY.x || vWPos.y > uCaveY.y) return false;
+  for (int i = 0; i < 128; i++) {
+    if (float(i) >= uCaveN) break;
+    vec4 a = uCaveA[i];
+    vec4 b = uCaveB[i];
+    float along = (vWPos.x - a.x) * b.x + (vWPos.z - a.z) * b.y;
+    if (along < -0.22 || along > b.z + 0.18) continue;
+    float side = (vWPos.x - a.x) * (-b.y) + (vWPos.z - a.z) * b.x;
+    float dy = vWPos.y - a.y;
+    float rr = a.w + 0.12;
+    if (side * side + dy * dy < rr * rr) return true;
+  }
+  return false;
+}
 ${fragPars}
 float h21(vec2 p){ p = fract(p*vec2(123.34, 456.21)); p += dot(p, p+45.32); return fract(p.x*p.y); }
 float vnz(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f); return mix(mix(h21(i),h21(i+vec2(1,0)),f.x), mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x), f.y); }
@@ -471,6 +520,7 @@ vec3 rockTri(vec3 n){
 }
 float rockMix(){ float n = h21(floor(vWPos.xz*0.5))*0.0; return smoothstep(0.80, 0.60, vBaseNY + n); } // rock only on steep ground, never on walls dug in the snow
 `)
+      .replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\nif (caveCut()) discard;')
       .replace('#include <map_fragment>', `
 vec2 uvS = vWPos.xz / 2.6;
 vec2 uvT = vWPos.xz / 2.2 + 0.19;
@@ -569,7 +619,7 @@ if (gRough > 0.0) {
 }
 `);
   };
-  mat.customProgramCacheKey = () => 'terrain4_' + vtx.length + '_' + fragNormal.length;
+  mat.customProgramCacheKey = () => 'terrain5cave_' + vtx.length + '_' + fragNormal.length;
   return mat;
 }
 

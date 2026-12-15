@@ -2,9 +2,10 @@
 import * as THREE from 'three';
 import { G, notify } from './state';
 import { heightAt, POI, PLAY, MAPK, normalAt, floorAt, snowThick } from './terrain';
+import { caveGround } from './caves';
 import { applyFit, dominantClip, ENEMY_AXE_ANIMS, ENEMY_RIFLE_ANIMS } from './gear';
 import { spawnChar, gltfs, clips, Anim, findBone } from './models';
-import { resolve, blocked, query } from './collide';
+import { resolve, blocked, query, moveCircle } from './collide';
 import { bloodDrop, bloodPool } from './blood';
 import { angleDiff, clamp, mulberry32 } from './util';
 import { sfx } from './audio';
@@ -12,6 +13,7 @@ import { fires } from './entities';
 import { spots } from './world';
 import { stamp, tossClumps } from './snowlayer';
 import { buildWolf, armWolf, stepWolf, directPack, noteWolfDeath, noteWolfHit, dropWolf } from './wolf';
+import { faunaSuspended } from './blizzard';
 const R = mulberry32(31);
 export const ACFG: Record<string, any> = {
 	rabbit: {
@@ -237,14 +239,64 @@ export function spawnWolfPack(px, pz) {
 	sfx.howl(1.5);
 	notify("Ululati vicini... un branco di lupi ti ha fiutato.", "bad");
 }
+const _fr = new THREE.Frustum();
+const _fm = new THREE.Matrix4();
+const _fp = new THREE.Vector3();
+let _frOn = false;
+function frameFrustum() {
+	const cam = G.camera;
+	_frOn = !!cam;
+	if (!cam) return;
+	_fm.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+	_fr.setFromProjectionMatrix(_fm);
+}
+function offCamera(a) {
+	if (!_frOn) return false;
+	_fp.set(a.pos.x, a.pos.y + 1, a.pos.z);
+	return !_fr.containsPoint(_fp);
+}
+function parkStorm(a) {
+	a.stormHide = true;
+	a.stormRun = true;
+	a.obj.visible = false;
+	if (a.col) a.col.active = false;
+}
+function wakeStorm(a) {
+	a.stormHide = false;
+	a.stormRun = false;
+	a.obj.visible = true;
+	a.pos.x = a.home.x;
+	a.pos.z = a.home.z;
+	a.pos.y = caveGround(a.pos.x, a.pos.z) ?? heightAt(a.pos.x, a.pos.z);
+	a.state = "idle";
+	a.timer = 2 + R() * 2;
+	a.speed = 0;
+	a.atk = undefined;
+	if (a.col) { a.col.active = true; moveCircle(a.col, a.pos.x, a.pos.z); }
+}
+function releaseStorm(a) {
+	a.stormRun = false;
+	if (a.dead) return;
+	a.state = "idle";
+	a.timer = 1.4 + R() * 2;
+	a.speed = 0;
+	a.atk = undefined;
+}
 /** shared AI for animals; player is passed as target */
 export function updateAnimals(dt, player) {
+	frameFrustum();
 	directPack(dt, animals, { pos: player.pos, heading: player.heading, torch: !!player.torch, inCar: !!player.inCar });
 	for (let i = animals.length - 1; i >= 0; i--) {
 		const a = animals[i];
 		const c = ACFG[a.type];
 		const dx = player.pos.x - a.pos.x, dz = player.pos.z - a.pos.z;
 		const dist = Math.hypot(dx, dz);
+		const storm = faunaSuspended();
+		if (a.stormHide && !a.dead) {
+			if (storm) { a.obj.visible = false; if (a.col) a.col.active = false; continue; }
+			wakeStorm(a);
+		}
+		if (!storm && a.stormRun && !a.dead) releaseStorm(a);
 		if (a.anim) a.anim.update(dt * (a.dead ? 0 : 1));
 		if (a.dead) {
 			a.timer += dt;
@@ -256,11 +308,11 @@ export function updateAnimals(dt, player) {
 			if (a.harvested || a.timer > 400 && dist > 60) removeAnimal(a);
 			continue;
 		}
-		if (dist > 140 && a.type === "wolf" && !a.tag) {
+		if (!storm && dist > 140 && a.type === "wolf" && !a.tag) {
 			removeAnimal(a);
 			continue;
 		}
-		if (dist > 170) continue;
+		if (dist > 170 && !storm) continue;
 		if (a.bleed && a.bleed > 0) {
 			a.hp -= a.bleed * dt;
 			a.dripT = (a.dripT ?? 0) - dt;
@@ -278,6 +330,7 @@ export function updateAnimals(dt, player) {
 		a.scared -= dt;
 		a.hitFlash -= dt;
 		if (a.wanim) {
+			if (storm) { a.stormRun = true; a.state = "flee"; a.timer = 1e6; a.atk = undefined; }
 			stepWolf(a, dt, {
 				pos: player.pos,
 				inCar: !!player.inCar,
@@ -286,13 +339,21 @@ export function updateAnimals(dt, player) {
 				hurt: player.hurt,
 				dmg: c.dmg
 			}, dist, dx, dz, !!(player.torch || fireNear(player.pos.x, player.pos.z, 8)), animals);
+			if (storm && (offCamera(a) || dist > 96)) parkStorm(a);
 			continue;
 		}
 		const fireRepel = player.torch || fireNear(player.pos.x, player.pos.z, 7);
 		let want = 0;
 		let tx = a.tx, tz = a.tz;
 		const sees = dist < (player.noise > .5 ? 1.6 : 1) * (c.flee || c.aggro);
-		switch (a.type) {
+		if (storm) {
+			tx = a.pos.x - dx * 4;
+			tz = a.pos.z - dz * 4;
+			want = Math.max(4.5, c.run || 4);
+			a.stormRun = true;
+			a.state = "flee";
+			a.timer = 1e6;
+		} else switch (a.type) {
 			case "rabbit":
 			case "deer": {
 				if (a.state !== "flee" && sees && !player.inCar) {
@@ -484,13 +545,16 @@ export function updateAnimals(dt, player) {
 		a.pos.x = p.x;
 		a.pos.z = p.z;
 		const hop = a.type === "rabbit" && a.speed > .5 ? Math.abs(Math.sin(G.t * 12 + i)) * .25 : 0;
-		a.pos.y = heightAt(a.pos.x, a.pos.z) + hop;
+		a.pos.y = (caveGround(a.pos.x, a.pos.z) ?? heightAt(a.pos.x, a.pos.z)) + hop;
+		if (storm && (offCamera(a) || dist > 96)) parkStorm(a);
 		a.obj.rotation.y = a.heading;
 		const n = normalAt(a.pos.x, a.pos.z);
 		a.obj.rotation.x = clamp(-(n.z * Math.cos(a.heading) + n.x * Math.sin(a.heading)) * .8, -.4, .4) * 0 + (a.type === "rabbit" && a.speed > .5 ? -Math.sin(G.t * 12 + i) * .2 : 0);
 		if (a.anim) {
-			if (a.speed > .15) a.anim.play("Walk", .25, Math.max(.6, a.speed / c.base));
-			else a.anim.play("Idle", .3, 1);
+			if (a.speed > .15) {
+				const rate = a.speed / (c.base || 1);
+				a.anim.play("Walk", .25, storm ? Math.min(2.4, Math.max(1.35, rate)) : Math.max(.6, rate));
+			} else a.anim.play("Idle", .3, 1);
 		}
 		// tracks
 		a.stepD += Math.hypot(a.pos.x - px, a.pos.z - pz);

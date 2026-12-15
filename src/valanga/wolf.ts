@@ -3,6 +3,7 @@ import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { G } from './state';
 import { gltfs } from './models';
 import { heightAt, normalAt, PLAY, snowThick } from './terrain';
+import { caveGround } from './caves';
 import { addCircle, moveCircle, resolve } from './collide';
 import { angleDiff, clamp } from './util';
 import { sfx } from './audio';
@@ -10,6 +11,7 @@ import { stampOval, trailAt, tossClumps } from './snowlayer';
 import { fires, type Fire } from './entities';
 import { gameDelta } from './time';
 import type { Animal } from './actors';
+import { faunaSuspended } from './blizzard';
 
 /** feet of the Meshy wolf sit at about y = -0.65; the rig faces +Z and is 1.89 long */
 const FOOT = 0.65;
@@ -228,6 +230,10 @@ function orderLeave(all: Animal[], camp: Camp) {
 let campHeld = false;
 /** one wolf at a time, and never during the shared cooldown. A wolf behind the player stalks instead of pouncing. */
 export function directPack(dt: number, all: Animal[], focus: { pos: THREE.Vector3; heading: number; torch: boolean; inCar: boolean }) {
+  if (faunaSuspended()) {
+    if (packAttack) release(packAttack, false);
+    return;
+  }
   ringSpin += dt * 0.21;
   if (packCd > 0) packCd -= dt;
   if (huntBan > 0) huntBan = Math.max(0, huntBan - gameDelta(dt));
@@ -380,7 +386,12 @@ export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: 
   const { dot } = facingDot(a, focus);
   const camp = huntBan > 0 ? null : activeCamp(focus.pos.x, focus.pos.z);
   const pit = fireShelter(a.pos.x, a.pos.z);
-  if (focus.inCar && !inAir(a)) {
+  if (faunaSuspended()) {
+    if (packAttack === a) release(a, false);
+    a.state = 'flee';
+    a.timer = 1e6;
+    a.atk = undefined;
+  } else if (focus.inCar && !inAir(a)) {
     if (a.state === 'attack' || a.state === 'stalk' || a.state === 'leap') release(a, attackCd());
     a.state = 'flee'; a.timer = Math.max(a.timer, 0.35); a.atk = undefined;
   } else if (a.state === 'LEAVE_CAMP') {
@@ -595,7 +606,7 @@ export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: 
   a.pos.x = p.x; a.pos.z = p.z;
   if (a.col) { a.col.active = true; moveCircle(a.col, a.pos.x, a.pos.z); }
   const lift = a.state === 'leap' ? arc : a.state === 'jump' ? Math.sin(Math.min(1, (a.hop ?? 0) / 1.15) * Math.PI) * 0.9 : 0;
-  a.pos.y = heightAt(a.pos.x, a.pos.z) + lift;
+  a.pos.y = (caveGround(a.pos.x, a.pos.z) ?? heightAt(a.pos.x, a.pos.z)) + lift;
   const n = normalAt(a.pos.x, a.pos.z);
   a.obj.rotation.z = 0;
   a.obj.rotation.y = a.heading;

@@ -45,7 +45,11 @@ export function initInput(canvas: HTMLElement) {
   canvas.addEventListener('pointerdown', (e) => {
     if (e.pointerType !== 'mouse') return;
     sync(e);
-    if (e.button === 2) { e.preventDefault(); return; }
+    if (e.button === 2) {
+      e.preventDefault();
+      if (!editorOn() && !overUi(e.target)) press('rclick');
+      return;
+    }
   });
   window.addEventListener('pointerdown', (e) => { if (!e.pointerType || e.pointerType === 'mouse') aimFire(e); });
   window.addEventListener('pointerup', (e) => { sync(e); });

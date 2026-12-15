@@ -11,6 +11,7 @@ import { ITEMS, RECIPES, carrySize } from './items';
 import { felled, buildings, setCutaway, treeAssets } from './world';
 import { pickups, removePickup, logs, spawnLog, containers, fires, spawnFire, shelters, spawnShelter, snares, spawnSnare, spawnPickup } from './entities';
 import { animals, damageAnimal, ACFG, raiders, damageRaider, alertRaiders, breath, spawnWolfPack, rollZone, lineClear } from './actors';
+import { faunaSuspended, blizzardLocksWeather } from './blizzard';
 import { bloodDrop } from './blood';
 import { floorAt } from './terrain';
 import { car, driveCar, carReady, setLights, carIdle, layoutLogs, distToCarEdge, distToBed, BED_REACH, isTestDrive, releaseBedCrate, pushOutOfCar } from './vehicle';
@@ -24,9 +25,11 @@ import { hookLog, unhookRope, rope, ropeKind } from './rope';
 import { props, takeProp, removeProp, placeKey, takenPlaces } from './custom';
 import { stampOval, trailAt, surfaceY, focusSnow, tossClumps } from './snowlayer';
 import { snowThick } from './terrain';
-import { buildBusy, updateBuild, buildPrimary, buildSecondary, startHutPlacing, hutFire, huts, hutDist } from './build';
+import { buildBusy, updateBuild, buildPrimary, buildSecondary, startHutPlacing, hutFire } from './build';
+import { firePlacing, startFirePlacing, updateFirePlace } from './fireplace';
 import { pushOutOfWalls, deckAt, pushOutOfFills } from './rockwall';
 import { beginGateFrame, pushGateBody, holdGateBody } from './gate';
+import { caveOpen, caveSettle } from './caves';
 import { climbMode, offerFace, offerCrest, offerDown, climbStart, climbDrop, updateClimb, takeClimbFall, edgeDrop } from './climb';
 import { clipBuildingMove, buildingWalkY } from './buildings';
 import { cookBusy, beginCook, pressCook, cookHint } from './cook';
@@ -580,21 +583,25 @@ export function craft(r) {
 	if (r.out && G.inv.freeSpot(r.out[0]) === null && !G.inv.items.some((i) => i.id === r.out[0] && i.n < ITEMS[i.id].stack)) {}
 	if (r.special === "hut") return startHutPlacing();
 	if (r.special === "firegame") {
-		const fx0 = P.pos.x + Math.sin(P.heading) * 1.6, fz0 = P.pos.z + Math.cos(P.heading) * 1.6;
-		if (huts.some((h) => hutDist(h, fx0, fz0) < .6)) {
-			notify("Accendi il fuoco fuori dalla baracca, vicino all'ingresso.", "bad");
+		if (blizzardLocksWeather()) {
+			notify("Non puoi accendere il falò durante la Bufera", "bad");
 			return false;
 		}
-		startFireGame(r.needs, fx0, fz0, () => {
-			spawnFire(fx0, fz0);
-			sfx.ignite();
-			if (!G.flags.fire) {
-				G.flags.fire = true;
-				notify("Il falò arde. Avvicinati per scaldarti.", "good");
-				tesana.gameplay.checkpoint({ levelId: "valle" });
-			}
+		for (const k in r.needs) if (G.inv.count(k) < r.needs[k]) {
+			notify("Ti mancano i materiali.", "bad");
+			return false;
+		}
+		return startFirePlacing(r.needs, (x, z) => {
+			startFireGame(r.needs, x, z, () => {
+				spawnFire(x, z);
+				sfx.ignite();
+				if (!G.flags.fire) {
+					G.flags.fire = true;
+					notify("Il falò arde. Avvicinati per scaldarti.", "good");
+					tesana.gameplay.checkpoint({ levelId: "valle" });
+				}
+			});
 		});
-		return true;
 	}
 	if (r.id === "cook") {
 		const f = nearFireObj();
@@ -914,6 +921,10 @@ function findInteraction() {
 				label: "Riaccendi il fuoco (rametto + pietra)",
 				d: score(f.pos.x, f.pos.z) + .3,
 				run: () => {
+					if (blizzardLocksWeather()) {
+						notify("Non puoi accendere il falò durante la Bufera", "bad");
+						return;
+					}
 					if (!G.inv.count("stone") || !G.inv.count("stick")) {
 						notify("Servono un rametto secco e una pietra.", "bad");
 						return;
@@ -1885,6 +1896,7 @@ function wakeSnow() {
 	}
 }
 export function updatePlayer(dt) {
+	if (!firePlacing()) take("rclick");
 	tickCrate(dt);
 	const st = G.stats;
 	P.anim.update(dt);
@@ -1937,7 +1949,8 @@ export function updatePlayer(dt) {
 		// effective snow: following an already-carved trench is easier
 		// measured just ahead of the body: the snow you are about to push through (your own trench is behind you)
 		const ahx = P.pos.x + Math.sin(P.heading) * .5, ahz = P.pos.z + Math.cos(P.heading) * .5;
-		const eff = snowThick(ahx, ahz) * (1 - trailAt(ahx, ahz) * .85);
+		const inCave = caveOpen(P.pos.x, P.pos.y, P.pos.z);
+		const eff = inCave ? 0 : snowThick(ahx, ahz) * (1 - trailAt(ahx, ahz) * .85);
 		G.snowEff = eff;
 		// ankle-deep snow slows a little; a drift over the knees turns walking into wading
 		const deepK = Math.max(.3, 1.1 - Math.min(eff, .38) * 1.35 - Math.max(0, eff - .38) * .9);
@@ -1962,7 +1975,7 @@ export function updatePlayer(dt) {
 		const wadeK = wd > 1.15 ? .26 : wd > .75 ? .4 : wd > .32 ? .62 : 1;
 		let target = uiBlock || P.lock > .05 ? 0 : len * (sprint ? 5.4 : 2.9) * carryK * deepK * tired * wadeK;
 		P.aimHold = Math.max(0, P.aimHold - dt);
-		const aiming = !uiBlock && !P.inCar && !pointerBlocked() && (inp.mouse.right || P.aimHold > 0);
+		const aiming = !firePlacing() && !uiBlock && !P.inCar && !pointerBlocked() && (inp.mouse.right || P.aimHold > 0);
 		P.aiming = aiming;
 		if (!pointerBlocked()) P.aimYaw = aimYawNow();
 		if (aiming) {
@@ -2054,7 +2067,8 @@ export function updatePlayer(dt) {
 			const onDeck = deckHere !== null && P.pos.y - deckHere < 1.15 && deckHere - P.pos.y < 0.45;
 			const leftDeck = onDeck && (stand === null || stand < deckHere - 2.2);
 			const leftRock = !onDeck && P.pos.y - yThere > 2.2 && yHere - yThere > 2.2 && Math.abs(P.pos.y - yHere) < 1.35;
-			if ((leftDeck && deckHere - yThere > 2.2) || leftRock) {
+			const intoHole = caveOpen(p.x, P.pos.y, p.z);
+			if ((leftDeck && deckHere - yThere > 2.2) || (leftRock && !intoHole)) {
 				const dx = (p.x - ox) / stepLen, dz = (p.z - oz) / stepLen;
 				lipHold += dt;
 				if (lipHold >= 0.55) {
@@ -2071,7 +2085,7 @@ export function updatePlayer(dt) {
 				}
 			} else lipHold = 0;
 		} else lipHold = 0;
-		if (!ledge && !(stand !== null && stand > heightAt(p.x, p.z) + 0.25) && sculptWall(p.x, p.z) && !(sculptWall(ox, oz) && liftAt(p.x, p.z) < liftAt(ox, oz) - 0.02)) {
+		if (!ledge && !caveOpen(p.x, P.pos.y, p.z) && !(stand !== null && stand > heightAt(p.x, p.z) + 0.25) && sculptWall(p.x, p.z) && !(sculptWall(ox, oz) && liftAt(p.x, p.z) < liftAt(ox, oz) - 0.02)) {
 			p.x = ox;
 			p.z = oz;
 		}
@@ -2101,7 +2115,9 @@ export function updatePlayer(dt) {
 			const deck = buildingWalkY(P.pos.x, P.pos.y, P.pos.z);
 			const slabRaw = deckAt(P.pos.x, P.pos.z);
 			const slab = slabRaw !== null && slabRaw <= P.pos.y + 0.7 ? slabRaw : null;
-			const ground = heightAt(P.pos.x, P.pos.z);
+			const dug = caveSettle(P.pos.x, P.pos.y, P.pos.z, 0.32);
+			if (dug.inside) { P.pos.x = dug.x; P.pos.z = dug.z; }
+			const ground = dug.inside ? dug.floor : heightAt(P.pos.x, P.pos.z);
 			const floor = floorAt(P.pos.x, P.pos.z);
 			const support = Math.max(ground, floor, deck ?? -1e9, slab ?? -1e9);
 			const surf = waterSurface(P.pos.x, P.pos.z);
@@ -2246,6 +2262,29 @@ export function updatePlayer(dt) {
 		take("interact");
 		take("attack");
 		take("unhook");
+		take("build");
+	} else if (firePlacing()) {
+		let click = null;
+		if (uiBlock) {
+			take("attack");
+			take("rclick");
+			take("interact");
+		} else {
+			const place = take("interact") || (!pointerBlocked() && take("attack"));
+			const cancel = !pointerBlocked() && take("rclick");
+			take("attack");
+			take("rclick");
+			if (place) click = "left";
+			else if (cancel) click = "right";
+		}
+		const fp = updateFirePlace(click);
+		if (!uiBlock) {
+			P.prompt = fp.prompt;
+			P.prompt2 = fp.prompt2;
+		}
+		take("torch");
+		take("axe");
+		take("rifle");
 		take("build");
 	} else if (!uiBlock && buildBusy()) {
 		// choosing where a hut goes, or hammering it
@@ -2396,7 +2435,7 @@ export function updatePlayer(dt) {
 	if (P.wolfT <= 0) {
 		P.wolfT = 80 + Math.random() * 70;
 		const wolves = animals.filter((a) => a.type === "wolf" && !a.dead && a.pos.distanceTo(P.pos) < 90).length;
-		if (wolves < 2 && !G.insideB && !P.inCar) spawnWolfPack(P.pos.x, P.pos.z);
+		if (G.day >= 1 && !faunaSuspended() && wolves < 2 && !G.insideB && !P.inCar) spawnWolfPack(P.pos.x, P.pos.z);
 	}
 	// car lights
 	setLights(P.inCar && car.running, night ? 1 : 0, G.weather.fog);

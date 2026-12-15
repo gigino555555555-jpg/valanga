@@ -10,7 +10,9 @@ import { beginRoad, extendRoad, endRoad, eraseRoads, undoRoad, clearRoads, ROAD_
 import { repaintMinimap } from './minimap';
 import { addWall, removeWall, syncWall, wallAxes } from './rockwall';
 import { addGate, removeGate, syncGate, setGateEditor, gateObject } from './gate';
+import { addShelter, removeShelter, syncShelter, setShelterEditor, shelterObject } from './shelter';
 import { beginSculpt, extendSculpt, endSculpt, undoSculpt, clearSculpt, SHAPES, onSculptChanged, brushOutline } from './terraform';
+import { beginCave, extendCave, endCave, undoCave, clearCaves, caveFace, caveCount } from './caves';
 import { beginSnow, extendSnow, endSnow, undoSnow, clearSnow, snowOutline, snowStrokeNow, SNOW_SHAPES } from './snowpaint';
 import { beginGrass, extendGrass, endGrass, undoGrass, clearGrass } from './grass';
 import { props, Prop, spawnProp, removeProp, refreshCol, saveLocal, dropLocal, readLocal, forgetTemplates, LOOT_NAMES, syncPropRole, wantsContainer, bindCratePhysics } from './custom';
@@ -20,7 +22,7 @@ import { BUILDING_GROUPS, BUILDING_LIB, attachExplorable, detachExplorable, refr
 import { surfaceY } from './snowlayer';
 import { addCircle, moveCircle, addBox } from './collide';
 import { inp } from './input';
-import { level, adopt, snapshot, readStore, writeStore, PRESET_KEYS, PresetKey, LightPreset, defaultLight, defaultPost, PostLook, TreeEdit, TreeAdd, PropEdit, PropAdd, ModelDef, ModelPlace, defaultOpts, EntPlace, EntKind, ENT_KINDS, defaultPackFit, RIFLE_BONES, ARM_BONES, TORSO_BONES, cargoScale, BED_LOGS, BED_CRATES, type VehicleSpawn, type RockWall, type GateWall, type FixtureEdit } from './leveldata';
+import { level, adopt, snapshot, readStore, writeStore, PRESET_KEYS, PresetKey, LightPreset, defaultLight, defaultPost, PostLook, TreeEdit, TreeAdd, PropEdit, PropAdd, ModelDef, ModelPlace, defaultOpts, EntPlace, EntKind, ENT_KINDS, defaultPackFit, RIFLE_BONES, ARM_BONES, TORSO_BONES, cargoScale, BED_LOGS, BED_CRATES, type VehicleSpawn, type RockWall, type GateWall, type ShelterZone, type FixtureEdit } from './leveldata';
 import { P, poseIdleForPack, setPackEditing, setPackPreview, touchPack, commitPackFit, movePackBone, applyPackFit, exitCar, seatForVehicleTest, giveItem, setHeld, setRifleEditing, setRiflePreview, showRifleClip, stepRifleEditor, rememberRifleGrip, commitRifleGrips, readRifleGrip, moveRifleBone, resetRifleGrip, rifleEditorClip, setRiflePaused, rememberArmBone, clearArmPose, setArmFreeze, armFreezeState, releaseEditorWeapon, riflePreviewOn, poseYawDeg, setPoseYaw } from './player';
 import { fitWeapon, fitAnim, useFit, placeEnemy, clearEnemy, copyCurrentPose, pasteCurrentPose, resetAnimPose } from './fitbridge';
 import { clipNames } from './gear';
@@ -168,9 +170,9 @@ function shot(name: string, read: (m: THREE.Matrix4) => THREE.Matrix4, gy: (x: n
 }
 const clipId = () => Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36);
 interface Item {
-  kind: 'tree' | 'log' | 'stump' | 'rock' | 'bush' | 'grass' | 'model' | 'ent' | 'axe' | 'wall' | 'gate' | 'site' | 'crate' | 'fire' | 'pickup';
+  kind: 'tree' | 'log' | 'stump' | 'rock' | 'bush' | 'grass' | 'model' | 'ent' | 'axe' | 'wall' | 'gate' | 'shelter' | 'site' | 'crate' | 'fire' | 'pickup';
   name: string; r0: number; // ring size per metre of scale
-  tree?: Tree; note?: string; ent?: EntPlace; wall?: RockWall; gate?: GateWall; model?: Prop; site?: MapSite; crate?: Container; fire?: Fire; pick?: Pickup; done?: () => void;
+  tree?: Tree; note?: string; ent?: EntPlace; wall?: RockWall; gate?: GateWall; shelter?: ShelterZone; model?: Prop; site?: MapSite; crate?: Container; fire?: Fire; pick?: Pickup; done?: () => void;
   get(m: THREE.Matrix4): THREE.Matrix4; set(m: THREE.Matrix4): void; record(): void; del(): void; gy(x: number, z: number): number;
   /** snapshot as it is now. spawn builds a new one on the matrix it is given. */
   copy(): PlaceClip;
@@ -315,6 +317,37 @@ const gateItem = (g: GateWall): Item => ({
     born.msgOn = !!g.msgOn;
     born.msg = g.msg || '';
     const it = gateItem(born);
+    it.set(m);
+    return it;
+  }),
+});
+const shelterItem = (s: ShelterZone): Item => ({
+  kind: 'shelter', name: 'Zona riparo', shelter: s, r0: Math.max(1, s.w * 0.15),
+  note: 'Si vede solo nell\'editor. In partita è invisibile. Le spunte valgono solo per questa zona e restano con Salva il mondo.',
+  get: (m) => m.compose(_p.set(s.x, s.y, s.z), _q.setFromEuler(new THREE.Euler(s.rx || 0, s.yaw || 0, s.rz || 0, 'YXZ')), _s.set(s.w, s.h, Math.max(0.8, s.d))),
+  set: (m) => {
+    m.decompose(_p, _q, _s);
+    s.x = +_p.x.toFixed(2); s.y = +_p.y.toFixed(2); s.z = +_p.z.toFixed(2);
+    const e = new THREE.Euler().setFromQuaternion(_q, 'YXZ');
+    s.rx = +e.x.toFixed(4); s.yaw = +e.y.toFixed(4); s.rz = +e.z.toFixed(4);
+    s.w = Math.max(0.8, Math.min(80, +Math.abs(_s.x).toFixed(2)));
+    s.h = Math.max(0.8, Math.min(40, +Math.abs(_s.y).toFixed(2)));
+    s.d = Math.max(0.8, Math.min(80, +Math.abs(_s.z).toFixed(2)));
+    proxy.quaternion.copy(_q);
+    proxy.position.set(s.x, s.y, s.z);
+    proxy.scale.set(s.w, s.h, s.d);
+    syncShelter(s);
+    renderShelterPanel();
+  },
+  record: () => {},
+  del: () => { removeShelter(s); renderShelterPanel(); },
+  gy: (x, z) => placeGround(x, z),
+  copy: () => shot('Zona riparo', (m) => m.compose(_p.set(s.x, s.y, s.z), _q.setFromEuler(new THREE.Euler(s.rx || 0, s.yaw || 0, s.rz || 0, 'YXZ')), _s.set(s.w, s.h, Math.max(0.8, s.d))), (x, z) => placeGround(x, z), (m) => {
+    m.decompose(_p, _q, _s);
+    const born = addShelter(_p.x, _p.z, 0, Math.max(0.8, Math.abs(_s.x)), Math.max(0.8, Math.abs(_s.y)), Math.max(0.8, Math.abs(_s.z)));
+    born.cave = !!s.cave; born.storm = s.storm !== false; born.tempOn = !!s.tempOn; born.temp = s.temp || 0;
+    born.stamOn = !!s.stamOn; born.stam = s.stam || 0; born.hpOn = !!s.hpOn; born.hp = s.hp || 0; born.zoom = !!s.zoom;
+    const it = shelterItem(born);
     it.set(m);
     return it;
   }),
@@ -787,6 +820,7 @@ export function toggle(force?: boolean) {
   if (on === dbg.on) return;
   dbg.on = on;
   setGateEditor(on);
+  setShelterEditor(on);
   showHelpers(on);
   document.body.classList.toggle('dbg-on', on);
   root.style.display = on ? 'flex' : 'none';
@@ -872,7 +906,7 @@ const keys = new Set<string>();
 function typing(e: Event) { const t = e.target as HTMLElement; return t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA'); }
 /** placing objects: map, models, buildings, entities. Not paint tools, light, or gear. */
 function mapPlace() {
-  return mainTab === 'map' || mainTab === 'models' || mainTab === 'buildings' || mainTab === 'ents' || mainTab === 'gates';
+  return mainTab === 'map' || mainTab === 'models' || mainTab === 'buildings' || mainTab === 'ents' || mainTab === 'gates' || mainTab === 'shelter';
 }
 let clip: PlaceClip | null = null;
 let lastPaste: THREE.Matrix4 | null = null;
@@ -927,7 +961,7 @@ function onKey(e: KeyboardEvent) {
   if (typing(e)) { e.stopPropagation(); return; }
   e.stopPropagation(); // the game does not see keys while editing
   if (e.code === 'Escape') { if (sel) select(null); else toggle(false); return; }
-  if (roadMode() && e.code === 'KeyZ' && (e.ctrlKey || e.metaKey)) { if (sculptMode() ? (snowTool ? undoSnow() : undoSculpt()) : grassMode() ? undoGrass() : undoRoad()) markDirty(); return; }
+  if (roadMode() && e.code === 'KeyZ' && (e.ctrlKey || e.metaKey)) { if (sculptMode() ? (snowTool ? undoSnow() : caveTool ? undoCave() : undoSculpt()) : grassMode() ? undoGrass() : undoRoad()) markDirty(); return; }
   if (mapPlace() && (e.ctrlKey || e.metaKey) && !e.altKey && (e.code === 'KeyC' || e.code === 'KeyV')) {
     e.preventDefault();
     if (e.repeat) return;
@@ -986,6 +1020,8 @@ const roadMode = () => dbg.on && (mainTab === 'roads' || mainTab === 'sculpt' ||
 const sculptMode = () => dbg.on && mainTab === 'sculpt';
 const grassMode = () => dbg.on && mainTab === 'grass';
 const sc = { s: 0, r: 8, h: 6 };
+const cv = { r: 3.5, d: 8 };
+let caveTool = false;
 const sn = { sh: 0, w: 2.5, h: 0.45, erase: false };
 const gr = { r: 5, d: 0.55, sc: 1, erase: false };
 const wallSz = { w: 8, h: 6 };
@@ -1008,6 +1044,27 @@ function moveCursor(cx: number, cy: number, shift = false) {
     snowOutline(sn.sh, sn.w, g.x, g.z, pos.count, (i, x, z) => pos.setXYZ(i, x, heightAt(x, z) + snowThick(x, z) + 0.16, z), live ?? undefined);
     pos.needsUpdate = true; cursor.geometry.computeBoundingSphere();
     (cursor.material as THREE.LineBasicMaterial).color.set(erase ? 0xff6644 : 0xd7e8ff);
+    return;
+  }
+  if (sculptMode() && caveTool) {
+    const face = caveFace(g.x, g.z);
+    const R = cv.r;
+    if (!face) {
+      for (let i = 0; i < pos.count; i++) {
+        const a = (i / pos.count) * Math.PI * 2;
+        pos.setXYZ(i, g.x + Math.cos(a) * R, heightAt(g.x + Math.cos(a) * R, g.z + Math.sin(a) * R) + 0.25, g.z + Math.sin(a) * R);
+      }
+      (cursor.material as THREE.LineBasicMaterial).color.set(0xff4455);
+    } else {
+      const sx = -face.iz, sz = face.ix;
+      for (let i = 0; i < pos.count; i++) {
+        const a = (i / pos.count) * Math.PI * 2;
+        const c = Math.cos(a), s = Math.sin(a);
+        pos.setXYZ(i, face.x + face.nx * 0.18 + sx * c * R, face.y + s * R, face.z + face.nz * 0.18 + sz * c * R);
+      }
+      (cursor.material as THREE.LineBasicMaterial).color.set(0xe8a060);
+    }
+    pos.needsUpdate = true; cursor.geometry.computeBoundingSphere();
     return;
   }
   if (sculptMode()) {
@@ -1033,6 +1090,12 @@ function paintAt(cx: number, cy: number, first: boolean, shift = false) {
     if (live && live.e !== (erase ? 1 : 0)) { endSnow(); first = true; }
     if (!snowStrokeNow()) first = true;
     if (first) beginSnow(sn.sh, sn.w, sn.h, erase, g.x, g.z); else extendSnow(g.x, g.z);
+    markDirty(); return;
+  }
+  if (sculptMode() && caveTool) {
+    if (first) {
+      if (!beginCave(g.x, g.z, cv.r, cv.d)) { status(caveCount() >= 128 ? 'Non entrano altre grotte.' : 'La grotta si appoggia solo alla facciata di una montagna fatta col pennello.', true); return; }
+    } else extendCave(g.x, g.z, cv.r, cv.d);
     markDirty(); return;
   }
   if (sculptMode()) { if (first) beginSculpt(sc.s, sc.r, sc.h, dbg.yaw, g.x, g.z); else extendSculpt(g.x, g.z); markDirty(); return; }
@@ -1070,13 +1133,18 @@ function onMove(e: PointerEvent) {
 function onUp(e: PointerEvent) {
   if (!dbg.on || !down) return;
   const d = down; down = null;
-  if (d.paint) { if (sculptMode() && snowTool) endSnow(); else if (sculptMode()) endSculpt(); else if (grassMode()) endGrass(); else if (road.tool === 'draw') endRoad(); return; }
+  if (d.paint) { if (sculptMode() && snowTool) endSnow(); else if (sculptMode() && caveTool) endCave(); else if (sculptMode()) endSculpt(); else if (grassMode()) endGrass(); else if (road.tool === 'draw') endRoad(); return; }
   if (d.gizmo || d.moved || d.b !== 0 || e.target !== dom) return;
   if (mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy') return;
   pick(e.clientX, e.clientY);
   if (mainTab === 'gates' && sel?.kind !== 'gate') {
     const g = groundAt(e.clientX, e.clientY);
     if (g) placeInvisible(g.x, g.z);
+    return;
+  }
+  if (mainTab === 'shelter' && sel?.kind !== 'shelter') {
+    const g = groundAt(e.clientX, e.clientY);
+    if (g) placeShelter(g.x, g.z);
     return;
   }
   if (sculptMode() && (wallTool || deckTool) && sel?.kind !== 'wall') {
@@ -1104,6 +1172,7 @@ function meshPick(cx: number, cy: number): { dist: number; mk: () => Item } | nu
   for (const f of fires) if (f.editId && f.fuel > 0 && f.obj.visible) add(f.obj, () => fireItem(f));
   for (const p of pickups) if (p.editId && p.obj.visible) add(p.obj, () => pickupItem(p));
   for (const g of level.gates ?? []) add(gateObject(g), () => gateItem(g));
+  for (const s of level.shelters ?? []) add(shelterObject(s), () => shelterItem(s));
   for (const pr of props) if (pr.obj.visible) add(pr.obj, () => modelItem(pr));
   for (const e of level.ents) add(liveOf(e)?.house?.b.group, () => entItem(e));
   if (!roots.length) return null;
@@ -1204,7 +1273,7 @@ function select(it: Item | null) {
   if (it) {
     it.get(_m).decompose(proxy.position, proxy.quaternion, proxy.scale);
     tc.attach(proxy);
-    if (it.kind === 'wall' || it.kind === 'gate') { const uni = root.querySelector('#dz-uni') as HTMLInputElement | null; if (uni) uni.checked = false; }
+    if (it.kind === 'wall' || it.kind === 'gate' || it.kind === 'shelter') { const uni = root.querySelector('#dz-uni') as HTMLInputElement | null; if (uni) uni.checked = false; }
   } else if (packGizmo && P.pack) tc.attach(P.pack);
   else if (rifleGizmo) { const w = fitWeapon(); if (w) tc.attach(w); else tc.detach(); }
   else if (bedOn && bedGhost) tc.attach(bedGhost);
@@ -1219,6 +1288,7 @@ function select(it: Item | null) {
   renderEntOpts();
   if (it?.ent && mainTab !== 'ents') (root.querySelector('.dz-tabs button[data-t=ents]') as HTMLElement).click();
   if (it?.gate && mainTab !== 'gates') (root.querySelector('.dz-tabs button[data-t=gates]') as HTMLElement).click();
+  if (it?.shelter && mainTab !== 'shelter') (root.querySelector('.dz-tabs button[data-t=shelter]') as HTMLElement).click();
   (root.querySelector('#dz-selname') as HTMLElement).textContent = it ? it.name : '';
   (root.querySelector('#dz-selnote') as HTMLElement).textContent = it?.note ?? '';
   fillSel();
@@ -1227,6 +1297,7 @@ function select(it: Item | null) {
   if (deckTool) renderDeckList();
   renderWorldList();
   renderGatePanel();
+  renderShelterPanel();
 }
 function gizmoAxes() {
   const wall = sel?.kind === 'wall';
@@ -1268,6 +1339,59 @@ function renderGatePanel() {
     const g = level.gates.find((x) => x.id === b.dataset.gx); if (!g) return;
     if (sel?.gate === g) select(null);
     removeGate(g); markDirty(); renderGatePanel();
+  }));
+}
+const shelterSz = { w: 6, h: 3.5, d: 6 };
+function placeShelter(x: number, z: number) {
+  const s = addShelter(x, z, dbg.yaw, shelterSz.w, shelterSz.h, shelterSz.d);
+  s.y = +placeGround(x, z).toFixed(2);
+  syncShelter(s);
+  select(shelterItem(s));
+  markDirty();
+  focusSel();
+}
+function renderShelterPanel() {
+  const box = root?.querySelector('#dz-slist') as HTMLElement | null;
+  const opt = root?.querySelector('#dz-shelteropt') as HTMLElement | null;
+  if (opt) {
+    const s = sel?.kind === 'shelter' ? sel.shelter : null;
+    opt.style.display = s ? 'block' : 'none';
+    if (s) {
+      const setC = (id: string, on: boolean) => {
+        const el = opt.querySelector(id) as HTMLInputElement | null;
+        if (el && document.activeElement !== el) el.checked = on;
+      };
+      const setN = (id: string, v: number) => {
+        const el = opt.querySelector(id) as HTMLInputElement | null;
+        if (el && document.activeElement !== el) el.value = v.toFixed(2);
+      };
+      setC('#dz-scave', !!s.cave);
+      setC('#dz-sstorm', s.storm !== false);
+      setC('#dz-stemp-on', !!s.tempOn);
+      setC('#dz-sstam-on', !!s.stamOn);
+      setC('#dz-shp-on', !!s.hpOn);
+      setC('#dz-szoom', !!s.zoom);
+      setN('#dz-stemp', s.temp || 0); setN('#dz-stempn', s.temp || 0);
+      setN('#dz-sstam', s.stam || 0); setN('#dz-sstamn', s.stam || 0);
+      setN('#dz-shp', s.hp || 0); setN('#dz-shpn', s.hp || 0);
+      const show = (id: string, on: boolean) => { const el = opt.querySelector(id) as HTMLElement | null; if (el) el.style.display = on ? '' : 'none'; };
+      show('#dz-stemp-row', !!s.tempOn);
+      show('#dz-sstam-row', !!s.stamOn);
+      show('#dz-shp-row', !!s.hpOn);
+    }
+  }
+  if (!box) return;
+  const rows = level.shelters ?? [];
+  if (!rows.length) { box.innerHTML = '<div class="dz-help">Nessuna zona. Usa + Crea Zona Riparo, o clicca sul terreno.</div>'; return; }
+  box.innerHTML = rows.map((s, i) => `<div class="dz-ver ${sel?.shelter === s ? 'on' : ''}"><span>Zona ${i + 1}<small>${s.w.toFixed(1)} × ${s.h.toFixed(1)} × ${s.d.toFixed(1)} m${s.cave ? ' · grotta' : ''}${s.storm === false ? '' : ' · bufera'}</small></span><button data-si="${s.id}">Scegli</button><button data-sx="${s.id}" class="warn">✕</button></div>`).join('');
+  box.querySelectorAll<HTMLElement>('button[data-si]').forEach((b) => (b.onclick = () => {
+    const s = level.shelters.find((x) => x.id === b.dataset.si); if (!s) return;
+    select(shelterItem(s)); focusSel();
+  }));
+  box.querySelectorAll<HTMLElement>('button[data-sx]').forEach((b) => (b.onclick = () => {
+    const s = level.shelters.find((x) => x.id === b.dataset.sx); if (!s) return;
+    if (sel?.shelter === s) select(null);
+    removeShelter(s); markDirty(); renderShelterPanel();
   }));
 }
 function placeRockWall(x: number, z: number) {
@@ -1316,6 +1440,7 @@ function renderDeckList() {
 }
 function setPlaceTool(mode: 'brush' | 'wall' | 'deck' | 'snow') {
   if (snowTool && mode !== 'snow') endSnow();
+  if (mode !== 'brush') endCave();
   wallTool = mode === 'wall';
   deckTool = mode === 'deck';
   snowTool = mode === 'snow';
@@ -1329,8 +1454,28 @@ function setPlaceTool(mode: 'brush' | 'wall' | 'deck' | 'snow') {
   if (deck) deck.style.display = mode === 'deck' ? '' : 'none';
   root.querySelectorAll<HTMLElement>('.dz-wtool button').forEach((b) => b.classList.toggle('on', b.dataset.wt === mode));
   if (cursor && mode !== 'brush' && mode !== 'snow') cursor.visible = false;
+  if (mode === 'brush') applyCavePanels();
   if (mode === 'wall') renderWallList();
   if (mode === 'deck') renderDeckList();
+}
+function applyCavePanels() {
+  const h = root.querySelector('#dz-hrow') as HTMLElement | null;
+  const rr = root.querySelector('#dz-rrow') as HTMLElement | null;
+  const rest = root.querySelector('#dz-sculptrest') as HTMLElement | null;
+  const opt = root.querySelector('#dz-caveopt') as HTMLElement | null;
+  if (h) h.style.display = caveTool ? 'none' : '';
+  if (rr) rr.style.display = caveTool ? 'none' : '';
+  if (rest) rest.style.display = caveTool ? 'none' : '';
+  if (opt) opt.style.display = caveTool ? '' : 'none';
+  root.querySelectorAll<HTMLElement>('.dz-sshape button').forEach((b) => {
+    if (b.id === 'dz-grotta') b.classList.toggle('on', caveTool);
+    else b.classList.toggle('on', !caveTool && +(b.dataset.sh ?? -1) === sc.s);
+  });
+}
+function setCaveMode(on: boolean) {
+  if (!on && caveTool) endCave();
+  caveTool = on;
+  applyCavePanels();
 }
 function focusSel() { if (!sel) return; sel.get(_m); dbg.target.set(_m.elements[12], _m.elements[13] + 1, _m.elements[14]); }
 function setMode(m: 'translate' | 'rotate' | 'scale') {
@@ -1931,7 +2076,7 @@ function buildUI() {
   const pk = (label: string, id: string, a: number, b: number, st: number) => row(label, `<input type="range" id="${id}r" min="${a}" max="${b}" step="${st}"><input type="number" id="${id}" step="${st}">`);
   root = $(`<div class="dz" style="display:none">
     <div class="dz-head"><b>DEBUG · EDITOR</b><span id="dz-status"></span><button id="dz-exit" title="Esci (F9)">✕</button></div>
-    <div class="dz-tabs"><button data-t="vehicle" class="dz-tab-car">Veicolo</button><button data-t="map" class="on">Mappa</button><button data-t="models">Modelli</button><button data-t="buildings">Edifici</button><button data-t="roads">Strade</button><button data-t="sculpt">Terreno</button><button data-t="grass">Erba</button><button data-t="gates">Pareti invisibili</button><button data-t="ents">Entità</button><button data-t="pack">Zaino</button><button data-t="rifle">Fucile</button><button data-t="bow">Arco</button><button data-t="axe">Ascia</button><button data-t="enemy">Nemici</button><button data-t="light">Luce</button><button data-t="fx">EFFETTI</button><button data-t="save">Salva</button></div>
+    <div class="dz-tabs"><button data-t="vehicle" class="dz-tab-car">Veicolo</button><button data-t="map" class="on">Mappa</button><button data-t="models">Modelli</button><button data-t="buildings">Edifici</button><button data-t="roads">Strade</button><button data-t="sculpt">Terreno</button><button data-t="grass">Erba</button><button data-t="gates">Pareti invisibili</button><button data-t="shelter">Zona Riparo</button><button data-t="ents">Entità</button><button data-t="pack">Zaino</button><button data-t="rifle">Fucile</button><button data-t="bow">Arco</button><button data-t="axe">Ascia</button><button data-t="enemy">Nemici</button><button data-t="light">Luce</button><button data-t="fx">EFFETTI</button><button data-t="save">Salva</button></div>
     <div class="dz-body">
       <section data-p="map">
         <div class="dz-help">Trascina per muoverti · tasto destro (o Shift) per ruotare la visuale · rotella per lo zoom · WASD/frecce per scorrere · Q per girare · E posizione · R rotazione · Ctrl+C copia · Ctrl+V incolla · clic su qualsiasi elemento per sceglierlo</div>
@@ -1977,11 +2122,19 @@ function buildUI() {
         <div class="dz-help">Clic e trascina sul terreno · tasto destro per ruotare · tasto centrale o WASD per spostarti · Ctrl+Z annulla l'ultimo tratto. Il pennello squadrato segue la direzione della visuale. Il Pennello Neve non muove il suolo: Shift, mentre lo trascini, toglie la neve.</div>
         <div class="dz-btns dz-wtool"><button data-wt="brush" class="on">Pennello</button><button data-wt="snow">Pennello Neve</button><button data-wt="wall">Parete rocciosa</button><button data-wt="deck">Piano di appoggio</button></div>
         <div id="dz-brushbox">
-        <div class="dz-btns dz-sshape">${SHAPES.map((n, i) => `<button data-sh="${i}" class="${i === 0 ? 'on' : ''}">${n}</button>`).join('')}</div>
-        ${row('Altezza (m)', '<input type="range" id="dz-sh" min="-6" max="30" step="0.5" value="6"><em id="dz-shv">+6</em>')}
-        ${row('Raggio (m)', '<input type="range" id="dz-sr" min="1.5" max="40" step="0.5" value="8"><em id="dz-srv">8</em>')}
+        <div class="dz-btns dz-sshape">${(() => { const b = SHAPES.map((n, i) => `<button data-sh="${i}" class="${i === 0 ? 'on' : ''}">${n}</button>`); b.splice(2, 0, '<button type="button" id="dz-grotta">Grotta</button>'); return b.join(''); })()}</div>
+        <div id="dz-hrow">${row('Altezza (m)', '<input type="range" id="dz-sh" min="-6" max="30" step="0.5" value="6"><em id="dz-shv">+6</em>')}</div>
+        <div id="dz-rrow">${row('Raggio (m)', '<input type="range" id="dz-sr" min="1.5" max="40" step="0.5" value="8"><em id="dz-srv">8</em>')}</div>
+        <div id="dz-sculptrest">
         <div class="dz-btns"><button id="dz-sundo">↶ Annulla ultimo</button><button id="dz-sclear" class="warn">Ripristina tutto il terreno</button></div>
         <div class="dz-help">Altezza positiva: il terreno sale e, più sale, più la roccia esce dalla neve. Altezza negativa: scavi, e la buca si riempie d'acqua fino al bordo più basso. Case, baracche e campi restano in piano; alberi, rocce e oggetti seguono il terreno. Le montagne non si scalano.</div>
+        </div>
+        <div id="dz-caveopt" style="display:none">
+        ${row('Raggio (m)', '<input type="range" id="dz-cvr" min="1.2" max="10" step="0.1" value="3.5"><em id="dz-cvrv">3.5</em>')}
+        ${row('Intensità dello scavo (m)', '<input type="range" id="dz-cvi" min="2" max="18" step="0.5" value="8"><em id="dz-cviv">8</em>')}
+        <div class="dz-btns"><button id="dz-cvundo">↶ Annulla grotta</button><button id="dz-cvclear" class="warn">Cancella le grotte</button></div>
+        <div class="dz-help">Solo sulla facciata di una montagna fatta col pennello. Il cerchio si appoggia alla roccia e scava in orizzontale: buca la montagna, non il terreno della valle, e la montagna resta. Il player entra nel buco. Intensità è quanto va in fondo. Si salva con Salva il mondo.</div>
+        </div>
         </div>
         <div id="dz-snowbox" style="display:none">
         <div class="dz-btns dz-ntool"><button data-nt="add" class="on">Aggiungi</button><button data-nt="erase">Rimuovi</button></div>
@@ -2027,6 +2180,24 @@ function buildUI() {
           <div class="dz-help">Se spunti Messaggio, il testo compare quando player o veicolo arrivano a pochi millimetri e non possono passare.</div>
         </div>
         <div id="dz-glist"></div>
+      </section>
+      <section data-p="shelter" style="display:none">
+        <div class="dz-help">Il volume si vede solo con l'editor aperto. In partita è invisibile. 1 sposta, 2 ruota, 3 scala su X, Y e Z. Si salva con Salva il mondo.</div>
+        <div class="dz-btns"><button id="dz-sadd" class="main">+ Crea Zona Riparo</button></div>
+        <div id="dz-shelteropt" style="display:none">
+          <label class="dz-check"><input type="checkbox" id="dz-scave"> È una grotta</label>
+          <div class="dz-help">Se è spuntata, entrando leggi «Sei entrato in una grotta: sei al riparo dalle intemperie». Altrimenti «Sei in una zona riparata».</div>
+          <label class="dz-check"><input type="checkbox" id="dz-sstorm" checked> Protegge dalla Bufera</label>
+          <label class="dz-check"><input type="checkbox" id="dz-stemp-on"> Modifica Temperatura Corporea</label>
+          <label class="dz-row" id="dz-stemp-row" style="display:none"><span>variazione al secondo</span><input type="range" id="dz-stemp" min="-0.5" max="0.5" step="0.01" value="0"><input type="number" id="dz-stempn" min="-0.5" max="0.5" step="0.01" value="0"></label>
+          <label class="dz-check"><input type="checkbox" id="dz-sstam-on"> Modifica Stamina</label>
+          <label class="dz-row" id="dz-sstam-row" style="display:none"><span>variazione al secondo</span><input type="range" id="dz-sstam" min="-0.5" max="0.5" step="0.01" value="0"><input type="number" id="dz-sstamn" min="-0.5" max="0.5" step="0.01" value="0"></label>
+          <label class="dz-check"><input type="checkbox" id="dz-shp-on"> Modifica Salute</label>
+          <label class="dz-row" id="dz-shp-row" style="display:none"><span>variazione al secondo</span><input type="range" id="dz-shp" min="-0.5" max="0.5" step="0.01" value="0"><input type="number" id="dz-shpn" min="-0.5" max="0.5" step="0.01" value="0"></label>
+          <label class="dz-check"><input type="checkbox" id="dz-szoom"> Zoom telecamera</label>
+          <div class="dz-help">Protegge dalla Bufera è attiva di default: dentro non perdi salute per la bufera. Gli slider, se spuntati, si sommano all'esposizione normale (da -0.50/s a +0.50/s). Con Zoom telecamera la visuale si avvicina come negli edifici esplorabili e torna lontana all'uscita.</div>
+        </div>
+        <div id="dz-slist"></div>
       </section>
       <section data-p="ents" style="display:none">
         <div class="dz-help">Ogni cosa compare al centro della visuale: poi la sposti, la giri e la scali col gizmo. Clic sul palo colorato o sul nome per sceglierla. I segni colorati si vedono solo nell'editor.</div>
@@ -2109,7 +2280,7 @@ function buildUI() {
         ${row('Anteprima ora', '<input type="range" id="dz-hour" min="0" max="24" step="0.05"><em id="dz-hourv"></em>')}
         ${row('Anteprima meteo', `<select id="dz-wx">${Object.keys(WEATHER_PREVIEW).map((k) => `<option>${k}</option>`).join('')}</select>`)}
         <div class="dz-tabs dz-sub">${PRESET_KEYS.map((k) => `<button data-k="${k}" class="${k === tab ? 'on' : ''}">${NAMES[k]}</button>`).join('')}</div>
-        <div class="dz-help">Ciò che imposti qui è l'aspetto del gioco a quell'ora. Salva il mondo tiene i quattro momenti, l'ora e il meteo scelti qui: ogni partita nuova parte da lì. Durante la partita l'ora scorre e la luce sfuma da un momento all'altro.</div>
+        <div class="dz-help">Ciò che imposti qui è l'aspetto del gioco a quell'ora. Salva il mondo tiene i quattro momenti e il meteo. Una partita nuova parte sempre alle 12:00 del Giorno 0; durante la partita l'ora scorre e la luce sfuma da un momento all'altro.</div>
         <div id="dz-lf"></div>
         <div class="dz-btns"><button id="dz-lreset">Valori iniziali di questo momento</button></div>
       </section>
@@ -2123,9 +2294,9 @@ function buildUI() {
         <div class="dz-btns"><button id="dz-spawn" class="main">Il giocatore parte da questo punto</button></div>
         ${row('Nome versione', '<input type="text" id="dz-vname" placeholder="es. bosco a nord">')}
         <div class="dz-btns"><button id="dz-save" class="main">💾 Salva il mondo</button></div>
-        <div class="dz-help">Salva luci, effetti, terreno, pareti rocciose, pareti invisibili, strade, erba, alberi, case, tende, casse, falò, modelli, la partenza del giocatore, l'aggancio dello zaino, gli agganci del fucile, la posizione del veicolo, i posti sul cassone e tutto quello che hai spostato, ruotato, scalato o eliminato. Quel salvataggio è il mondo con cui parte ogni partita nuova, anche dopo aver chiuso la pagina, e viene caricato sul repository GitHub valanga.</div>
+        <div class="dz-help">Salva luci, effetti, terreno, grotte, pareti rocciose, pareti invisibili, zone riparo, strade, erba, alberi, case, tende, casse, falò, modelli, la partenza del giocatore, l'aggancio dello zaino, gli agganci del fucile, la posizione del veicolo, i posti sul cassone e tutto quello che hai spostato, ruotato, scalato o eliminato. Quel salvataggio è il mondo con cui parte ogni partita nuova, anche dopo aver chiuso la pagina, e viene caricato sul repository GitHub valanga.</div>
         <div class="dz-btns"><button id="dz-export" class="main">⬇ Esporta la mappa</button><button id="dz-import">⬆ Importa file</button><button id="dz-build">Ricarica l'ultimo salvataggio</button></div>
-        <div class="dz-help">Esporta scarica <b>edits.json</b>: neve, montagne, acqua, strade, erba, pareti, pareti invisibili, alberi, case, oggetti messi e oggetti tolti. Sostituisci <b>public/assets/level/edits.json</b> nella copia locale e caricalo su GitHub.</div>
+        <div class="dz-help">Esporta scarica <b>edits.json</b>: neve, montagne, grotte, acqua, strade, erba, pareti, pareti invisibili, zone riparo, alberi, case, oggetti messi e oggetti tolti. Sostituisci <b>public/assets/level/edits.json</b> nella copia locale e caricalo su GitHub.</div>
         <input type="file" id="dz-file" accept=".json,application/json" style="display:none">
         <div id="dz-vers"></div>
       </section>
@@ -2167,6 +2338,7 @@ function buildUI() {
     if (b.dataset.t === 'buildings') renderBuildings();
     if (b.dataset.t === 'ents') renderEntList();
     if (b.dataset.t === 'gates') renderGatePanel();
+    if (b.dataset.t === 'shelter') renderShelterPanel();
     if (b.dataset.t === 'fx') refreshFx();
     if (b.dataset.t === 'light') refreshLight();
     mainTab = b.dataset.t ?? 'map';
@@ -2209,6 +2381,7 @@ function buildUI() {
     for (const e of level.ents) { e.p[0] = +(e.p[0] * f).toFixed(2); e.p[2] = +(e.p[2] * f).toFixed(2); }
     for (const w of level.walls) { w.x = +(w.x * f).toFixed(2); w.z = +(w.z * f).toFixed(2); }
     for (const g of level.gates ?? []) { g.x = +(g.x * f).toFixed(2); g.z = +(g.z * f).toFixed(2); }
+    for (const s of level.shelters ?? []) { s.x = +(s.x * f).toFixed(2); s.z = +(s.z * f).toFixed(2); }
     for (const s of level.sites) if (s.p) { s.p[0] = +(s.p[0] * f).toFixed(2); s.p[2] = +(s.p[2] * f).toFixed(2); }
     for (const s of level.fixtures ?? []) if (s.p) { s.p[0] = +(s.p[0] * f).toFixed(2); s.p[2] = +(s.p[2] * f).toFixed(2); }
     if (level.vehicle) { level.vehicle.x = +(level.vehicle.x * f).toFixed(2); level.vehicle.z = +(level.vehicle.z * f).toFixed(2); }
@@ -2725,7 +2898,9 @@ function buildUI() {
       `alberi +${data.trees.added.length} / −${data.trees.edits.filter((e) => e.del).length}`,
       `tolti dal mondo ${data.fixtures.filter((f) => f.del).length + data.sites.filter((s) => s.del).length}`,
       `pareti ${data.walls.length}`,
+      `grotte ${data.caves?.length ?? 0}`,
       `pareti invisibili ${data.gates?.length ?? 0}`,
+      `zone riparo ${data.shelters?.length ?? 0}`,
       `oggetti ${data.models.placed.length + data.ents.length}`,
     ];
     return { json: JSON.stringify({ ...data, savedAt: Date.now() }), bits };
@@ -2780,12 +2955,21 @@ function buildUI() {
   q('#dz-rundo').onclick = () => { if (undoRoad()) markDirty(); };
   q('#dz-rclear').onclick = () => { if (confirm('Cancellare tutte le strade? Puoi sempre tornare a una versione salvata.') && clearRoads()) markDirty(); };
   // sculpt
-  root.querySelectorAll<HTMLElement>('.dz-sshape button').forEach((b) => (b.onclick = () => { sc.s = +b.dataset.sh!; root.querySelectorAll('.dz-sshape button').forEach((x) => x.classList.toggle('on', x === b)); }));
+  root.querySelectorAll<HTMLElement>('.dz-sshape button').forEach((b) => (b.onclick = () => {
+    if (b.id === 'dz-grotta') { setCaveMode(true); return; }
+    sc.s = +b.dataset.sh!;
+    setCaveMode(false);
+  }));
   const shI = q<HTMLInputElement>('#dz-sh'), srI = q<HTMLInputElement>('#dz-sr');
   shI.oninput = () => { sc.h = parseFloat(shI.value); q('#dz-shv').textContent = (sc.h > 0 ? '+' : '') + sc.h; };
   srI.oninput = () => { sc.r = parseFloat(srI.value); q('#dz-srv').textContent = srI.value; };
   q('#dz-sundo').onclick = () => { if (undoSculpt()) markDirty(); };
   q('#dz-sclear').onclick = () => { if (confirm('Riportare tutto il terreno com\'era? Puoi sempre tornare a una versione salvata.') && clearSculpt()) markDirty(); };
+  const cvrI = q<HTMLInputElement>('#dz-cvr'), cviI = q<HTMLInputElement>('#dz-cvi');
+  cvrI.oninput = () => { cv.r = parseFloat(cvrI.value); q('#dz-cvrv').textContent = cvrI.value; };
+  cviI.oninput = () => { cv.d = parseFloat(cviI.value); q('#dz-cviv').textContent = cviI.value; };
+  q('#dz-cvundo').onclick = () => { if (undoCave()) markDirty(); };
+  q('#dz-cvclear').onclick = () => { if (confirm('Cancellare tutte le grotte? La montagna resta. Puoi sempre tornare a una versione salvata.') && clearCaves()) markDirty(); };
   root.querySelectorAll<HTMLElement>('.dz-wtool button').forEach((b) => (b.onclick = () => setPlaceTool((b.dataset.wt as 'brush' | 'wall' | 'deck' | 'snow') || 'brush')));
   const wwI = q<HTMLInputElement>('#dz-ww'), whI = q<HTMLInputElement>('#dz-wh');
   wwI.oninput = () => { wallSz.w = parseFloat(wwI.value); q('#dz-wwv').textContent = wwI.value; };
@@ -2826,6 +3010,30 @@ function buildUI() {
     markDirty();
     renderGatePanel();
   };
+  q('#dz-sadd').onclick = () => placeShelter(dbg.target.x, dbg.target.z);
+  const zone = () => sel?.kind === 'shelter' ? sel.shelter : null;
+  const rateOf = (id: string) => Math.max(-0.5, Math.min(0.5, parseFloat(q<HTMLInputElement>(id).value) || 0));
+  q<HTMLInputElement>('#dz-scave').onchange = () => { const s = zone(); if (!s) return; s.cave = q<HTMLInputElement>('#dz-scave').checked; markDirty(); };
+  q<HTMLInputElement>('#dz-sstorm').onchange = () => { const s = zone(); if (!s) return; s.storm = q<HTMLInputElement>('#dz-sstorm').checked; markDirty(); renderShelterPanel(); };
+  q<HTMLInputElement>('#dz-stemp-on').onchange = () => { const s = zone(); if (!s) return; s.tempOn = q<HTMLInputElement>('#dz-stemp-on').checked; markDirty(); renderShelterPanel(); };
+  q<HTMLInputElement>('#dz-sstam-on').onchange = () => { const s = zone(); if (!s) return; s.stamOn = q<HTMLInputElement>('#dz-sstam-on').checked; markDirty(); renderShelterPanel(); };
+  q<HTMLInputElement>('#dz-shp-on').onchange = () => { const s = zone(); if (!s) return; s.hpOn = q<HTMLInputElement>('#dz-shp-on').checked; markDirty(); renderShelterPanel(); };
+  q<HTMLInputElement>('#dz-szoom').onchange = () => { const s = zone(); if (!s) return; s.zoom = q<HTMLInputElement>('#dz-szoom').checked; markDirty(); };
+  const bindRate = (rangeId: string, numId: string, key: 'temp' | 'stam' | 'hp') => {
+    const apply = (from: string, to: string) => {
+      const s = zone(); if (!s) return;
+      const v = rateOf(from);
+      s[key] = v;
+      const other = q<HTMLInputElement>(to);
+      if (other) other.value = v.toFixed(2);
+      markDirty();
+    };
+    q<HTMLInputElement>(rangeId).oninput = () => apply(rangeId, numId);
+    q<HTMLInputElement>(numId).oninput = () => apply(numId, rangeId);
+  };
+  bindRate('#dz-stemp', '#dz-stempn', 'temp');
+  bindRate('#dz-sstam', '#dz-sstamn', 'stam');
+  bindRate('#dz-shp', '#dz-shpn', 'hp');
   // models
   const glb = q<HTMLInputElement>('#dz-glb');
   q('#dz-glbpick').onclick = () => glb.click();
@@ -3035,7 +3243,9 @@ function fillSel() {
   const v: Record<string, number> = { px: proxy.position.x, py: proxy.position.y, pz: proxy.position.z, rx: D(e.x), ry: D(e.y), rz: D(e.z), sx: proxy.scale.x, sy: proxy.scale.y, sz: proxy.scale.z };
   const scaleName: Record<string, string> = it.kind === 'gate'
     ? { sx: 'Larghezza (m)', sy: 'Altezza (m)', sz: 'Spessore (m)' }
-    : { sx: 'Scala X', sy: 'Scala Y', sz: 'Scala Z' };
+    : it.kind === 'shelter'
+      ? { sx: 'Larghezza (m)', sy: 'Altezza (m)', sz: 'Profondità (m)' }
+      : { sx: 'Scala X', sy: 'Scala Y', sz: 'Scala Z' };
   root.querySelectorAll<HTMLInputElement>('#dz-tf input').forEach((i) => {
     const k = i.dataset.k ?? i.dataset.n ?? '';
     const lab = i.closest('label')?.querySelector('span');
@@ -3044,6 +3254,9 @@ function fillSel() {
       if (it.kind === 'gate') {
         i.min = k === 'sz' ? '0.05' : '0.4';
         i.max = k === 'sz' ? '30' : k === 'sy' ? '40' : '80';
+      } else if (it.kind === 'shelter') {
+        i.min = '0.8';
+        i.max = k === 'sy' ? '40' : '80';
       } else {
         i.min = '0.05';
         i.max = '12';

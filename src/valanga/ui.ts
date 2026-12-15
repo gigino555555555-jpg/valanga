@@ -30,6 +30,7 @@ export function buildHUD() {
     ${bar('water', '💧', 'Sete', 'linear-gradient(90deg,#2a6a80,#6ac0d8)', true)}
   </div></div>`));
   r.appendChild($(`<div class="hud-tr"><div class="temp" id="h-temp"></div><div class="wx" id="h-wx"></div><div class="sep"></div><div class="clock" id="h-clock"></div><div class="day" id="h-day"></div><div class="wind" id="h-wind"><svg viewBox="0 0 24 24" id="h-warr"><path d="M12 2 L18 20 L12 15 L6 20 Z" fill="#e8eef5"/></svg><div class="wb"><div id="h-wbar"></div></div><span id="h-wtxt"></span></div><div class="feel" id="h-feel"></div><div class="feed" id="h-feed"></div></div>`));
+  r.appendChild($(`<div id="h-blizzard" class="blizzard-banner" hidden><b>VENTO GELIDO</b><span>1M 00s all'arrivo della Bufera...</span></div>`));
   r.appendChild($(`<div class="obj desk-only" id="h-obj"></div>`));
   r.appendChild($(`<div class="prompt" id="h-prompt"></div>`));
   const btns = $(`<div class="btns"><button class="btn" id="bt-menu">≡ Menu <span class="desk-only">(Esc)</span></button><button class="btn" id="bt-inv"><span class="bic"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1" y="1" width="6" height="6" fill="none" stroke="#e7c27a" stroke-width="1.3"/><rect x="9" y="1" width="6" height="6" fill="none" stroke="#e7c27a" stroke-width="1.3"/><rect x="1" y="9" width="6" height="6" fill="none" stroke="#e7c27a" stroke-width="1.3"/><rect x="9" y="9" width="6" height="6" fill="none" stroke="#e7c27a" stroke-width="1.3"/></svg></span> Inventario <span class="desk-only">(I)</span></button><button class="btn" id="bt-craft"><span class="bic">${itemIcon('hammer')}</span> Crafting <span class="desk-only">(C)</span></button></div>`);
@@ -527,7 +528,14 @@ function renderCraft() {
     const el = $(`<div class="rec"><div class="t"><span class="ric">${mark}</span>${r.name}</div><div class="d">${r.desc}</div><div class="n">${needs.join(' ') || '<span class="ok">—</span>'}</div></div>`);
     if (r.id === 'cook') el.appendChild($(`<div class="cbar" id="cook-card" hidden><span class="cap"></span><div class="trk"><div class="fil"></div></div></div>`));
     const b = $(`<button class="btn" ${r.id === 'cook' ? 'id="cook-btn"' : ''}${canCraft(r) ? '' : ' disabled'}>Crea</button>`);
-    b.addEventListener('click', () => { if (r.special === 'firegame') { closePanel(); craft(r); return; } if (craft(r)) { if (r.place) closePanel(); else renderCraft(); } });
+    b.addEventListener('click', () => {
+      if (r.special === 'firegame') {
+        if (craft(r)) closePanel();
+        else renderCraft();
+        return;
+      }
+      if (craft(r)) { if (r.place) closePanel(); else renderCraft(); }
+    });
     el.appendChild(b);
     rl.appendChild(el);
   }
@@ -675,6 +683,7 @@ function fireGame(o: FireGameOpts) {
   requestAnimationFrame(tick);
 }
 window.addEventListener('fireGame', (e) => fireGame((e as CustomEvent).detail as FireGameOpts));
+window.addEventListener('openCraft', () => { if (G.mode === 'play') openCraft(); });
 
 // ---------------- boot screens: splash, then loading, then the menu. Never together. ----------------
 export function waitLoadingScreen() {

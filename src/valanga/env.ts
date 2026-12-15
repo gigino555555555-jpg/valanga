@@ -3,8 +3,9 @@ import { G, notify } from './state';
 import { sharedUniforms } from './terrain';
 import { lerp, smooth, clamp } from './util';
 import { level, PresetKey } from './leveldata';
-import { gameDelta, HOUR_SECONDS } from './time';
+import { gameDelta } from './time';
 import { updateFoliageWind } from './foliagewind';
+import { blizzardLocksWeather } from './blizzard';
 
 // height-aware fog for every built-in material
 export function patchFog() {
@@ -84,7 +85,6 @@ export const WEATHERS = [
   { kind: 'Vento gelido', icon: '💨', wind: 0.85, snow: 0.18, fog: 0.25, tempOff: -5, w: 2 },
   { kind: 'Bufera di neve', icon: '❄️', wind: 1.0, snow: 1.0, fog: 0.8, tempOff: -9, w: 1.2 },
 ];
-let stormAt = -1; // game hour (day*24+hour) of the next storm
 const tmpC = new THREE.Color(), tmpC2 = new THREE.Color();
 const NIGHT_SKY = new THREE.Color(0x071426);
 const envTop = new THREE.Color(), envHor = new THREE.Color();
@@ -96,25 +96,28 @@ export function updateEnv(dt: number, center: THREE.Vector3) {
   // one shared clock: gameDelta follows HOUR_SECONDS and clock.extra
   G.hour += gameDelta(dt) / 3600;
   if (G.hour >= 24) { G.hour -= 24; G.day++; notify(`Giorno ${G.day}. Sei ancora vivo.`, 'good'); }
-  // weather
+  // weather. Blizzards are scheduled by the day (see blizzard.ts), never by this roll.
   const W = G.weather;
-  W.next -= dt;
-  if (W.next <= 0) {
-    // storms come on their own schedule, about every two days (day or night); the rest is random
-    const now = G.day * 24 + G.hour;
-    if (stormAt < 0) stormAt = 24 + 6 + Math.random() * 14;
-    const stormy = W.kind === 'Bufera di neve';
-    const pool = WEATHERS.filter((w) => w.kind !== W.kind && w.kind !== 'Bufera di neve');
-    const tot = pool.reduce((a, b) => a + b.w, 0);
-    let r = Math.random() * tot, pick = pool[0];
-    for (const w of pool) { r -= w.w; if (r <= 0) { pick = w; break; } }
-    if (!stormy && now >= stormAt) { pick = WEATHERS[4]; stormAt = now + 40 + Math.random() * 16; }
-    W.kind = pick.kind; W.icon = pick.icon; W.target = { wind: pick.wind, snow: pick.snow, fog: pick.fog, tempOff: pick.tempOff };
-    W.next = pick.kind === 'Bufera di neve' ? 200 + Math.random() * 120 : 160 + Math.random() * 200;
-    if (pick.kind !== 'Bufera di neve' && now + W.next / HOUR_SECONDS > stormAt) W.next = Math.max(30, (stormAt - now) * HOUR_SECONDS);
-    if (pick.kind === 'Bufera di neve') notify('Arriva una bufera! Cerca riparo.', 'bad');
-    else if (pick.kind === 'Nebbia fitta') notify('La nebbia sale dalla valle.', 'info');
-    else if (pick.kind === 'Vento gelido') notify('Si alza un vento gelido.', 'bad');
+  if (blizzardLocksWeather()) {
+    const pick = WEATHERS[4];
+    if (W.kind !== pick.kind) {
+      W.kind = pick.kind; W.icon = pick.icon;
+      W.wind = pick.wind; W.snow = pick.snow; W.fog = pick.fog; W.tempOff = pick.tempOff;
+      W.target = { wind: pick.wind, snow: pick.snow, fog: pick.fog, tempOff: pick.tempOff };
+    }
+    W.next = Math.max(W.next, 4);
+  } else {
+    W.next -= dt;
+    if (W.next <= 0) {
+      const pool = WEATHERS.filter((w) => w.kind !== W.kind && w.kind !== 'Bufera di neve');
+      const tot = pool.reduce((a, b) => a + b.w, 0);
+      let r = Math.random() * tot, pick = pool[0];
+      for (const w of pool) { r -= w.w; if (r <= 0) { pick = w; break; } }
+      W.kind = pick.kind; W.icon = pick.icon; W.target = { wind: pick.wind, snow: pick.snow, fog: pick.fog, tempOff: pick.tempOff };
+      W.next = 160 + Math.random() * 200;
+      if (pick.kind === 'Nebbia fitta') notify('La nebbia sale dalla valle.', 'info');
+      else if (pick.kind === 'Vento gelido') notify('Si alza un vento gelido.', 'bad');
+    }
   }
   const k = Math.min(1, dt * 0.08);
   W.wind = lerp(W.wind, W.target.wind, k); W.snow = lerp(W.snow, W.target.snow, k); W.fog = lerp(W.fog, W.target.fog, k); W.tempOff = lerp(W.tempOff, W.target.tempOff, k);

@@ -15,6 +15,7 @@ import { trees, Tree, layers } from './world';
 import { refreshSnowArea } from './snowlayer';
 import { ITEMS } from './items';
 import { WEATHERS } from './env';
+import { faunaSuspended } from './blizzard';
 
 export const KIND_NAMES: Record<EntKind, string> = { enemy: 'Nemico', ezone: 'Zona nemici', azone: 'Zona animali', trigger: 'Trigger', house: 'Casa', object: 'Oggetto' };
 export const WEAPON_NAMES: Record<string, string> = { rifle: 'Fucile', axe: 'Ascia', club: 'Mazza', none: 'Disarmato' };
@@ -265,9 +266,22 @@ function setOn(L: Live, mode: string) {
   drawHelper(L);
 }
 function byName(name: string) { return [...live.values()].filter((L) => L.e.name === name); }
+/** new game is day 0 at 12:00, after slots were stamped on the boot clock */
+export function alignAnimalSpawns() {
+  const T = (G.day - 1) * 24 + G.hour;
+  for (const L of live.values()) {
+    if (L.e.k !== 'azone' || !L.slots) continue;
+    L.slots.forEach((s, i) => { if (!s.unit) s.due = T + i * 0.05; });
+  }
+}
 
 // ---------------------------------------------------------------- zones
 const inWin = (h: number, a: number, b: number) => (a <= 0 && b >= 24) || a === b ? true : a < b ? h >= a && h < b : h >= a || h < b;
+/** day 0's clock is still before nowH() reaches the dues stamped at boot on day 1, so editor zones use the hour itself */
+function dueReady(due: number) {
+  if (G.day < 1) return G.hour + 1e-4 >= ((due % 24) + 24) % 24;
+  return nowH() >= due;
+}
 const _cols: Col[] = [];
 function freeSpot(x: number, z: number) {
   if (waterDepth(x, z) > 0.03 || liftAt(x, z) > 0.6 || floorAt(x, z) > -1e8) return false;
@@ -308,7 +322,8 @@ function tickZone(L: Live, px: number, pz: number) {
       }
       continue;
     }
-    if (!L.on || !win || T < s.due) continue;
+    if (!L.on || !win || !dueReady(s.due)) continue;
+    if (e.k === 'azone' && faunaSuspended()) continue;
     const pt = zonePoint(e, px, pz, 35); if (!pt) continue;
     if (e.k === 'ezone') {
       const r = spawnRaider(pt.x, pt.z, raiderOpts(o, pickWeapon(String(o.weapon))));
@@ -326,6 +341,8 @@ function tickZone(L: Live, px: number, pz: number) {
 
 // ---------------------------------------------------------------- triggers
 function spawnNear(what: string, n: number, cx: number, cz: number, px: number, pz: number) {
+  const animal = what === 't:wolfpack' || what === 't:wolf' || what === 't:bear' || what === 't:boar' || what === 't:deer' || what === 't:rabbit';
+  if (animal && faunaSuspended()) return;
   if (what === 't:wolfpack') { for (let i = 0; i < Math.max(1, Math.round(n)); i++) spawnWolfPack(px, pz); return; }
   for (let i = 0; i < Math.max(1, Math.min(20, Math.round(n))); i++) {
     let pt: { x: number; z: number } | null = null;

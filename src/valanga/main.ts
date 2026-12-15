@@ -20,6 +20,9 @@ import { updateLogs, updateCrates } from './physics';
 import { updateRope } from './rope';
 import { initWalls } from './rockwall';
 import { initGates } from './gate';
+import { initShelters, updateShelters, shelterZoomNow } from './shelter';
+import { updateBlizzard, resetBlizzard } from './blizzard';
+import { initCaves } from './caves';
 import { initEditor, updateEditor, dbg, initTreeEdit, applyLevelTrees, setCamTargetRef, restoreCopiedSites } from './editor';
 import { Particles, Tracks, Shafts, FogBanks, LightPool, makeSnowfall, makeComposer } from './fx';
 import { softDot, smokeTex } from './materials';
@@ -32,9 +35,9 @@ import { populateAnimals, updateAnimals, updateRaiders } from './actors';
 import { makeCar, car, setLights } from './vehicle';
 import { initWorldAxe, syncAxe, axeObject } from './worldaxe';
 import { registerObjectiveHighlight, bootObjectiveHighlights, updateObjectiveHighlights } from './objectives';
-import { createPlayer, updatePlayer, P, hurt, wound, setCarTrunk, tesana } from './player';
+import { createPlayer, updatePlayer, P, hurt, wound, setCarTrunk, tesana, giveItem, die } from './player';
 import { initBlood, updateBlood } from './blood';
-import { initEnts, updateEnts } from './spawns';
+import { initEnts, updateEnts, alignAnimalSpawns } from './spawns';
 import { preloadAssetCache } from './bootcache';
 import { buildHUD, updateHUD, uiKeys, setLoading, showMainMenu, showDeath, waitLoadingScreen } from './ui';
 import { updateBars } from './bars';
@@ -142,6 +145,8 @@ async function boot() {
   scene.add(makeRiver());
   initWalls(scene);
   initGates(scene);
+  initShelters(scene);
+  initCaves(scene);
   initWater(scene);
   initBlood(scene);
   makeSnowLayer(scene);
@@ -183,8 +188,15 @@ async function boot() {
   escOwner.busy = () => dbg.on || !!document.querySelector('.bigmap.on');
   let started = false;
   const beginGame = (cont: boolean) => {
-    if (cont && !loadGame()) notify('Non sono riuscito a caricare la partita salvata: ne inizia una nuova.', 'bad');
-    else if (cont) notify(`Bentornato: giorno ${G.day}.`, 'good');
+    const resumed = cont && loadGame();
+    if (!resumed) {
+      G.hour = 12;
+      G.day = 0;
+      resetBlizzard();
+      alignAnimalSpawns();
+      if (cont) notify('Non sono riuscito a caricare la partita salvata: ne inizia una nuova.', 'bad');
+      giveItem('can', 1);
+    } else notify(`Bentornato: giorno ${G.day}.`, 'good');
     bootObjectiveHighlights();
     if (cont) { camTarget.copy(P.pos); whiteT = 4; grade.uniforms.uWhite.value = 0; }
     started = true;
@@ -243,9 +255,13 @@ async function boot() {
   initEditor(scene, camera, renderer.domElement);
   (window as any).__q = { G, P, car, buildings, snowThick, trailAt, trees, camera, layers, logs, spawnLog, heightAt, huts, pickups, props, resolve, refreshCol };
 
-  // camera rig
+  // camera rig. Gameplay zoom is locked: far outside, close inside an explorable building or a shelter that asks for it.
   let zoom = 18, zoomT = 18;
-  renderer.domElement.addEventListener('wheel', (e) => { zoomT = THREE.MathUtils.clamp(zoomT + Math.sign(e.deltaY) * 2.5, 10, 36); }, { passive: true });
+  renderer.domElement.addEventListener('wheel', (e) => {
+    if (dbg.on) return;
+    if (started) { e.preventDefault(); return; }
+    zoomT = THREE.MathUtils.clamp(zoomT + Math.sign(e.deltaY) * 2.5, 10, 36);
+  }, { passive: false });
   const camTarget = new THREE.Vector3().copy(P.pos);
   setCamTargetRef(camTarget);
   const ray = new THREE.Raycaster(), plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), ndc = new THREE.Vector2();
@@ -303,13 +319,20 @@ async function boot() {
       updateLogs(dt, P.pos.x, P.pos.z, P.inCar ? Math.sin(car.heading) * car.speed : Math.sin(P.heading) * P.speed, P.inCar ? Math.cos(car.heading) * car.speed : Math.cos(P.heading) * P.speed);
       updateCrates(dt, P.pos.x, P.pos.z, P.inCar ? Math.sin(car.heading) * car.speed : Math.sin(P.heading) * P.speed, P.inCar ? Math.cos(car.heading) * car.speed : Math.cos(P.heading) * P.speed, { on: P.inCar, x: car.pos.x, z: car.pos.z, h: car.heading, vx: Math.sin(car.heading) * car.speed, vz: Math.cos(car.heading) * car.speed, sc: Math.max(0.2, car.obj.scale.x || 1) });
       updateRope(dt);
+      const liveDt = G.uiOpen === 'pause' ? 0 : rdt;
+      const zCause = updateShelters(liveDt, P.pos.x, P.pos.y, P.pos.z);
+      const bCause = updateBlizzard(liveDt);
+      if (zCause) die(zCause);
+      else if (bCause) die(bCause);
     } else if (P.anim) { P.anim.update(0); P.obj.position.copy(P.pos); }
     updateEnv(playing ? dt : dt * 0.2, dbg.on ? dbg.target : camTarget);
     updateWater(rdt);
     updateBlood(dt);
     updateSnowLayer(dt, dbg.on ? dbg.target.x : P.pos.x, dbg.on ? dbg.target.z : P.pos.z, 0.004 + G.weather.snow * 0.02 + G.weather.wind * 0.006);
     // camera
-    zoom += ((P.inCar ? Math.max(zoomT, 26) : buildingZoom ? 10 : zoomT) - zoom) * Math.min(1, rdt * 2.5);
+    const closeCam = started && !dbg.on && (buildingZoom || shelterZoomNow());
+    const camZ = !started ? 30 : closeCam ? 10 : dbg.on ? zoom : 36;
+    zoom += (camZ - zoom) * Math.min(1, rdt * 2.5);
     const lead = P.inCar ? new THREE.Vector3(Math.sin(car.heading), 0, Math.cos(car.heading)).multiplyScalar(car.speed * 0.45) : new THREE.Vector3(Math.sin(P.heading), 0, Math.cos(P.heading)).multiplyScalar(P.speed * 0.35);
     const want = new THREE.Vector3().copy(P.pos).add(lead);
     want.y = P.pos.y + 1;
