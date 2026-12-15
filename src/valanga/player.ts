@@ -26,6 +26,7 @@ import { stampOval, trailAt, surfaceY, focusSnow, tossClumps } from './snowlayer
 import { snowThick } from './terrain';
 import { buildBusy, updateBuild, buildPrimary, buildSecondary, startHutPlacing, hutFire, huts, hutDist } from './build';
 import { pushOutOfWalls, deckAt, pushOutOfFills } from './rockwall';
+import { beginGateFrame, pushGateBody, holdGateBody } from './gate';
 import { climbMode, offerFace, offerCrest, offerDown, climbStart, climbDrop, updateClimb, takeClimbFall, edgeDrop } from './climb';
 import { clipBuildingMove, buildingWalkY } from './buildings';
 import { cookBusy, beginCook, pressCook, cookHint } from './cook';
@@ -1893,6 +1894,7 @@ export function updatePlayer(dt) {
 		P.obj.position.copy(P.pos);
 		return;
 	}
+	beginGateFrame();
 	P.lock = Math.max(0, P.lock - dt);
 	P.hitCool -= dt;
 	rifleCd = Math.max(0, rifleCd - dt);
@@ -2082,6 +2084,20 @@ export function updatePlayer(dt) {
 			const filled = pushOutOfFills(P.pos.x, P.pos.z, P.pos.y);
 			P.pos.x = filled.x;
 			P.pos.z = filled.z;
+			if (!P.inCar) {
+				const here = [
+					{ x: P.pos.x, y: P.pos.y + 0.15, z: P.pos.z },
+					{ x: P.pos.x, y: P.pos.y + 0.85, z: P.pos.z },
+					{ x: P.pos.x, y: P.pos.y + 1.45, z: P.pos.z },
+				];
+				const was = here.map((p) => ({ x: p.x - (P.pos.x - ox), y: p.y, z: p.z - (P.pos.z - oz) }));
+				const held = holdGateBody(was, here, 0.28);
+				P.pos.x += held.dx;
+				P.pos.z += held.dz;
+				const gate = pushGateBody(here.map((p) => ({ x: p.x + held.dx, y: p.y, z: p.z + held.dz })), 0.28);
+				P.pos.x += gate.dx;
+				P.pos.z += gate.dz;
+			}
 			const deck = buildingWalkY(P.pos.x, P.pos.y, P.pos.z);
 			const slabRaw = deckAt(P.pos.x, P.pos.z);
 			const slab = slabRaw !== null && slabRaw <= P.pos.y + 0.7 ? slabRaw : null;

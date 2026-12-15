@@ -19,6 +19,7 @@ import { initWater, updateWater, renderReflection } from './water';
 import { updateLogs, updateCrates } from './physics';
 import { updateRope } from './rope';
 import { initWalls } from './rockwall';
+import { initGates } from './gate';
 import { initEditor, updateEditor, dbg, initTreeEdit, applyLevelTrees, setCamTargetRef, restoreCopiedSites } from './editor';
 import { Particles, Tracks, Shafts, FogBanks, LightPool, makeSnowfall, makeComposer } from './fx';
 import { softDot, smokeTex } from './materials';
@@ -66,6 +67,13 @@ async function boot() {
   const host = gameHost();
   await waitSize(host);
   const lv = await loadLevel(); setBaked(lv.baked);
+  if (typeof level.hour === 'number' && isFinite(level.hour)) G.hour = level.hour;
+  if (level.weather) {
+    const w = level.weather;
+    G.weather.kind = w.kind; G.weather.icon = w.icon; G.weather.wind = w.wind; G.weather.snow = w.snow; G.weather.fog = w.fog; G.weather.tempOff = w.tempOff;
+    G.weather.target = { wind: w.wind, snow: w.snow, fog: w.fog, tempOff: w.tempOff };
+    G.weather.next = 240;
+  }
   await loadGear();
   setLoading(0.03);
   await preloadAssetCache((f) => setLoading(0.03 + f * 0.5));
@@ -133,6 +141,7 @@ async function boot() {
   scene.add(makeTerrain());
   scene.add(makeRiver());
   initWalls(scene);
+  initGates(scene);
   initWater(scene);
   initBlood(scene);
   makeSnowLayer(scene);

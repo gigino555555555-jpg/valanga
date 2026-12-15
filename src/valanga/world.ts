@@ -6,11 +6,12 @@ import { pbr, boxUV, addSnowCover, canvasTex } from './materials';
 import { addCircle as addCircleRaw, addBox as addBoxRaw, moveCircle, moveBox, Circle, Box } from './collide';
 import { mergeVertices, mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { propParts, propLodParts } from './models';
-import { applyFoliageWind } from './foliagewind';
+import { applyFoliageWind, attachFoliageShadow } from './foliagewind';
 
 const R = mulberry32(777);
 const CH = 60;
 function bindLeafDepth(mesh: THREE.InstancedMesh, mats: THREE.Material | THREE.Material[]) {
+  if (attachFoliageShadow(mesh)) return;
   const list = Array.isArray(mats) ? mats : [mats];
   const leaf = list.find((m) => m.userData?.leafDepth);
   const depth = leaf?.userData?.leafDepth as THREE.MeshDepthMaterial | undefined;

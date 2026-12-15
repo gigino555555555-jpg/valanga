@@ -4,6 +4,7 @@ import { P, useStack, dropStack, unwear, canCraft, craft, nearLogs, nearFireObj,
 import { inp, press, take } from './input';
 import { car, carReady } from './vehicle';
 import { noteOpen, closeNote, survivalPhase } from './objectives';
+import { gateLine } from './gate';
 import { sfx } from './audio';
 import type { Container } from './entities';
 import { buildBusy, cancelBuild, hutFire } from './build';
@@ -112,7 +113,10 @@ export function updateHUD() {
   });
   // prompt
   const key = G.isTouch ? 'Azione' : 'E';
-  hud.prompt.innerHTML = (P.prompt ? `<div><span class="key">${key}</span>${P.prompt}</div>` : '') + (P.prompt3 ? `<div><span class="key">B</span>${P.prompt3}</div>` : '') + (P.prompt2 ? `<div class="p2">${G.isTouch ? P.prompt2.replace('Spazio / clic', 'Attacca').replace('Spazio', 'Attacca') : P.prompt2}</div>` : '');
+  const wallMsg = gateLine();
+  const wallEsc = wallMsg.replace(/[&<>]/g, (c) => c === '&' ? '&' : c === '<' ? '<' : '>');
+  const wallHtml = wallMsg ? `<div class="p2 wallmsg">${wallEsc}</div>` : '';
+  hud.prompt.innerHTML = wallHtml + (P.prompt ? `<div><span class="key">${key}</span>${P.prompt}</div>` : '') + (P.prompt3 ? `<div><span class="key">B</span>${P.prompt3}</div>` : '') + (P.prompt2 ? `<div class="p2">${G.isTouch ? P.prompt2.replace('Spazio / clic', 'Attacca').replace('Spazio', 'Attacca') : P.prompt2}</div>` : '');
   hud.prompt.style.display = G.mode === 'play' && !G.uiOpen && !noteOpen() ? 'block' : 'none';
   // objectives — one step at a time until the letter is closed
   const F = G.flags, o: [string, boolean][] = [];

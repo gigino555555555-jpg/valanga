@@ -9,6 +9,7 @@ import { logs, Log, makeLogMesh, makeCrateVisual, applyCargoScale, containers, f
 import { beginRoad, extendRoad, endRoad, eraseRoads, undoRoad, clearRoads, ROAD_TYPES, onRoadsChanged } from './roads';
 import { repaintMinimap } from './minimap';
 import { addWall, removeWall, syncWall, wallAxes } from './rockwall';
+import { addGate, removeGate, syncGate, setGateEditor, gateObject } from './gate';
 import { beginSculpt, extendSculpt, endSculpt, undoSculpt, clearSculpt, SHAPES, onSculptChanged, brushOutline } from './terraform';
 import { beginSnow, extendSnow, endSnow, undoSnow, clearSnow, snowOutline, snowStrokeNow, SNOW_SHAPES } from './snowpaint';
 import { beginGrass, extendGrass, endGrass, undoGrass, clearGrass } from './grass';
@@ -19,7 +20,7 @@ import { BUILDING_GROUPS, BUILDING_LIB, attachExplorable, detachExplorable, refr
 import { surfaceY } from './snowlayer';
 import { addCircle, moveCircle, addBox } from './collide';
 import { inp } from './input';
-import { level, adopt, snapshot, readStore, writeStore, PRESET_KEYS, PresetKey, LightPreset, defaultLight, defaultPost, PostLook, TreeEdit, TreeAdd, PropEdit, PropAdd, ModelDef, ModelPlace, defaultOpts, EntPlace, EntKind, ENT_KINDS, defaultPackFit, RIFLE_BONES, ARM_BONES, TORSO_BONES, cargoScale, BED_LOGS, BED_CRATES, type VehicleSpawn, type RockWall, type FixtureEdit } from './leveldata';
+import { level, adopt, snapshot, readStore, writeStore, PRESET_KEYS, PresetKey, LightPreset, defaultLight, defaultPost, PostLook, TreeEdit, TreeAdd, PropEdit, PropAdd, ModelDef, ModelPlace, defaultOpts, EntPlace, EntKind, ENT_KINDS, defaultPackFit, RIFLE_BONES, ARM_BONES, TORSO_BONES, cargoScale, BED_LOGS, BED_CRATES, type VehicleSpawn, type RockWall, type GateWall, type FixtureEdit } from './leveldata';
 import { P, poseIdleForPack, setPackEditing, setPackPreview, touchPack, commitPackFit, movePackBone, applyPackFit, exitCar, seatForVehicleTest, giveItem, setHeld, setRifleEditing, setRiflePreview, showRifleClip, stepRifleEditor, rememberRifleGrip, commitRifleGrips, readRifleGrip, moveRifleBone, resetRifleGrip, rifleEditorClip, setRiflePaused, rememberArmBone, clearArmPose, setArmFreeze, armFreezeState, releaseEditorWeapon, riflePreviewOn, poseYawDeg, setPoseYaw } from './player';
 import { fitWeapon, fitAnim, useFit, placeEnemy, clearEnemy, copyCurrentPose, pasteCurrentPose, resetAnimPose } from './fitbridge';
 import { clipNames } from './gear';
@@ -28,6 +29,7 @@ import { car, poseVehicle, readVehicle, commitVehicle, resetVehicleSpawn, touchV
 import { moveAxe, clearAxe } from './worldaxe';
 import { addEnt, removeEnt, rebuildEnt, moveEnt, liveOf, showHelpers, KIND_NAMES, WEAPON_NAMES, SOUNDS, SPAWN_TYPES, ANIMAL_NAMES, objectChoices } from './spawns';
 import { HOUSE_KINDS } from './houses';
+import { attachFoliageShadow } from './foliagewind';
 import { WEATHERS } from './env';
 
 // ---------------------------------------------------------------- trees
@@ -42,6 +44,7 @@ function pool(geo: THREE.BufferGeometry, mat: THREE.Material | THREE.Material[],
   const c = new Chunked(geo, mat);
   const im = new THREE.InstancedMesh(geo, mat, 2048);
   im.count = 0; im.castShadow = true; im.receiveShadow = true; im.frustumCulled = false;
+  attachFoliageShadow(im);
   c.meshes.set('x', im);
   scene.add(im);
   return c;
@@ -165,9 +168,9 @@ function shot(name: string, read: (m: THREE.Matrix4) => THREE.Matrix4, gy: (x: n
 }
 const clipId = () => Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36);
 interface Item {
-  kind: 'tree' | 'log' | 'stump' | 'rock' | 'bush' | 'grass' | 'model' | 'ent' | 'axe' | 'wall' | 'site' | 'crate' | 'fire' | 'pickup';
+  kind: 'tree' | 'log' | 'stump' | 'rock' | 'bush' | 'grass' | 'model' | 'ent' | 'axe' | 'wall' | 'gate' | 'site' | 'crate' | 'fire' | 'pickup';
   name: string; r0: number; // ring size per metre of scale
-  tree?: Tree; note?: string; ent?: EntPlace; wall?: RockWall; model?: Prop; site?: MapSite; crate?: Container; fire?: Fire; pick?: Pickup; done?: () => void;
+  tree?: Tree; note?: string; ent?: EntPlace; wall?: RockWall; gate?: GateWall; model?: Prop; site?: MapSite; crate?: Container; fire?: Fire; pick?: Pickup; done?: () => void;
   get(m: THREE.Matrix4): THREE.Matrix4; set(m: THREE.Matrix4): void; record(): void; del(): void; gy(x: number, z: number): number;
   /** snapshot as it is now. spawn builds a new one on the matrix it is given. */
   copy(): PlaceClip;
@@ -281,6 +284,37 @@ const wallItem = (w: RockWall): Item => ({
     m.decompose(_p, _q, _s);
     const born = addWall(_p.x, _p.z, new THREE.Euler().setFromQuaternion(_q, 'YXZ').y, Math.max(1.2, Math.abs(_s.x)), Math.max(1.2, Math.abs(_s.y)), !!w.deck);
     const it = wallItem(born);
+    it.set(m);
+    return it;
+  }),
+});
+const gateItem = (g: GateWall): Item => ({
+  kind: 'gate', name: 'Parete invisibile', gate: g, r0: Math.max(1, g.w * 0.15),
+  note: 'Si vede solo nell\'editor. In partita è invisibile: player e veicolo si fermano sulla faccia. Con Messaggio, il testo compare a pochi millimetri dal contatto.',
+  get: (m) => m.compose(_p.set(g.x, g.y, g.z), _q.setFromEuler(new THREE.Euler(g.rx || 0, g.yaw || 0, g.rz || 0, 'YXZ')), _s.set(g.w, g.h, Math.max(0.05, g.d))),
+  set: (m) => {
+    m.decompose(_p, _q, _s);
+    g.x = +_p.x.toFixed(2); g.y = +_p.y.toFixed(2); g.z = +_p.z.toFixed(2);
+    const e = new THREE.Euler().setFromQuaternion(_q, 'YXZ');
+    g.rx = +e.x.toFixed(4); g.yaw = +e.y.toFixed(4); g.rz = +e.z.toFixed(4);
+    g.w = Math.max(0.4, Math.min(80, +Math.abs(_s.x).toFixed(2)));
+    g.h = Math.max(0.4, Math.min(40, +Math.abs(_s.y).toFixed(2)));
+    g.d = Math.max(0.05, Math.min(30, +Math.abs(_s.z).toFixed(2)));
+    proxy.quaternion.copy(_q);
+    proxy.position.set(g.x, g.y, g.z);
+    proxy.scale.set(g.w, g.h, g.d);
+    syncGate(g);
+    renderGatePanel();
+  },
+  record: () => {},
+  del: () => { removeGate(g); renderGatePanel(); },
+  gy: (x, z) => placeGround(x, z),
+  copy: () => shot('Parete invisibile', (m) => m.compose(_p.set(g.x, g.y, g.z), _q.setFromEuler(new THREE.Euler(g.rx || 0, g.yaw || 0, g.rz || 0, 'YXZ')), _s.set(g.w, g.h, Math.max(0.05, g.d))), (x, z) => placeGround(x, z), (m) => {
+    m.decompose(_p, _q, _s);
+    const born = addGate(_p.x, _p.z, 0, Math.max(0.4, Math.abs(_s.x)), Math.max(0.4, Math.abs(_s.y)), Math.max(0.05, Math.abs(_s.z)));
+    born.msgOn = !!g.msgOn;
+    born.msg = g.msg || '';
+    const it = gateItem(born);
     it.set(m);
     return it;
   }),
@@ -752,6 +786,7 @@ export function toggle(force?: boolean) {
   const on = force ?? !dbg.on;
   if (on === dbg.on) return;
   dbg.on = on;
+  setGateEditor(on);
   showHelpers(on);
   document.body.classList.toggle('dbg-on', on);
   root.style.display = on ? 'flex' : 'none';
@@ -837,7 +872,7 @@ const keys = new Set<string>();
 function typing(e: Event) { const t = e.target as HTMLElement; return t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA'); }
 /** placing objects: map, models, buildings, entities. Not paint tools, light, or gear. */
 function mapPlace() {
-  return mainTab === 'map' || mainTab === 'models' || mainTab === 'buildings' || mainTab === 'ents';
+  return mainTab === 'map' || mainTab === 'models' || mainTab === 'buildings' || mainTab === 'ents' || mainTab === 'gates';
 }
 let clip: PlaceClip | null = null;
 let lastPaste: THREE.Matrix4 | null = null;
@@ -954,6 +989,7 @@ const sc = { s: 0, r: 8, h: 6 };
 const sn = { sh: 0, w: 2.5, h: 0.45, erase: false };
 const gr = { r: 5, d: 0.55, sc: 1, erase: false };
 const wallSz = { w: 8, h: 6 };
+const gateSz = { w: 8, h: 4, d: 0.4 };
 const deckSz = { w: 6, d: 6 };
 let wallTool = false;
 let deckTool = false;
@@ -1038,6 +1074,11 @@ function onUp(e: PointerEvent) {
   if (d.gizmo || d.moved || d.b !== 0 || e.target !== dom) return;
   if (mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy') return;
   pick(e.clientX, e.clientY);
+  if (mainTab === 'gates' && sel?.kind !== 'gate') {
+    const g = groundAt(e.clientX, e.clientY);
+    if (g) placeInvisible(g.x, g.z);
+    return;
+  }
   if (sculptMode() && (wallTool || deckTool) && sel?.kind !== 'wall') {
     const g = groundAt(e.clientX, e.clientY);
     if (g) { select(null); if (deckTool) placeDeck(g.x, g.z); else placeRockWall(g.x, g.z); }
@@ -1062,6 +1103,7 @@ function meshPick(cx: number, cy: number): { dist: number; mk: () => Item } | nu
   for (const c of containers) if (c.editId && c.state === 'ground' && c.obj.visible) add(c.obj, () => crateItem(c));
   for (const f of fires) if (f.editId && f.fuel > 0 && f.obj.visible) add(f.obj, () => fireItem(f));
   for (const p of pickups) if (p.editId && p.obj.visible) add(p.obj, () => pickupItem(p));
+  for (const g of level.gates ?? []) add(gateObject(g), () => gateItem(g));
   for (const pr of props) if (pr.obj.visible) add(pr.obj, () => modelItem(pr));
   for (const e of level.ents) add(liveOf(e)?.house?.b.group, () => entItem(e));
   if (!roots.length) return null;
@@ -1162,7 +1204,7 @@ function select(it: Item | null) {
   if (it) {
     it.get(_m).decompose(proxy.position, proxy.quaternion, proxy.scale);
     tc.attach(proxy);
-    if (it.kind === 'wall') { const uni = root.querySelector('#dz-uni') as HTMLInputElement | null; if (uni) uni.checked = false; }
+    if (it.kind === 'wall' || it.kind === 'gate') { const uni = root.querySelector('#dz-uni') as HTMLInputElement | null; if (uni) uni.checked = false; }
   } else if (packGizmo && P.pack) tc.attach(P.pack);
   else if (rifleGizmo) { const w = fitWeapon(); if (w) tc.attach(w); else tc.detach(); }
   else if (bedOn && bedGhost) tc.attach(bedGhost);
@@ -1176,6 +1218,7 @@ function select(it: Item | null) {
   (root.querySelector('#dz-dup') as HTMLElement).style.display = it && it.kind !== 'axe' ? '' : 'none';
   renderEntOpts();
   if (it?.ent && mainTab !== 'ents') (root.querySelector('.dz-tabs button[data-t=ents]') as HTMLElement).click();
+  if (it?.gate && mainTab !== 'gates') (root.querySelector('.dz-tabs button[data-t=gates]') as HTMLElement).click();
   (root.querySelector('#dz-selname') as HTMLElement).textContent = it ? it.name : '';
   (root.querySelector('#dz-selnote') as HTMLElement).textContent = it?.note ?? '';
   fillSel();
@@ -1183,12 +1226,49 @@ function select(it: Item | null) {
   if (wallTool) renderWallList();
   if (deckTool) renderDeckList();
   renderWorldList();
+  renderGatePanel();
 }
 function gizmoAxes() {
   const wall = sel?.kind === 'wall';
   tc.showX = true;
   tc.showY = true;
   tc.showZ = !(wall && tc.mode === 'scale');
+}
+function placeInvisible(x: number, z: number) {
+  const g = addGate(x, z, dbg.yaw, gateSz.w, gateSz.h, gateSz.d);
+  g.y = +placeGround(x, z).toFixed(2);
+  syncGate(g);
+  select(gateItem(g));
+  markDirty();
+  focusSel();
+}
+function renderGatePanel() {
+  const box = root?.querySelector('#dz-glist') as HTMLElement | null;
+  const opt = root?.querySelector('#dz-gateopt') as HTMLElement | null;
+  if (opt) {
+    const g = sel?.kind === 'gate' ? sel.gate : null;
+    opt.style.display = g ? 'block' : 'none';
+    if (g) {
+      const on = opt.querySelector('#dz-gatemsgon') as HTMLInputElement | null;
+      const tx = opt.querySelector('#dz-gatemsg') as HTMLTextAreaElement | null;
+      if (on) on.checked = !!g.msgOn;
+      if (tx && document.activeElement !== tx) tx.value = g.msg || '';
+      if (tx) tx.style.display = g.msgOn ? 'block' : 'none';
+    }
+  }
+  if (!box) return;
+  const rows = level.gates ?? [];
+  if (!rows.length) { box.innerHTML = '<div class="dz-help">Nessuna parete. Clicca sul terreno, o su Piazza parete.</div>'; return; }
+  box.innerHTML = rows.map((g, i) => `<div class="dz-ver ${sel?.gate === g ? 'on' : ''}"><span>Parete ${i + 1}<small>${g.w.toFixed(1)} × ${g.h.toFixed(1)} m${g.msgOn && g.msg ? ' · messaggio' : ''}</small></span><button data-gi="${g.id}">Scegli</button><button data-gx="${g.id}" class="warn">✕</button></div>`).join('');
+  box.querySelectorAll<HTMLElement>('button[data-gi]').forEach((b) => (b.onclick = () => {
+    const g = level.gates.find((x) => x.id === b.dataset.gi); if (!g) return;
+    select(gateItem(g)); focusSel();
+  }));
+  box.querySelectorAll<HTMLElement>('button[data-gx]').forEach((b) => (b.onclick = () => {
+    const g = level.gates.find((x) => x.id === b.dataset.gx); if (!g) return;
+    if (sel?.gate === g) select(null);
+    removeGate(g); markDirty(); renderGatePanel();
+  }));
 }
 function placeRockWall(x: number, z: number) {
   const w = addWall(x, z, dbg.yaw, wallSz.w, wallSz.h);
@@ -1851,7 +1931,7 @@ function buildUI() {
   const pk = (label: string, id: string, a: number, b: number, st: number) => row(label, `<input type="range" id="${id}r" min="${a}" max="${b}" step="${st}"><input type="number" id="${id}" step="${st}">`);
   root = $(`<div class="dz" style="display:none">
     <div class="dz-head"><b>DEBUG · EDITOR</b><span id="dz-status"></span><button id="dz-exit" title="Esci (F9)">✕</button></div>
-    <div class="dz-tabs"><button data-t="vehicle" class="dz-tab-car">Veicolo</button><button data-t="map" class="on">Mappa</button><button data-t="models">Modelli</button><button data-t="buildings">Edifici</button><button data-t="roads">Strade</button><button data-t="sculpt">Terreno</button><button data-t="grass">Erba</button><button data-t="ents">Entità</button><button data-t="pack">Zaino</button><button data-t="rifle">Fucile</button><button data-t="bow">Arco</button><button data-t="axe">Ascia</button><button data-t="enemy">Nemici</button><button data-t="light">Luce</button><button data-t="fx">EFFETTI</button><button data-t="save">Salva</button></div>
+    <div class="dz-tabs"><button data-t="vehicle" class="dz-tab-car">Veicolo</button><button data-t="map" class="on">Mappa</button><button data-t="models">Modelli</button><button data-t="buildings">Edifici</button><button data-t="roads">Strade</button><button data-t="sculpt">Terreno</button><button data-t="grass">Erba</button><button data-t="gates">Pareti invisibili</button><button data-t="ents">Entità</button><button data-t="pack">Zaino</button><button data-t="rifle">Fucile</button><button data-t="bow">Arco</button><button data-t="axe">Ascia</button><button data-t="enemy">Nemici</button><button data-t="light">Luce</button><button data-t="fx">EFFETTI</button><button data-t="save">Salva</button></div>
     <div class="dz-body">
       <section data-p="map">
         <div class="dz-help">Trascina per muoverti · tasto destro (o Shift) per ruotare la visuale · rotella per lo zoom · WASD/frecce per scorrere · Q per girare · E posizione · R rotazione · Ctrl+C copia · Ctrl+V incolla · clic su qualsiasi elemento per sceglierlo</div>
@@ -1935,6 +2015,19 @@ function buildUI() {
         <div class="dz-btns"><button id="dz-gundo">↶ Annulla ultimo</button><button id="dz-gclear" class="warn">Cancella tutta l'erba</button></div>
         <div class="dz-help">Intensità alta: i ciuffi escono uno attaccato all'altro. Intensità bassa: restano più distanti. La scala cambia quanto è grande ogni ciuffo. Si piegano col vento come l'erba della valle. Si salva insieme al mondo.</div>
       </section>
+      <section data-p="gates" style="display:none">
+        <div class="dz-help">Clic sul terreno per piazzare. 1 sposta, 2 ruota, 3 scala larghezza, altezza e spessore. In partita la parete non si vede: player e veicolo si fermano sulla faccia.</div>
+        ${row('Larghezza (m)', '<input type="range" id="dz-gw" min="0.4" max="40" step="0.1" value="8"><em id="dz-gwv">8</em>')}
+        ${row('Altezza (m)', '<input type="range" id="dz-gh" min="0.4" max="20" step="0.1" value="4"><em id="dz-ghv">4</em>')}
+        ${row('Spessore (m)', '<input type="range" id="dz-gthick" min="0.05" max="4" step="0.05" value="0.4"><em id="dz-gthickv">0.4</em>')}
+        <div class="dz-btns"><button id="dz-gadd" class="main">Piazza parete</button></div>
+        <div id="dz-gateopt" style="display:none">
+          <label class="dz-check"><input type="checkbox" id="dz-gatemsgon"> Messaggio</label>
+          <textarea id="dz-gatemsg" maxlength="180" style="width:100%;min-height:64px;display:none;box-sizing:border-box" placeholder="Testo che compare a contatto"></textarea>
+          <div class="dz-help">Se spunti Messaggio, il testo compare quando player o veicolo arrivano a pochi millimetri e non possono passare.</div>
+        </div>
+        <div id="dz-glist"></div>
+      </section>
       <section data-p="ents" style="display:none">
         <div class="dz-help">Ogni cosa compare al centro della visuale: poi la sposti, la giri e la scali col gizmo. Clic sul palo colorato o sul nome per sceglierla. I segni colorati si vedono solo nell'editor.</div>
         <div class="dz-btns dz-eadd">${ENT_KINDS.map((k) => `<button data-ek="${k}">+ ${k === 'house' ? 'Casa casuale' : KIND_NAMES[k]}</button>`).join('')}</div>
@@ -2016,7 +2109,7 @@ function buildUI() {
         ${row('Anteprima ora', '<input type="range" id="dz-hour" min="0" max="24" step="0.05"><em id="dz-hourv"></em>')}
         ${row('Anteprima meteo', `<select id="dz-wx">${Object.keys(WEATHER_PREVIEW).map((k) => `<option>${k}</option>`).join('')}</select>`)}
         <div class="dz-tabs dz-sub">${PRESET_KEYS.map((k) => `<button data-k="${k}" class="${k === tab ? 'on' : ''}">${NAMES[k]}</button>`).join('')}</div>
-        <div class="dz-help">Ciò che imposti qui è l'aspetto del gioco a quell'ora; tra un momento e l'altro la luce sfuma da sola.</div>
+        <div class="dz-help">Ciò che imposti qui è l'aspetto del gioco a quell'ora. Salva il mondo tiene i quattro momenti, l'ora e il meteo scelti qui: ogni partita nuova parte da lì. Durante la partita l'ora scorre e la luce sfuma da un momento all'altro.</div>
         <div id="dz-lf"></div>
         <div class="dz-btns"><button id="dz-lreset">Valori iniziali di questo momento</button></div>
       </section>
@@ -2030,9 +2123,9 @@ function buildUI() {
         <div class="dz-btns"><button id="dz-spawn" class="main">Il giocatore parte da questo punto</button></div>
         ${row('Nome versione', '<input type="text" id="dz-vname" placeholder="es. bosco a nord">')}
         <div class="dz-btns"><button id="dz-save" class="main">💾 Salva il mondo</button></div>
-        <div class="dz-help">Salva luci, effetti, terreno, pareti rocciose, strade, erba, alberi, case, tende, casse, falò, modelli, la partenza del giocatore, l'aggancio dello zaino, gli agganci del fucile, la posizione del veicolo, i posti sul cassone e tutto quello che hai spostato, ruotato, scalato o eliminato. Quel salvataggio è il mondo con cui parte ogni partita nuova, anche dopo aver chiuso la pagina, e viene caricato sul repository GitHub valanga.</div>
+        <div class="dz-help">Salva luci, effetti, terreno, pareti rocciose, pareti invisibili, strade, erba, alberi, case, tende, casse, falò, modelli, la partenza del giocatore, l'aggancio dello zaino, gli agganci del fucile, la posizione del veicolo, i posti sul cassone e tutto quello che hai spostato, ruotato, scalato o eliminato. Quel salvataggio è il mondo con cui parte ogni partita nuova, anche dopo aver chiuso la pagina, e viene caricato sul repository GitHub valanga.</div>
         <div class="dz-btns"><button id="dz-export" class="main">⬇ Esporta la mappa</button><button id="dz-import">⬆ Importa file</button><button id="dz-build">Ricarica l'ultimo salvataggio</button></div>
-        <div class="dz-help">Esporta scarica <b>edits.json</b>: neve, montagne, acqua, strade, erba, pareti, alberi, case, oggetti messi e oggetti tolti. Sostituisci <b>public/assets/level/edits.json</b> nella copia locale e caricalo su GitHub.</div>
+        <div class="dz-help">Esporta scarica <b>edits.json</b>: neve, montagne, acqua, strade, erba, pareti, pareti invisibili, alberi, case, oggetti messi e oggetti tolti. Sostituisci <b>public/assets/level/edits.json</b> nella copia locale e caricalo su GitHub.</div>
         <input type="file" id="dz-file" accept=".json,application/json" style="display:none">
         <div id="dz-vers"></div>
       </section>
@@ -2073,7 +2166,9 @@ function buildUI() {
     if (b.dataset.t === 'models') renderModels();
     if (b.dataset.t === 'buildings') renderBuildings();
     if (b.dataset.t === 'ents') renderEntList();
+    if (b.dataset.t === 'gates') renderGatePanel();
     if (b.dataset.t === 'fx') refreshFx();
+    if (b.dataset.t === 'light') refreshLight();
     mainTab = b.dataset.t ?? 'map';
     if (mainTab === 'pack') enterPackEdit();
     else if (mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy') enterRifleEdit();
@@ -2113,6 +2208,7 @@ function buildUI() {
     for (const a of level.models.placed) a.p = [(a.p[0] ?? 0) * f, null, (a.p[2] ?? 0) * f];
     for (const e of level.ents) { e.p[0] = +(e.p[0] * f).toFixed(2); e.p[2] = +(e.p[2] * f).toFixed(2); }
     for (const w of level.walls) { w.x = +(w.x * f).toFixed(2); w.z = +(w.z * f).toFixed(2); }
+    for (const g of level.gates ?? []) { g.x = +(g.x * f).toFixed(2); g.z = +(g.z * f).toFixed(2); }
     for (const s of level.sites) if (s.p) { s.p[0] = +(s.p[0] * f).toFixed(2); s.p[2] = +(s.p[2] * f).toFixed(2); }
     for (const s of level.fixtures ?? []) if (s.p) { s.p[0] = +(s.p[0] * f).toFixed(2); s.p[2] = +(s.p[2] * f).toFixed(2); }
     if (level.vehicle) { level.vehicle.x = +(level.vehicle.x * f).toFixed(2); level.vehicle.z = +(level.vehicle.z * f).toFixed(2); }
@@ -2262,10 +2358,15 @@ function buildUI() {
   const hour = q<HTMLInputElement>('#dz-hour');
   hour.oninput = () => { dbg.hour = parseFloat(hour.value); q('#dz-hourv').textContent = hhmm(dbg.hour); };
   q<HTMLSelectElement>('#dz-wx').onchange = (e) => {
-    const k = (e.target as HTMLSelectElement).value, w = WEATHER_PREVIEW[k];
-    if (!w) { if (savedWeather) Object.assign(G.weather, JSON.parse(savedWeather)); return; }
-    Object.assign(G.weather, w, { target: { ...G.weather.target, ...w } });
+    const k = (e.target as HTMLSelectElement).value;
+    const full = WEATHERS.find((w) => w.kind === k);
+    if (!full) { if (savedWeather) Object.assign(G.weather, JSON.parse(savedWeather)); return; }
+    Object.assign(G.weather, { kind: full.kind, icon: full.icon, wind: full.wind, snow: full.snow, fog: full.fog, tempOff: full.tempOff, target: { wind: full.wind, snow: full.snow, fog: full.fog, tempOff: full.tempOff } });
   };
+  if (level.weather) {
+    const sel = q<HTMLSelectElement>('#dz-wx');
+    if ([...sel.options].some((o) => o.value === level.weather!.kind)) sel.value = level.weather.kind;
+  }
   root.querySelectorAll<HTMLElement>('.dz-sub button').forEach((b) => (b.onclick = () => {
     tab = b.dataset.k as PresetKey;
     root.querySelectorAll('.dz-sub button').forEach((x) => x.classList.toggle('on', x === b));
@@ -2274,12 +2375,18 @@ function buildUI() {
   q('#dz-lreset').onclick = () => { level.light[tab] = defaultLight()[tab]; markDirty(); refreshLight(); };
   q('#dz-openfx').onclick = () => { (root.querySelector('.dz-tabs:not(.dz-sub) button[data-t=fx]') as HTMLElement).click(); };
   q('#dz-fxreset').onclick = () => { level.post = defaultPost(); markDirty(); refreshFx(); };
+  refreshLight();
   refreshFx();
   // save
   const saveWorld = async () => {
     commitPackFit();
     commitVehicle();
     rememberRifleGrip();
+    const wxName = (q<HTMLSelectElement>('#dz-wx')).value;
+    const full = WEATHERS.find((w) => w.kind === wxName);
+    level.hour = Math.round((((dbg.hour % 24) + 24) % 24) * 100) / 100;
+    level.weather = full ? { kind: full.kind, icon: full.icon, wind: full.wind, snow: full.snow, fog: full.fog, tempOff: full.tempOff } : null;
+    if (full) Object.assign(G.weather, { kind: full.kind, icon: full.icon, wind: full.wind, snow: full.snow, fog: full.fog, tempOff: full.tempOff, target: { wind: full.wind, snow: full.snow, fog: full.fog, tempOff: full.tempOff } });
     status('Salvo il mondo…');
     const data = snapshot();
     const savedAt = Date.now();
@@ -2310,6 +2417,10 @@ function buildUI() {
         bakedOk = back?.savedAt === savedAt && !!back?.light;
       }
     } catch { bakedOk = false; }
+    if (bakedOk) {
+      savedHour = dbg.hour;
+      savedWeather = JSON.stringify(G.weather);
+    }
     const st = readStore();
     const name = (q<HTMLInputElement>('#dz-vname')).value.trim() || 'Mondo ' + (st.versions.length + 1);
     st.versions.unshift({ name, t: savedAt, data });
@@ -2613,7 +2724,9 @@ function buildUI() {
       `erba ${data.grass.length}`,
       `alberi +${data.trees.added.length} / −${data.trees.edits.filter((e) => e.del).length}`,
       `tolti dal mondo ${data.fixtures.filter((f) => f.del).length + data.sites.filter((s) => s.del).length}`,
-      `oggetti ${data.models.placed.length + data.ents.length + data.walls.length}`,
+      `pareti ${data.walls.length}`,
+      `pareti invisibili ${data.gates?.length ?? 0}`,
+      `oggetti ${data.models.placed.length + data.ents.length}`,
     ];
     return { json: JSON.stringify({ ...data, savedAt: Date.now() }), bits };
   };
@@ -2696,6 +2809,23 @@ function buildUI() {
   gsI.oninput = () => { gr.sc = parseFloat(gsI.value); q('#dz-gsv').textContent = gsI.value; };
   q('#dz-gundo').onclick = () => { if (undoGrass()) markDirty(); };
   q('#dz-gclear').onclick = () => { if (confirm('Cancellare tutta l\'erba dipinta? Puoi sempre tornare a una versione salvata.') && clearGrass()) markDirty(); };
+  const gwI = q<HTMLInputElement>('#dz-gw'), ghI = q<HTMLInputElement>('#dz-gh'), gtI = q<HTMLInputElement>('#dz-gthick');
+  gwI.oninput = () => { gateSz.w = parseFloat(gwI.value); q('#dz-gwv').textContent = gwI.value; };
+  ghI.oninput = () => { gateSz.h = parseFloat(ghI.value); q('#dz-ghv').textContent = ghI.value; };
+  gtI.oninput = () => { gateSz.d = parseFloat(gtI.value); q('#dz-gthickv').textContent = gtI.value; };
+  q('#dz-gadd').onclick = () => placeInvisible(dbg.target.x, dbg.target.z);
+  q<HTMLInputElement>('#dz-gatemsgon').onchange = () => {
+    const g = sel?.kind === 'gate' ? sel.gate : null; if (!g) return;
+    g.msgOn = q<HTMLInputElement>('#dz-gatemsgon').checked;
+    markDirty();
+    renderGatePanel();
+  };
+  q<HTMLTextAreaElement>('#dz-gatemsg').oninput = () => {
+    const g = sel?.kind === 'gate' ? sel.gate : null; if (!g) return;
+    g.msg = q<HTMLTextAreaElement>('#dz-gatemsg').value.slice(0, 180);
+    markDirty();
+    renderGatePanel();
+  };
   // models
   const glb = q<HTMLInputElement>('#dz-glb');
   q('#dz-glbpick').onclick = () => glb.click();
@@ -2898,21 +3028,36 @@ function fillRole() {
   });
 }
 function fillSel() {
-  if (!sel) return;
+  const it = sel;
+  if (!it) return;
   const e = new THREE.Euler().setFromQuaternion(proxy.quaternion, 'YXZ');
   const D = THREE.MathUtils.radToDeg;
   const v: Record<string, number> = { px: proxy.position.x, py: proxy.position.y, pz: proxy.position.z, rx: D(e.x), ry: D(e.y), rz: D(e.z), sx: proxy.scale.x, sy: proxy.scale.y, sz: proxy.scale.z };
+  const scaleName: Record<string, string> = it.kind === 'gate'
+    ? { sx: 'Larghezza (m)', sy: 'Altezza (m)', sz: 'Spessore (m)' }
+    : { sx: 'Scala X', sy: 'Scala Y', sz: 'Scala Z' };
   root.querySelectorAll<HTMLInputElement>('#dz-tf input').forEach((i) => {
     const k = i.dataset.k ?? i.dataset.n ?? '';
+    const lab = i.closest('label')?.querySelector('span');
+    if (lab && scaleName[k]) lab.textContent = scaleName[k];
+    if (k === 'sx' || k === 'sy' || k === 'sz') {
+      if (it.kind === 'gate') {
+        i.min = k === 'sz' ? '0.05' : '0.4';
+        i.max = k === 'sz' ? '30' : k === 'sy' ? '40' : '80';
+      } else {
+        i.min = '0.05';
+        i.max = '12';
+      }
+    }
     if (document.activeElement === i) return;
     i.value = (Math.round(v[k] * 100) / 100).toString();
   });
   const rowE = root.querySelector('#dz-explrow') as HTMLElement | null;
   const cb = root.querySelector('#dz-expl') as HTMLInputElement | null;
   if (rowE && cb) {
-    const show = sel.kind === 'model' && !!sel.model;
+    const show = it.kind === 'model' && !!it.model;
     rowE.style.display = show ? '' : 'none';
-    if (show && document.activeElement !== cb) cb.checked = !!sel.model!.place.explorable;
+    if (show && document.activeElement !== cb) cb.checked = !!it.model!.place.explorable;
   }
 }
 function refreshLight() {

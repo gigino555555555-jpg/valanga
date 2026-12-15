@@ -10,6 +10,7 @@ import type { Log, Container } from './entities';
 import { stamp } from './snowlayer';
 import { level, defaultBed, cargoScale, type BedLayout, type BedSlot, type VehicleSpawn } from './leveldata';
 import { attachXray } from './xray';
+import { pushGateBody, holdGateBody } from './gate';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 export const car = {
@@ -656,6 +657,7 @@ export function driveCar(dt: number, throttle: number, steerIn: number) {
   car.lat = clamp(car.lat, -6, 6);
   vx = fx * car.speed + rx * car.lat;
   vz = fz * car.speed + rz * car.lat;
+  const gateFromX = car.pos.x, gateFromZ = car.pos.z;
   car.pos.x += vx * dt;
   car.pos.z += vz * dt;
   if (!braking && throttle !== 0 && car.fuel > 0) car.fuel = Math.max(0, car.fuel - Math.abs(throttle) * dt * 0.12);
@@ -704,9 +706,44 @@ export function driveCar(dt: number, throttle: number, steerIn: number) {
         }
       }
     }
+    const hbGate = carHull();
+    const samples: { x: number; y: number; z: number }[] = [];
+    for (const gy of [0.25, 0.9, 1.55]) {
+      for (const [lx, lz] of [[hbGate.minX, hbGate.minZ], [hbGate.maxX, hbGate.minZ], [hbGate.minX, hbGate.maxZ], [hbGate.maxX, hbGate.maxZ], [hbGate.minX, 0], [hbGate.maxX, 0], [0, hbGate.minZ], [0, hbGate.maxZ]] as [number, number][]) {
+        samples.push({ x: car.pos.x + (rx * lx + fx * lz) * sc, y: car.pos.y + gy, z: car.pos.z + (rz * lx + fz * lz) * sc });
+      }
+    }
+    const gate = pushGateBody(samples, 0.006);
+    if (gate.hit) {
+      car.pos.x += gate.dx; car.pos.z += gate.dz;
+      const intoG = -(vx * gate.nx + vz * gate.nz);
+      if (intoG > 0) { vx += gate.nx * intoG; vz += gate.nz * intoG; }
+    }
   }
   fx = Math.sin(car.heading); fz = Math.cos(car.heading);
   rx = Math.cos(car.heading); rz = -Math.sin(car.heading);
+  {
+    const movedX = car.pos.x - gateFromX, movedZ = car.pos.z - gateFromZ;
+    const hbStop = carHull();
+    const stopAt: { x: number; y: number; z: number }[] = [];
+    for (const gy of [0.25, 0.9, 1.55]) {
+      for (const [lx, lz] of [[hbStop.minX, hbStop.minZ], [hbStop.maxX, hbStop.minZ], [hbStop.minX, hbStop.maxZ], [hbStop.maxX, hbStop.maxZ], [hbStop.minX, 0], [hbStop.maxX, 0], [0, hbStop.minZ], [0, hbStop.maxZ]] as [number, number][]) {
+        stopAt.push({ x: car.pos.x + (rx * lx + fx * lz) * sc, y: car.pos.y + gy, z: car.pos.z + (rz * lx + fz * lz) * sc });
+      }
+    }
+    const held = holdGateBody(stopAt.map((p) => ({ x: p.x - movedX, y: p.y, z: p.z - movedZ })), stopAt, 0.006);
+    if (held.hit) {
+      car.pos.x += held.dx; car.pos.z += held.dz;
+      const intoH = -(vx * held.nx + vz * held.nz);
+      if (intoH > 0) { vx += held.nx * intoH; vz += held.nz * intoH; }
+    }
+    const stuck = pushGateBody(stopAt.map((p) => ({ x: p.x + held.dx, y: p.y, z: p.z + held.dz })), 0.006);
+    if (stuck.hit) {
+      car.pos.x += stuck.dx; car.pos.z += stuck.dz;
+      const intoS = -(vx * stuck.nx + vz * stuck.nz);
+      if (intoS > 0) { vx += stuck.nx * intoS; vz += stuck.nz * intoS; }
+    }
+  }
   car.speed = vx * fx + vz * fz;
   car.lat = vx * rx + vz * rz;
 

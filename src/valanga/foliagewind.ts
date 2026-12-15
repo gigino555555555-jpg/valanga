@@ -38,8 +38,20 @@ varying vec3 vFolN;
 varying vec3 vFolP;
 `;
 
-const VERT_BODY = `
-{
+const DEPTH_HEAD = `
+uniform float uTime;
+uniform float uWindStrength;
+uniform vec2 uWindDirection;
+uniform float uGustStrength;
+uniform float uSwayScale;
+uniform float uFlutterScale;
+uniform float uFreq;
+uniform float uCrouch;
+uniform float uMinY;
+uniform float uMaxY;
+`;
+
+const VERT_MOTION = `
   mat4 folM = modelMatrix;
   #ifdef USE_INSTANCING
   folM = modelMatrix * instanceMatrix;
@@ -81,6 +93,11 @@ const VERT_BODY = `
   transformed.xz += ld * fl * fAmp;
   transformed.xz += vec2(-ld.y, ld.x) * fl * fAmp * 0.35;
   transformed.y += fl * fAmp * 0.2;
+`;
+
+const VERT_BODY = `
+{
+${VERT_MOTION}
   vec3 wn = folR * normal;
   float wnl = length(wn);
   vFolN = wnl > 1e-5 ? wn / wnl : vec3(0.0, 1.0, 0.0);
@@ -209,6 +226,63 @@ export function stillFoliage(src: THREE.Material | THREE.Material[]): THREE.Mate
     return c;
   };
   return Array.isArray(src) ? src.map(one) : one(src);
+}
+
+const depthSlot: LocalWind = {
+  uSwayScale: { value: 1 },
+  uFlutterScale: { value: 1 },
+  uFreq: { value: 1 },
+  uSnow: { value: 0 },
+  uWhite: { value: 0 },
+  uCrouch: { value: 0 },
+  uMinY: { value: 0 },
+  uMaxY: { value: 1 },
+};
+let foliageDepth: THREE.MeshDepthMaterial | null = null;
+function depthMaterial() {
+  if (foliageDepth) return foliageDepth;
+  const m = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+  m.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, foliageUniforms, depthSlot);
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', `#include <common>\n${DEPTH_HEAD}`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n{${VERT_MOTION}}`);
+  };
+  m.customProgramCacheKey = () => 'foliageDepthWind1';
+  foliageDepth = m;
+  return m;
+}
+function copyWind(src: LocalWind | undefined) {
+  const s = depthSlot;
+  if (!src) {
+    s.uSwayScale.value = 0; s.uFlutterScale.value = 0; s.uCrouch.value = 0;
+    return;
+  }
+  s.uSwayScale.value = src.uSwayScale.value;
+  s.uFlutterScale.value = src.uFlutterScale.value;
+  s.uFreq.value = src.uFreq.value;
+  s.uCrouch.value = src.uCrouch.value;
+  s.uMinY.value = src.uMinY.value;
+  s.uMaxY.value = src.uMaxY.value;
+}
+
+/** The sun's shadow pass bends with the same wind as the drawn tree, one pose per instance. */
+export function attachFoliageShadow(mesh: THREE.Mesh) {
+  const list = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+  if (!list.some((m) => m?.userData?.foliageWind)) return false;
+  mesh.customDepthMaterial = depthMaterial();
+  mesh.onBeforeShadow = (_r, _o, _c, _sc, _g, depthPass, group) => {
+    const index = (group as unknown as { materialIndex?: number } | null)?.materialIndex ?? 0;
+    const src = list[index];
+    copyWind(src?.userData?.foliageWind as LocalWind | undefined);
+    if (!(depthPass instanceof THREE.MeshDepthMaterial)) return;
+    const cut = src?.userData?.leafDepth as THREE.MeshDepthMaterial | undefined;
+    if (!cut) return;
+    depthPass.map = cut.map ?? depthPass.map;
+    depthPass.alphaMap = cut.alphaMap ?? null;
+    depthPass.alphaTest = cut.alphaTest ?? 0;
+  };
+  return true;
 }
 
 /** Gauge stages: Calmo 0.12, Fresco 0.35, Forte 0.70, Bufera 1.15. Weather wind already eases. */
