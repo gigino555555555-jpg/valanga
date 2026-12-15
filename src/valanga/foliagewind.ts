@@ -56,13 +56,17 @@ const VERT_BODY = `
   vec2 ld = vec2(dot(ax, folW), dot(az, folW));
   float ldL = length(ld);
   ld = ldL > 1e-4 ? ld / ldL : vec2(1.0, 0.0);
-  float phase = folOrg.x * 0.17 + folOrg.z * 0.13;
-  float freq = max(uFreq, 0.2);
+  float seed = fract(sin(dot(folOrg.xz, vec2(127.1, 311.7))) * 43758.5453);
+  float wob = (seed - 0.5) * 0.7;
+  float wc = cos(wob), ws = sin(wob);
+  ld = vec2(ld.x * wc - ld.y * ws, ld.x * ws + ld.y * wc);
+  float phase = folOrg.x * 0.17 + folOrg.z * 0.13 + seed * 6.28318;
+  float freq = max(uFreq, 0.2) * (0.78 + seed * 0.44);
   float gust = 0.62 + 0.38 * sin(uTime * 0.52 * freq + phase * 0.23);
   gust += uGustStrength * 0.22 * sin(uTime * 1.65 * freq + phase * 0.91);
   gust = clamp(gust, 0.15, 1.65);
   float sway = sin(uTime * 0.82 * freq + phase) * 0.7 + sin(uTime * 0.31 * freq + phase * 0.47 + 1.2) * 0.3;
-  float ang = sway * uWindStrength * uSwayScale * (0.42 + 0.58 * gust) * 0.48;
+  float ang = sway * uWindStrength * uSwayScale * (0.42 + 0.58 * gust) * (0.36 + seed * 0.28);
   float span = max(0.001, uMaxY - uMinY);
   float h = clamp((position.y - uMinY) / span, 0.0, 1.0);
   float h2 = h * h;
@@ -152,7 +156,7 @@ function dress(mat: THREE.MeshStandardMaterial, local: LocalWind) {
       .replace('#include <common>', `#include <common>\n${FRAG_HEAD}`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>\n${FRAG_BODY}`);
   };
-  mat.customProgramCacheKey = () => 'foliageWind2';
+  mat.customProgramCacheKey = () => 'foliageWind3';
 }
 
 /** Bend living pines, stiffen dead ones, shiver bushes. Snow only on leaves. */
@@ -199,7 +203,7 @@ export function stillFoliage(src: THREE.Material | THREE.Material[]): THREE.Mate
         uMaxY: { value: wind.uMaxY.value },
       };
       c.onBeforeCompile = m.onBeforeCompile;
-      c.customProgramCacheKey = () => 'foliageWind2';
+      c.customProgramCacheKey = () => 'foliageWind3';
     }
     stillCache.set(m, c);
     return c;

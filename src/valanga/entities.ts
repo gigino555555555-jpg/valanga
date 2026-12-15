@@ -15,7 +15,7 @@ import { attachXray } from './xray';
 
 const R = mulberry32(99);
 // ---------- pickups ----------
-export interface Pickup { id: string; n: number; obj: THREE.Object3D; pos: THREE.Vector3; dur?: number; glow: THREE.Sprite; placed?: boolean }
+export interface Pickup { id: string; n: number; obj: THREE.Object3D; pos: THREE.Vector3; dur?: number; glow: THREE.Sprite; placed?: boolean; editId?: string }
 export const pickups: Pickup[] = [];
 let bark: THREE.MeshStandardMaterial, stoneM: THREE.MeshStandardMaterial;
 const snowMats: Record<string, THREE.Material> = {};
@@ -127,6 +127,26 @@ export function spawnPickup(id: string, n: number, x: number, z: number, dur?: n
 export function removePickup(p: Pickup) {
   G.scene.remove(p.obj); G.scene.remove(p.glow);
   pickups.splice(pickups.indexOf(p), 1);
+}
+const lootKeys = new Set<string>();
+/** a valley pickup the editor can move or delete. The key is where it was born, so a move still finds it next load. */
+export function placeLoot(id: string, n: number, x: number, z: number) {
+  let key = `loot:${id}:${x.toFixed(1)}:${z.toFixed(1)}`;
+  let i = 2;
+  while (lootKeys.has(key)) key = `loot:${id}:${x.toFixed(1)}:${z.toFixed(1)}:${i++}`;
+  lootKeys.add(key);
+  const saved = level.fixtures?.find((e) => e.id === key);
+  if (saved?.del) return null;
+  const p = spawnPickup(id, n, saved?.p?.[0] ?? x, saved?.p?.[2] ?? z);
+  p.editId = key;
+  if (saved?.p) {
+    p.obj.position.fromArray(saved.p);
+    p.glow.position.set(p.obj.position.x, p.obj.position.y + 0.3, p.obj.position.z);
+    p.placed = true;
+  }
+  if (saved?.q) p.obj.quaternion.fromArray(saved.q);
+  if (saved?.s) p.obj.scale.fromArray(saved.s);
+  return p;
 }
 
 // ---------- logs (carried on the shoulder) ----------
@@ -386,6 +406,7 @@ export function updateSnares(dt: number) {
 
 // ---------- world population ----------
 export function populate() {
+  lootKeys.clear();
   const rr = mulberry32(5);
   for (const s of spots) {
     if (!s.id) continue;
@@ -427,39 +448,39 @@ export function populate() {
     const t = trees[Math.floor(rr() * trees.length)];
     if (!t || Math.hypot(t.x, t.z) > 240 * K) continue;
     const a = rr() * 6.28, d = 1.4 + rr() * 2.5;
-    spawnPickup('stick', 1 + Math.floor(rr() * 2), t.x + Math.cos(a) * d, t.z + Math.sin(a) * d);
+    placeLoot('stick', 1 + Math.floor(rr() * 2), t.x + Math.cos(a) * d, t.z + Math.sin(a) * d);
     n++;
   }
   for (let i = 0; i < Math.round(180 * Math.min(K, 2.5)); i++) {
     const x = (rr() * 2 - 1) * 235 * K, z = (rr() * 2 - 1) * 235 * K;
     if (Math.hypot(x, z) > 240 * K) continue;
     if (pathDist(x, z) < 1) continue;
-    spawnPickup('stone', 1 + Math.floor(rr() * 2), x, z);
+    placeLoot('stone', 1 + Math.floor(rr() * 2), x, z);
   }
   for (let i = 0; i < Math.round(40 * Math.min(K, 2.5)); i++) {
     const x = (rr() * 2 - 1) * 220 * K, z = (rr() * 2 - 1) * 220 * K;
     if (Math.hypot(x, z) > 230 * K || pathDist(x, z) < 1) continue;
-    spawnPickup('firewood', 1 + Math.floor(rr() * 2), x, z);
+    placeLoot('firewood', 1 + Math.floor(rr() * 2), x, z);
   }
   for (let i = 0; i < 70 && grassSpots.length; i++) {
     const g = grassSpots[Math.floor(rr() * grassSpots.length)];
-    spawnPickup('herb', 1, g.x + 0.6, g.z + 0.3);
+    placeLoot('herb', 1, g.x + 0.6, g.z + 0.3);
   }
   // pieces of rope left about the valley, often near the paths
   for (let i = 0, n2 = 0; i < 3000 && n2 < Math.round(45 * Math.min(K, 2.5)); i++) {
     const x = (rr() * 2 - 1) * 230 * K, z = (rr() * 2 - 1) * 230 * K;
     if (Math.hypot(x, z) > 235 * K || nearWater(x, z, 2)) continue;
     if (pathDist(x, z) > 25 && rr() < 0.6) continue;
-    spawnPickup('rope', 1, x, z); n2++;
+    placeLoot('rope', 1, x, z); n2++;
   }
   // guaranteed starter kit near the wake-up point
   const s = level.spawn ?? POI.start;
-  spawnPickup('stick', 2, s.x + 3, s.z - 2); spawnPickup('stick', 2, s.x - 3.5, s.z - 4);
-  spawnPickup('firewood', 2, s.x + 2.2, s.z - 8);
-  spawnPickup('stone', 2, s.x + 1.5, s.z - 5); spawnPickup('stone', 2, s.x - 1, s.z - 7);
-  spawnPickup('cloth', 2, s.x + 4.5, s.z - 6.5);
-  spawnPickup('stick', 2, s.x + 0.5, s.z - 9);
-  spawnPickup('rope', 1, s.x - 6, s.z - 12);
+  placeLoot('stick', 2, s.x + 3, s.z - 2); placeLoot('stick', 2, s.x - 3.5, s.z - 4);
+  placeLoot('firewood', 2, s.x + 2.2, s.z - 8);
+  placeLoot('stone', 2, s.x + 1.5, s.z - 5); placeLoot('stone', 2, s.x - 1, s.z - 7);
+  placeLoot('cloth', 2, s.x + 4.5, s.z - 6.5);
+  placeLoot('stick', 2, s.x + 0.5, s.z - 9);
+  placeLoot('rope', 1, s.x - 6, s.z - 12);
   void near;
   scatterCrates();
   applyFixtureEdits();
@@ -525,6 +546,16 @@ function applyFixtureEdits() {
       if (e.q) f.obj.quaternion.fromArray(e.q);
       if (e.s) f.obj.scale.fromArray(e.s);
       if (f.col) moveCircle(f.col, f.obj.position.x, f.obj.position.z, 0.5 * Math.max(Math.abs(f.obj.scale.x), Math.abs(f.obj.scale.z)));
+    } else if (e.id.startsWith('copia:loot:')) {
+      if (pickups.some((p) => p.editId === e.id)) continue;
+      const id = e.id.split(':')[2] || 'stick';
+      const n = Math.max(1, Math.round(Number(e.id.split(':')[3]) || 1));
+      const p = spawnPickup(id, n, e.p[0], e.p[2]);
+      p.editId = e.id; p.placed = true;
+      p.obj.position.fromArray(e.p);
+      p.glow.position.set(p.obj.position.x, p.obj.position.y + 0.3, p.obj.position.z);
+      if (e.q) p.obj.quaternion.fromArray(e.q);
+      if (e.s) p.obj.scale.fromArray(e.s);
     }
   }
 }

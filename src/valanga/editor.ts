@@ -5,7 +5,7 @@ import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { G, notify } from './state';
 import { heightAt, snowThick, placeGround } from './terrain';
 import { trees, treeAssets, Chunked, Tree, layers, stumpMesh, sites, syncSite, type MapSite } from './world';
-import { logs, Log, makeLogMesh, makeCrateVisual, applyCargoScale, containers, fires, followSite, dropSiteCrates, removeCrate, retireFire, crateTitle, spawnContainer, spawnFire, spawnLog, type Container, type Fire } from './entities';
+import { logs, Log, makeLogMesh, makeCrateVisual, applyCargoScale, containers, fires, followSite, dropSiteCrates, removeCrate, retireFire, crateTitle, spawnContainer, spawnFire, spawnLog, spawnPickup, pickups, removePickup, type Container, type Fire, type Pickup } from './entities';
 import { beginRoad, extendRoad, endRoad, eraseRoads, undoRoad, clearRoads, ROAD_TYPES, onRoadsChanged } from './roads';
 import { repaintMinimap } from './minimap';
 import { addWall, removeWall, syncWall, wallAxes } from './rockwall';
@@ -165,9 +165,9 @@ function shot(name: string, read: (m: THREE.Matrix4) => THREE.Matrix4, gy: (x: n
 }
 const clipId = () => Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36);
 interface Item {
-  kind: 'tree' | 'log' | 'stump' | 'rock' | 'bush' | 'grass' | 'model' | 'ent' | 'axe' | 'wall' | 'site' | 'crate' | 'fire';
+  kind: 'tree' | 'log' | 'stump' | 'rock' | 'bush' | 'grass' | 'model' | 'ent' | 'axe' | 'wall' | 'site' | 'crate' | 'fire' | 'pickup';
   name: string; r0: number; // ring size per metre of scale
-  tree?: Tree; note?: string; ent?: EntPlace; wall?: RockWall; model?: Prop; site?: MapSite; crate?: Container; fire?: Fire; done?: () => void;
+  tree?: Tree; note?: string; ent?: EntPlace; wall?: RockWall; model?: Prop; site?: MapSite; crate?: Container; fire?: Fire; pick?: Pickup; done?: () => void;
   get(m: THREE.Matrix4): THREE.Matrix4; set(m: THREE.Matrix4): void; record(): void; del(): void; gy(x: number, z: number): number;
   /** snapshot as it is now. spawn builds a new one on the matrix it is given. */
   copy(): PlaceClip;
@@ -396,6 +396,37 @@ const fireItem = (f: Fire): Item => ({
       return it;
     });
   },
+});
+const pickupItem = (p: Pickup): Item => ({
+  kind: 'pickup', name: ITEMS[p.id]?.name ?? p.id, pick: p, r0: 0.45,
+  note: 'Oggetto a terra. 1 sposta, 2 ruota, 3 scala. Eliminarlo lo toglie dal mondo. Salva il mondo per tenerlo così in ogni partita.',
+  get: (m) => m.compose(p.obj.position, p.obj.quaternion, p.obj.scale),
+  set: (m) => {
+    m.decompose(p.obj.position, p.obj.quaternion, p.obj.scale);
+    p.glow.position.set(p.obj.position.x, p.obj.position.y + 0.3, p.obj.position.z);
+    p.placed = true;
+  },
+  record: () => {
+    if (!p.editId) return;
+    p.placed = true;
+    const e = fixtureOf(p.editId);
+    delete e.del; e.p = arr(p.obj.position); e.q = arr(p.obj.quaternion); e.s = arr(p.obj.scale);
+  },
+  del: () => {
+    if (p.editId) { const e = fixtureOf(p.editId); e.del = true; delete e.p; delete e.q; delete e.s; }
+    removePickup(p);
+  },
+  gy: (x, z) => placeGround(x, z),
+  copy: () => shot(ITEMS[p.id]?.name ?? p.id, (m) => m.compose(p.obj.position, p.obj.quaternion, p.obj.scale), (x, z) => placeGround(x, z), (m) => {
+    m.decompose(_p, _q, _s);
+    const n = spawnPickup(p.id, p.n, _p.x, _p.z);
+    n.editId = `copia:loot:${p.id}:${p.n}:${clipId()}`;
+    n.placed = true;
+    const it = pickupItem(n);
+    it.set(m);
+    it.record();
+    return it;
+  }),
 });
 const axeItem = (): Item => ({
   kind: 'axe', name: 'Ascia del giocatore', r0: 0.7,
@@ -1030,6 +1061,7 @@ function meshPick(cx: number, cy: number): { dist: number; mk: () => Item } | nu
   for (const s of sites) if (s.obj.visible) add(s.obj, () => siteItem(s));
   for (const c of containers) if (c.editId && c.state === 'ground' && c.obj.visible) add(c.obj, () => crateItem(c));
   for (const f of fires) if (f.editId && f.fuel > 0 && f.obj.visible) add(f.obj, () => fireItem(f));
+  for (const p of pickups) if (p.editId && p.obj.visible) add(p.obj, () => pickupItem(p));
   for (const pr of props) if (pr.obj.visible) add(pr.obj, () => modelItem(pr));
   for (const e of level.ents) add(liveOf(e)?.house?.b.group, () => entItem(e));
   if (!roots.length) return null;
@@ -1078,6 +1110,12 @@ function pick(cx: number, cy: number) {
     const p = l.obj.position; if (!near(p.x, p.z)) continue;
     const ax = new THREE.Vector3(1.2, 0, 0).applyQuaternion(l.obj.quaternion).multiply(l.obj.scale);
     consider(p.x - ax.x, p.y - ax.y, p.z - ax.z, p.x + ax.x, p.y + ax.y, p.z + ax.z, 0.45, 0.04, () => logItem(l));
+  }
+  for (const pk of pickups) {
+    if (!pk.editId) continue;
+    const p = pk.obj.position; if (!near(p.x, p.z)) continue;
+    const sy = Math.max(0.25, pk.obj.scale.y * 0.35);
+    consider(p.x, p.y, p.z, p.x, p.y + sy, p.z, 0.38, -0.08, () => pickupItem(pk));
   }
   for (let i = 0; i < stumpMesh.count; i++) {
     stumpMesh.getMatrixAt(i, _m); const e = _m.elements;
