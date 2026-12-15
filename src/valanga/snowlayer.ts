@@ -21,6 +21,7 @@ export function makeSnowLayer(scene: THREE.Scene) {
   geo = new THREE.PlaneGeometry(S, S, SEG, SEG);
   geo.rotateX(-Math.PI / 2);
   geo.setAttribute('aLift', new THREE.BufferAttribute(new Float32Array((SEG + 1) * (SEG + 1)), 1));
+  geo.setAttribute('aGroundNY', new THREE.BufferAttribute(new Float32Array((SEG + 1) * (SEG + 1)), 1));
   geo.setAttribute('aSnow', new THREE.BufferAttribute(new Float32Array((SEG + 1) * (SEG + 1) * 3), 3));
   const mat = terrainMaterial(`
     vec2 tuv = position.xz / ${S.toFixed(1)} + 0.5;
@@ -32,7 +33,9 @@ export function makeSnowLayer(scene: THREE.Scene) {
     // the cover itself (0.03 + thickness) is in the vertex Y, so sun, moon and torch shadows see the mound
     float snowDispY = -pd * tr + berm * pd * 0.42;
     vTUV = tuv; vPD = min(pd, 0.3);
-  `, 'uniform sampler2D uTrail; attribute vec3 aSnow; varying vec2 vTUV; varying float vPD;', { uTrail: { value: tex }, uTexel: { value: 1 / N } },
+    // rock follows the ground under the blanket, not the side of a tall painted drift
+    baseNY = aGroundNY;
+  `, 'uniform sampler2D uTrail; attribute vec3 aSnow; attribute float aGroundNY; varying vec2 vTUV; varying float vPD;', { uTrail: { value: tex }, uTexel: { value: 1 / N } },
   'uniform sampler2D uTrail; uniform float uTexel; varying vec2 vTUV; varying float vPD;',
   `{ // per-pixel slope of the dug snow: crisp boot prints, paw prints, ruts and berms
     float e = uTexel;
@@ -68,6 +71,13 @@ export function trailAt(x: number, z: number) { const k = idx(x, z); return k < 
 /** how deep a print can sink: at least a few centimetres in snow, only the thin film on a road */
 function pressDepth(x: number, z: number, th: number) { return Math.max(th, 0.065 * (1 - roadAt(x, z)[0])) * 0.92; }
 export function surfaceY(x: number, z: number) { const th = snowThick(x, z); return heightAt(x, z) + 0.03 + th - pressDepth(x, z, th) * trailAt(x, z); }
+/** slope of the ground, before the painted drift. 1 is flat. A tall snow wall must not read as rock. */
+function groundNY(x: number, z: number) {
+  const e = 0.8;
+  const dx = heightAt(x + e, z) - heightAt(x - e, z);
+  const dz = heightAt(x, z + e) - heightAt(x, z - e);
+  return (2 * e) / Math.hypot(dx, dz, 2 * e);
+}
 
 function shift(arr: Float32Array, di: number, dj: number) {
   const old = arr.slice();
@@ -97,9 +107,10 @@ function recenter(cx: number, cz: number) {
     const th = snowThick(wx, wz);
     p.setY(i, heightAt(wx, wz) + 0.03 + th * fade);
     (geo.attributes.aLift as THREE.BufferAttribute).setX(i, liftAt(wx, wz));
+    (geo.attributes.aGroundNY as THREE.BufferAttribute).setX(i, groundNY(wx, wz));
     a.setXYZ(i, th, fade, roadAt(wx, wz)[0]);
   }
-  p.needsUpdate = true; a.needsUpdate = true; geo.attributes.aLift.needsUpdate = true;
+  p.needsUpdate = true; a.needsUpdate = true; geo.attributes.aLift.needsUpdate = true; geo.attributes.aGroundNY.needsUpdate = true;
   geo.computeVertexNormals();
   dirty = true;
 }
@@ -114,10 +125,13 @@ export function refreshSnowArea(x0: number, z0: number, x1: number, z1: number, 
     const th = snowThick(wx, wz), fade = a.getY(i);
     a.setX(i, th); a.setZ(i, roadAt(wx, wz)[0]);
     p.setY(i, heightAt(wx, wz) + 0.03 + th * fade);
-    if (ground) lfa.setX(i, liftAt(wx, wz));
+    if (ground) {
+      lfa.setX(i, liftAt(wx, wz));
+      (geo.attributes.aGroundNY as THREE.BufferAttribute).setX(i, groundNY(wx, wz));
+    }
   }
   a.needsUpdate = true; p.needsUpdate = true;
-  if (ground) lfa.needsUpdate = true;
+  if (ground) { lfa.needsUpdate = true; geo.attributes.aGroundNY.needsUpdate = true; }
   geo.computeVertexNormals();
 }
 /** move the blanket to (cx, cz) now, e.g. where the editor camera looks */

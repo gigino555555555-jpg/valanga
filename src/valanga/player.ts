@@ -1,7 +1,7 @@
 // @ts-nocheck
 import * as THREE from 'three';
 import { G, notify } from './state';
-import { heightAt, POI, PLAY, snowDepth, onRiver, roadAt, waterDepth, waterSurface, liftAt, terrainFaceAt, terrainMesh } from './terrain';
+import { heightAt, POI, mapEdge, snowDepth, onRiver, roadAt, waterDepth, waterSurface, liftAt, terrainFaceAt, terrainMesh } from './terrain';
 import { level, defaultPackFit } from './leveldata';
 import { nearAxe } from './worldaxe';
 import { followGear, capturePlayerBases, bowFaceYaw } from './fitbridge';
@@ -13,7 +13,7 @@ import { pickups, removePickup, logs, spawnLog, containers, fires, spawnFire, sh
 import { animals, damageAnimal, ACFG, raiders, damageRaider, alertRaiders, breath, spawnWolfPack, rollZone, lineClear } from './actors';
 import { bloodDrop } from './blood';
 import { floorAt } from './terrain';
-import { car, driveCar, carReady, setLights, carIdle, layoutLogs, distToCarEdge, isTestDrive, releaseBedCrate } from './vehicle';
+import { car, driveCar, carReady, setLights, carIdle, layoutLogs, distToCarEdge, distToBed, BED_REACH, isTestDrive, releaseBedCrate, pushOutOfCar } from './vehicle';
 import { moveAxes, take, press, inp } from './input';
 import { angleDiff, clamp, smooth } from './util';
 import { sfx } from './audio';
@@ -716,15 +716,15 @@ function findInteraction() {
 	};
 	if (climbMode() !== "ground") return null;
 	// car — only within 3.2 m of the body, and nothing about it until the axe is in hand.
-	// A crate goes on the bed only when you are right against the truck, and only after it is repaired
-	// (the editor's Prova counts too).
+	// Cargo goes on or off the bed only when you are against the tail, and a crate only after the truck is repaired
+	// (the editor's Prova counts too). E loads. Q unloads.
 	const edge = distToCarEdge(p.x, p.z);
-	const crateBed = (!!G.flags.repaired || isTestDrive()) && edge <= 1.5;
+	const atBed = distToBed(p.x, p.z) <= BED_REACH;
 	if (edge <= 3.2 && !noteOpen()) {
 		const phase = survivalPhase();
-		if (crateBed && heldCrate && car.crates.length < 6) best.push({
+		if ((G.flags.repaired || isTestDrive()) && atBed && heldCrate && car.crates.length < 6) best.push({
 			label: `Carica la cassa sul cassone (${car.crates.length}/6)`,
-			d: edge - 2,
+			d: -3,
 			run: loadCrate
 		});
 		if (phase !== "FIND_AXE") {
@@ -735,9 +735,9 @@ function findInteraction() {
 			});
 			else {
 				const kind = ropeKind();
-				if (kind === "log" && car.logs.length < 6) best.push({
+				if (kind === "log" && atBed && car.logs.length < 6) best.push({
 					label: `Carica il tronco sul cassone (${car.logs.length}/6)`,
-					d: edge - 2,
+					d: -3,
 					run: loadLog
 				});
 				if (!kind && !P.carrying && !heldCrate) {
@@ -1070,7 +1070,8 @@ export function dropLog() {
 }
 function loadLog() {
 	const l = P.carrying;
-	if (!l) return;
+	if (!l || car.logs.length >= 6) return;
+	if (distToBed(P.pos.x, P.pos.z) > BED_REACH) return;
 	unhookRope();
 	l.state = "car";
 	car.logs.push(l);
@@ -1105,7 +1106,7 @@ function loadCrate() {
 	const c = heldCrate;
 	if (!c || car.crates.length >= 6) return;
 	if (!G.flags.repaired && !isTestDrive()) return;
-	if (distToCarEdge(P.pos.x, P.pos.z) > 1.5) return;
+	if (distToBed(P.pos.x, P.pos.z) > BED_REACH) return;
 	heldCrate = null;
 	c.state = "bed";
 	if (c.col) c.col.active = false;
@@ -1115,6 +1116,7 @@ function loadCrate() {
 	notify(`Cassa sul cassone (${car.crates.length}/6)`, "good");
 }
 function unloadCrate() {
+	if (distToBed(P.pos.x, P.pos.z) > BED_REACH) return;
 	const c = car.crates.pop();
 	if (!c) return;
 	releaseBedCrate(c.obj);
@@ -1128,6 +1130,7 @@ function unloadCrate() {
 	carryCrate(c, `Cassa in braccio (${car.crates.length}/6)`);
 }
 function unloadLog() {
+	if (distToBed(P.pos.x, P.pos.z) > BED_REACH) return;
 	const l = car.logs.pop();
 	if (!l) return;
 	layoutLogs();
@@ -1197,7 +1200,8 @@ export function exitCar() {
 		z: car.pos.z + side.z
 	};
 	resolve(p, .4);
-	P.pos.set(p.x, heightAt(p.x, p.z), p.z);
+	const out = pushOutOfCar(p.x, heightAt(p.x, p.z), p.z, .4);
+	P.pos.set(out.x, heightAt(out.x, out.z), out.z);
 	P.obj.visible = true;
 }
 const _aimRay = new THREE.Raycaster();
@@ -2028,8 +2032,11 @@ export function updatePlayer(dt) {
 			y: P.pos.y
 		};
 		resolve(p, .35);
+		const clear = pushOutOfCar(p.x, P.pos.y, p.z, .35);
+		p.x = clear.x;
+		p.z = clear.z;
 		const rr = Math.hypot(p.x, p.z);
-		const ring = PLAY * 0.78;
+		const ring = mapEdge();
 		if (rr > ring) {
 			p.x *= ring / rr;
 			p.z *= ring / rr;
@@ -2205,12 +2212,18 @@ export function updatePlayer(dt) {
 	// ---- actions ----
 	P.prompt3 = "";
 	if (take("drop")) {
-		const turned = pressCook(P.pos.x, P.pos.z);
-		if (turned === "take") {
-			giveItem("cooked", 1);
-			if (P.anim) P.anim.oneShot("PickUp", .12, 1.6);
-			P.lock = .55;
-			sfx.pick();
+		const atBed = !P.inCar && !noteOpen() && distToBed(P.pos.x, P.pos.z) <= BED_REACH;
+		const armsFree = !heldCrate && !rope.on && !P.carrying;
+		if (atBed && car.crates.length && armsFree) unloadCrate();
+		else if (atBed && car.logs.length) unloadLog();
+		else {
+			const turned = pressCook(P.pos.x, P.pos.z);
+			if (turned === "take") {
+				giveItem("cooked", 1);
+				if (P.anim) P.anim.oneShot("PickUp", .12, 1.6);
+				P.lock = .55;
+				sfx.pick();
+			}
 		}
 	}
 	if (climbMode() === "ragdoll") {
@@ -2247,20 +2260,14 @@ export function updatePlayer(dt) {
 			else if (!P.inCar && !P.carrying) attack();
 			else if (P.carrying && !rope.on) dropLog();
 		}
-		if (take("rotate") && !P.inCar) {
-			const atBed = distToCarEdge(P.pos.x, P.pos.z) <= 3.2 && !noteOpen();
-			const freeHands = !heldCrate && !rope.on && !P.carrying;
-			if (atBed && car.crates.length && freeHands) unloadCrate();
-			else if (atBed && car.logs.length) unloadLog();
-			else if (freeHands) {
-				let near = null, best = 2.4;
-				for (const c of containers) {
-					if (!c.loose || c.state !== "ground") continue;
-					const d = c.pos.distanceTo(P.pos);
-					if (d < best) { best = d; near = c; }
-				}
-				if (near) carryCrate(near);
+		if (take("rotate") && !P.inCar && !heldCrate && !rope.on && !P.carrying) {
+			let near = null, best = 2.4;
+			for (const c of containers) {
+				if (!c.loose || c.state !== "ground") continue;
+				const d = c.pos.distanceTo(P.pos);
+				if (d < best) { best = d; near = c; }
 			}
+			if (near) carryCrate(near);
 		}
 		if (take("attack") && !P.inCar) {
 			if (heldCrate) dropCrate();
@@ -2271,12 +2278,19 @@ export function updatePlayer(dt) {
 		if (take("axe")) setHeld(G.held === "axe" ? "none" : "axe");
 		if (take("rifle")) setHeld(G.held === "rifle" ? "axe" : "rifle");
 		if (take("bow")) setHeld(G.held === "bow" ? "none" : "bow");
-		if (rope.on) P.prompt2 = "Spazio: sgancia la corda · Shift: tira";
-		else if (heldCrate) {
-			P.prompt2 = "Spazio: posa la cassa";
-			if (!P.inCar && distToCarEdge(P.pos.x, P.pos.z) <= 3.2 && car.logs.length) P.prompt2 += ` · R: Scarica tronco (${car.logs.length}/6)`;
-		} else if (!P.inCar && distToCarEdge(P.pos.x, P.pos.z) <= 3.2 && !P.carrying && car.crates.length) P.prompt2 = `R: Scarica cassa (${car.crates.length}/6)`;
-		else if (!P.inCar && distToCarEdge(P.pos.x, P.pos.z) <= 3.2 && car.logs.length) P.prompt2 = `R: Scarica tronco (${car.logs.length}/6)`;
+		const atBed = !P.inCar && !noteOpen() && distToBed(P.pos.x, P.pos.z) <= BED_REACH;
+		const qHint = atBed && car.crates.length && !heldCrate && !rope.on && !P.carrying
+			? `Q: Scarica cassa (${car.crates.length}/6)`
+			: atBed && car.logs.length
+				? `Q: Scarica tronco (${car.logs.length}/6)`
+				: "";
+		if (rope.on) P.prompt2 = qHint ? `Spazio: sgancia la corda · Shift: tira · ${qHint}` : "Spazio: sgancia la corda · Shift: tira";
+		else if (heldCrate) P.prompt2 = qHint ? `Spazio: posa la cassa · ${qHint}` : "Spazio: posa la cassa";
+		else if (qHint && !P.carrying) {
+			let near = false;
+			for (const c of containers) if (c.loose && c.state === "ground" && c.pos.distanceTo(P.pos) < 2.4) near = true;
+			P.prompt2 = near ? `R: prendi la cassa in spalla · ${qHint}` : qHint;
+		} else if (qHint) P.prompt2 = qHint;
 		else if (sec?.hint) P.prompt2 = sec.hint;
 		else if (!rope.on && !P.carrying) {
 			let near = false;

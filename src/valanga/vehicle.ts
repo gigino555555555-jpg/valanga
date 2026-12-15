@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { G, notify } from './state';
-import { heightAt, POI, PLAY, onRiver, snowThick } from './terrain';
+import { heightAt, POI, mapEdge, onRiver, snowThick } from './terrain';
 import { gltfs } from './models';
 import { query, type Col } from './collide';
 import { Grid } from './items';
@@ -142,6 +142,24 @@ function carHull(): Hull {
     : { minX: _hullBox.min.x, maxX: _hullBox.max.x, minZ: _hullBox.min.z, maxZ: _hullBox.max.z };
   return hull;
 }
+/** Collision sits a few centimetres inside the outermost vertex, so you meet the panels, not an invisible box. */
+const SKIN = 0.03;
+function hitHull(): Hull {
+  const b = carHull();
+  const k = 0.05;
+  return {
+    minX: b.minX + k, maxX: b.maxX - k,
+    minZ: b.minZ + k, maxZ: b.maxZ - k,
+  };
+}
+/** Gameplay circles are fat enough for a person. The truck should meet the wood, the stone, the prop. */
+function contactR(c: { r: number; tag?: string }) {
+  const r = c.r;
+  if (c.tag === 'tree') return Math.max(0.05, r * 0.3);
+  if (c.tag === 'rock') return Math.max(0.08, r * 0.5);
+  if (c.tag === 'prop') return Math.max(0.05, r * 0.4);
+  return Math.max(0.05, r * 0.5);
+}
 /** metres from (x, z) to the truck's footprint. 0 when you are standing inside it. */
 export function distToCarEdge(x: number, z: number) {
   const b = carHull();
@@ -152,6 +170,23 @@ export function distToCarEdge(x: number, z: number) {
   const lz = (dx * Math.sin(h) + dz * Math.cos(h)) / sc;
   const ox = lx < b.minX ? b.minX - lx : lx > b.maxX ? lx - b.maxX : 0;
   const oz = lz < b.minZ ? b.minZ - lz : lz > b.maxZ ? lz - b.maxZ : 0;
+  return Math.hypot(ox, oz) * sc;
+}
+/** how close you must be to the pickup bed to load or unload. The nose of the truck does not count. */
+export const BED_REACH = 1;
+/** metres from (x, z) to the open bed at the back. 0 when you are standing in it. */
+export function distToBed(x: number, z: number) {
+  const b = carHull();
+  const sc = userScale();
+  const dx = x - car.pos.x, dz = z - car.pos.z;
+  const h = car.heading;
+  const lx = (dx * Math.cos(h) - dz * Math.sin(h)) / sc;
+  const lz = (dx * Math.sin(h) + dz * Math.cos(h)) / sc;
+  // +Z is the nose. The bed is the rear, from the tailgate to the first cargo slot.
+  const zRear = b.minZ;
+  const zFront = -0.4;
+  const ox = lx < b.minX ? b.minX - lx : lx > b.maxX ? lx - b.maxX : 0;
+  const oz = lz < zRear ? zRear - lz : lz > zFront ? lz - zFront : 0;
   return Math.hypot(ox, oz) * sc;
 }
 function placeCar(snap = false) {
@@ -290,7 +325,7 @@ export function layoutLogs() {
 function blocker(c: Col): 0 | 1 | 2 {
   if (c.kind === 'c') {
     if (c.tag === 'fire') return 0;
-    if (c.tag === 'tree') return c.r >= 0.34 ? 2 : 0;
+    if (c.tag === 'tree') return c.r >= 0.18 ? 2 : 0;
     if (c.tag === 'rock') return c.r >= 0.9 ? 2 : 0;
     if (c.tag === 'prop') return c.r >= 0.9 ? 1 : 0;
     if (c.r >= 1.5) return 2;
@@ -307,35 +342,99 @@ function separate(p: { x: number; z: number }, r: number) {
   query(p.x, p.z, r + 2.4, _hits);
   let hit = false, hard = false, nx = 0, nz = 0;
   for (const c of _hits) {
+    if (c.kind === 'c') continue; // trunks and boulders are the hull's job; these probes are walls and boxes
     const kind = blocker(c);
     if (!kind) continue;
-    if (c.kind === 'c') {
-      const dx = p.x - c.x, dz = p.z - c.z, d = Math.hypot(dx, dz), m = r + c.r;
-      if (d < m) {
-        const ux = d > 1e-5 ? dx / d : 1, uz = d > 1e-5 ? dz / d : 0;
-        p.x = c.x + ux * m; p.z = c.z + uz * m;
-        nx = ux; nz = uz; hit = true; if (kind === 2) hard = true;
-      }
-    } else {
-      const qx = Math.max(c.minX, Math.min(p.x, c.maxX)), qz = Math.max(c.minZ, Math.min(p.z, c.maxZ));
-      const dx = p.x - qx, dz = p.z - qz, d = Math.hypot(dx, dz);
-      if (d < r) {
-        hit = true; if (kind === 2) hard = true;
-        if (d > 1e-5) { nx = dx / d; nz = dz / d; p.x = qx + nx * r; p.z = qz + nz * r; }
-        else {
-          const l = p.x - c.minX, rr = c.maxX - p.x, t = p.z - c.minZ, b = c.maxZ - p.z, m = Math.min(l, rr, t, b);
-          if (m === l) { p.x = c.minX - r; nx = -1; nz = 0; }
-          else if (m === rr) { p.x = c.maxX + r; nx = 1; nz = 0; }
-          else if (m === t) { p.z = c.minZ - r; nx = 0; nz = -1; }
-          else { p.z = c.maxZ + r; nx = 0; nz = 1; }
-        }
+    const qx = Math.max(c.minX, Math.min(p.x, c.maxX)), qz = Math.max(c.minZ, Math.min(p.z, c.maxZ));
+    const dx = p.x - qx, dz = p.z - qz, d = Math.hypot(dx, dz);
+    if (d < r) {
+      hit = true; if (kind === 2) hard = true;
+      if (d > 1e-5) { nx = dx / d; nz = dz / d; p.x = qx + nx * r; p.z = qz + nz * r; }
+      else {
+        const l = p.x - c.minX, rr = c.maxX - p.x, t = p.z - c.minZ, b = c.maxZ - p.z, m = Math.min(l, rr, t, b);
+        if (m === l) { p.x = c.minX - r; nx = -1; nz = 0; }
+        else if (m === rr) { p.x = c.maxX + r; nx = 1; nz = 0; }
+        else if (m === t) { p.z = c.minZ - r; nx = 0; nz = -1; }
+        else { p.z = c.maxZ + r; nx = 0; nz = 1; }
       }
     }
   }
   return { hit, hard, nx, nz };
 }
-// bumper corners and the flanks. Local (forward, right), metres at scale 1.
-const PROBES: [number, number][] = [[2.05, 0.95], [2.05, -0.95], [-2.05, 0.95], [-2.05, -0.95], [0.3, 1.05], [0.3, -1.05], [-0.3, 1.05], [-0.3, -1.05]];
+/** The whole footprint, not eight corner spheres: a trunk used to slip between the probes. */
+function separateHull() {
+  const b = hitHull();
+  const sc = userScale();
+  const hdg = car.heading;
+  const co = Math.cos(hdg), si = Math.sin(hdg);
+  const reach = (Math.hypot(Math.max(-b.minX, b.maxX), Math.max(-b.minZ, b.maxZ)) + 1.2) * sc;
+  query(car.pos.x, car.pos.z, reach, _hits);
+  let hit = false, hard = false, nx = 0, nz = 0, deepest = 0;
+  for (const col of _hits) {
+    if (col.kind !== 'c') continue;
+    const kind = blocker(col);
+    if (!kind) continue;
+    const dx = col.x - car.pos.x, dz = col.z - car.pos.z;
+    const lx = (dx * co - dz * si) / sc;
+    const lz = (dx * si + dz * co) / sc;
+    const cr = contactR(col) / sc;
+    const qx = Math.max(b.minX, Math.min(lx, b.maxX));
+    const qz = Math.max(b.minZ, Math.min(lz, b.maxZ));
+    const ex = lx - qx, ez = lz - qz, dist = Math.hypot(ex, ez);
+    if (dist >= cr) continue;
+    let ux: number, uz: number, pen: number;
+    if (dist > 1e-4) { ux = ex / dist; uz = ez / dist; pen = cr - dist; }
+    else {
+      const L = lx - b.minX, Rgt = b.maxX - lx, Dn = lz - b.minZ, Up = b.maxZ - lz, m = Math.min(L, Rgt, Dn, Up);
+      pen = m + cr;
+      if (m === L) { ux = -1; uz = 0; }
+      else if (m === Rgt) { ux = 1; uz = 0; }
+      else if (m === Dn) { ux = 0; uz = -1; }
+      else { ux = 0; uz = 1; }
+    }
+    const wx = co * ux + si * uz, wz = -si * ux + co * uz;
+    const push = pen * sc;
+    car.pos.x -= wx * push;
+    car.pos.z -= wz * push;
+    hit = true;
+    if (kind === 2) hard = true;
+    if (push > deepest) { deepest = push; nx = -wx; nz = -wz; }
+  }
+  return { hit, hard, nx, nz };
+}
+/** On foot the truck is solid, including while it is parked. */
+export function pushOutOfCar(x: number, y: number, z: number, _r: number) {
+  const sc = userScale();
+  if (y > car.pos.y + 2.2 * sc) return { x, z };
+  const b = hitHull();
+  const hdg = car.heading;
+  const co = Math.cos(hdg), si = Math.sin(hdg);
+  const dx = x - car.pos.x, dz = z - car.pos.z;
+  if (dx * dx + dz * dz > (6 * sc) * (6 * sc)) return { x, z };
+  let px = x, pz = z;
+  const cr = SKIN / sc;
+  for (let n = 0; n < 2; n++) {
+    const lx = ((px - car.pos.x) * co - (pz - car.pos.z) * si) / sc;
+    const lz = ((px - car.pos.x) * si + (pz - car.pos.z) * co) / sc;
+    const qx = Math.max(b.minX, Math.min(lx, b.maxX));
+    const qz = Math.max(b.minZ, Math.min(lz, b.maxZ));
+    const ex = lx - qx, ez = lz - qz, dist = Math.hypot(ex, ez);
+    if (dist >= cr) break;
+    let ux: number, uz: number, pen: number;
+    if (dist > 1e-4) { ux = ex / dist; uz = ez / dist; pen = cr - dist; }
+    else {
+      const L = lx - b.minX, Rgt = b.maxX - lx, Dn = lz - b.minZ, Up = b.maxZ - lz, m = Math.min(L, Rgt, Dn, Up);
+      pen = m + cr;
+      if (m === L) { ux = -1; uz = 0; }
+      else if (m === Rgt) { ux = 1; uz = 0; }
+      else if (m === Dn) { ux = 0; uz = -1; }
+      else { ux = 0; uz = 1; }
+    }
+    px += (co * ux + si * uz) * pen * sc;
+    pz += (-si * ux + co * uz) * pen * sc;
+  }
+  return { x: px, z: pz };
+}
 
 /** returns damage dealt to the car this frame */
 export function driveCar(dt: number, throttle: number, steerIn: number) {
@@ -386,11 +485,33 @@ export function driveCar(dt: number, throttle: number, steerIn: number) {
   if (!braking && throttle !== 0 && car.fuel > 0) car.fuel = Math.max(0, car.fuel - Math.abs(throttle) * dt * 0.12);
 
   let dmg = 0;
-  const pr = 0.32 * sc;
-  for (let iter = 0; iter < 2; iter++) {
+  const pr = SKIN * sc;
+  const hbSkin = hitHull();
+  const rim: [number, number][] = [];
+  for (let i = 0; i <= 6; i++) {
+    const x = hbSkin.minX + (hbSkin.maxX - hbSkin.minX) * (i / 6);
+    rim.push([hbSkin.minZ, x], [hbSkin.maxZ, x]);
+  }
+  for (let i = 1; i <= 5; i++) {
+    const z = hbSkin.minZ + (hbSkin.maxZ - hbSkin.minZ) * (i / 6);
+    rim.push([z, hbSkin.minX], [z, hbSkin.maxX]);
+  }
+  for (let iter = 0; iter < 3; iter++) {
     fx = Math.sin(car.heading); fz = Math.cos(car.heading);
     rx = Math.cos(car.heading); rz = -Math.sin(car.heading);
-    for (const [lz, lx] of PROBES) {
+    const hull = separateHull();
+    if (hull.hit) {
+      const into = -(vx * hull.nx + vz * hull.nz);
+      if (into > 0) {
+        vx += hull.nx * into; vz += hull.nz * into;
+        if (hull.hard && into > 7.5) {
+          dmg = Math.max(dmg, (into - 7.5) * 2.4);
+          sfx.thump();
+          G.shake = Math.max(G.shake, 0.28);
+        }
+      }
+    }
+    for (const [lz, lx] of rim) {
       const ox = (fx * lz + rx * lx) * sc, oz = (fz * lz + rz * lx) * sc;
       const p = { x: car.pos.x + ox, z: car.pos.z + oz };
       const x0 = p.x, z0 = p.z;
@@ -413,10 +534,17 @@ export function driveCar(dt: number, throttle: number, steerIn: number) {
   car.speed = vx * fx + vz * fz;
   car.lat = vx * rx + vz * rz;
 
-  const rr = Math.hypot(car.pos.x, car.pos.z);
-  if (rr > PLAY) {
-    car.pos.x *= PLAY / rr; car.pos.z *= PLAY / rr;
-    const ox = car.pos.x / Math.max(1e-4, Math.hypot(car.pos.x, car.pos.z)), oz = car.pos.z / Math.max(1e-4, Math.hypot(car.pos.x, car.pos.z));
+  // the whole body, not just the centre: a long nose was driving past the ring
+  const edge = mapEdge();
+  const hb = carHull();
+  let worst = 0, ox = 0, oz = 0;
+  for (const [lx, lz] of [[hb.minX, hb.minZ], [hb.maxX, hb.minZ], [hb.minX, hb.maxZ], [hb.maxX, hb.maxZ], [0, 0]] as [number, number][]) {
+    const x = car.pos.x + (rx * lx + fx * lz) * sc, z = car.pos.z + (rz * lx + fz * lz) * sc;
+    const rr = Math.hypot(x, z);
+    if (rr > edge && rr - edge > worst) { worst = rr - edge; ox = x / rr; oz = z / rr; }
+  }
+  if (worst > 0) {
+    car.pos.x -= ox * worst; car.pos.z -= oz * worst;
     const out = vx * ox + vz * oz;
     if (out > 0) { vx -= ox * out; vz -= oz * out; }
     car.speed = vx * fx + vz * fz; car.lat = vx * rx + vz * rz;

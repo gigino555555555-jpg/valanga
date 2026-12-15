@@ -7,6 +7,8 @@ import { fbm, noise2, smooth, clamp, lerp } from './util';
 export let MAPK = 1;
 export let WORLD = 400; // half extent of terrain mesh
 export let PLAY = 250; // playable radius
+/** Hard stop at the foothills. The old player ring (0.78×PLAY) cut the valley off while the peaks were still far ahead. */
+export function mapEdge() { return 305 * MAPK; }
 // A closed valley ringed by peaks: frozen lake to the north, a river winding south out of it,
 // a small pond in the south-west, caves in the rock walls and huts scattered across the clearings.
 export const POI = {
