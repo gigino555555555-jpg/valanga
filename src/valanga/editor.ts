@@ -2031,7 +2031,8 @@ function buildUI() {
         ${row('Nome versione', '<input type="text" id="dz-vname" placeholder="es. bosco a nord">')}
         <div class="dz-btns"><button id="dz-save" class="main">💾 Salva il mondo</button></div>
         <div class="dz-help">Salva luci, effetti, terreno, pareti rocciose, strade, erba, alberi, case, tende, casse, falò, modelli, la partenza del giocatore, l'aggancio dello zaino, gli agganci del fucile, la posizione del veicolo, i posti sul cassone e tutto quello che hai spostato, ruotato, scalato o eliminato. Quel salvataggio è il mondo con cui parte ogni partita nuova, anche dopo aver chiuso la pagina, e viene caricato sul repository GitHub valanga.</div>
-        <div class="dz-btns"><button id="dz-export">⬇ Esporta (copia)</button><button id="dz-import">⬆ Importa file</button><button id="dz-build">Ricarica l'ultimo salvataggio</button></div>
+        <div class="dz-btns"><button id="dz-export" class="main">⬇ Esporta la mappa</button><button id="dz-import">⬆ Importa file</button><button id="dz-build">Ricarica l'ultimo salvataggio</button></div>
+        <div class="dz-help">Esporta scarica <b>edits.json</b>: neve, montagne, acqua, strade, erba, pareti, alberi, case, oggetti messi e oggetti tolti. Sostituisci <b>public/assets/level/edits.json</b> nella copia locale e caricalo su GitHub.</div>
         <input type="file" id="dz-file" accept=".json,application/json" style="display:none">
         <div id="dz-vers"></div>
       </section>
@@ -2596,6 +2597,34 @@ function buildUI() {
   };
   paintBedButtons();
   const expBox = q('#dz-exp'), expTxt = q<HTMLTextAreaElement>('#dz-exptxt'), expMsg = q('#dz-expmsg');
+  const MAP_FILE = 'edits.json';
+  const mapJson = () => {
+    endSnow(); endSculpt(); endGrass(); endRoad();
+    if (sel) sel.record();
+    commitPackFit();
+    commitVehicle();
+    rememberRifleGrip();
+    const data = snapshot();
+    const bits = [
+      `neve ${data.snow.length}`,
+      `montagne ${data.sculpt.length}`,
+      `acqua ${data.waters.length}`,
+      `strade ${data.roads.length}`,
+      `erba ${data.grass.length}`,
+      `alberi +${data.trees.added.length} / −${data.trees.edits.filter((e) => e.del).length}`,
+      `tolti dal mondo ${data.fixtures.filter((f) => f.del).length + data.sites.filter((s) => s.del).length}`,
+      `oggetti ${data.models.placed.length + data.ents.length + data.walls.length}`,
+    ];
+    return { json: JSON.stringify({ ...data, savedAt: Date.now() }), bits };
+  };
+  const downloadMap = (json: string) => {
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = MAP_FILE; a.style.display = 'none';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  };
   const copyNow = async () => {
     expTxt.focus(); expTxt.select();
     let ok = false;
@@ -2605,32 +2634,22 @@ function buildUI() {
     expTxt.focus(); expTxt.select();
   };
   q('#dz-export').onclick = () => {
-    const json = JSON.stringify(snapshot());
+    const { json, bits } = mapJson();
     expTxt.value = json;
     expBox.style.display = 'flex';
     const loc = level.models.defs.filter((d) => d.file.startsWith('local:')).map((d) => d.name);
-    expMsg.textContent = `Livello pronto (${Math.max(1, Math.round(json.length / 1024))} KB).` + (loc.length ? ` Mandami anche i file .glb di: ${loc.join(', ')}.` : '');
-    try {
-      const blob = new Blob([json], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a'); a.href = url; a.download = 'valanga-mappa.json'; a.style.display = 'none';
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 4000);
-      expMsg.textContent += ' Download di valanga-mappa.json avviato.';
-    } catch { expMsg.textContent += ' Se il file non parte, usa Copia.'; }
-    void copyNow();
+    expMsg.textContent = `edits.json (${Math.max(1, Math.round(json.length / 1024))} KB): ${bits.join(', ')}. Sostituisci public/assets/level/edits.json e caricalo su GitHub.` + (loc.length ? ` I modelli solo su questo computer non sono nel file: ${loc.join(', ')}.` : '');
+    try { downloadMap(json); expMsg.textContent += ' Download avviato.'; }
+    catch { expMsg.textContent += ' Se il file non parte, usa Scarica file o Copia.'; }
   };
   q('#dz-expcopy').onclick = () => void copyNow();
   q('#dz-expx').onclick = () => { expBox.style.display = 'none'; };
   q('#dz-expdl').onclick = () => {
     try {
-      const blob = new Blob([expTxt.value], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a'); a.href = url; a.download = 'valanga_livello.json'; a.style.display = 'none';
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 4000);
-      expMsg.textContent = 'Download avviato. Se non compare nessun file, usa "Copia".';
-    } catch { expMsg.textContent = 'Il download non è disponibile qui: usa "Copia".'; }
+      if (!expTxt.value) { const packed = mapJson(); expTxt.value = packed.json; }
+      downloadMap(expTxt.value);
+      expMsg.textContent = 'Download di edits.json avviato. Mettilo in public/assets/level/ al posto di quello vecchio, poi caricalo su GitHub.';
+    } catch { expMsg.textContent = 'Il download non è disponibile qui: usa Copia e incolla il testo in edits.json.'; }
   };
   const file = q<HTMLInputElement>('#dz-file');
   q('#dz-import').onclick = () => file.click();
