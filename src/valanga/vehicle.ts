@@ -10,6 +10,7 @@ import type { Log, Container } from './entities';
 import { stamp } from './snowlayer';
 import { level, defaultBed, cargoScale, type BedLayout, type BedSlot, type VehicleSpawn } from './leveldata';
 import { attachXray } from './xray';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 export const car = {
   obj: new THREE.Group(), body: null as THREE.Object3D | null, pos: new THREE.Vector3(), heading: -0.6, speed: 0, lat: 0, steer: 0, hp: 55, fuel: 0,
@@ -108,6 +109,7 @@ export function makeCar() {
   car.trunk.add('kit', 1); car.trunk.add('scrap', 1);
   attachXray(g, 'vehicle');
   applyVehicleSpawn(level.vehicle);
+  buildShell();
 }
 /** size the collision and the roof rack follow. 1 is the model as shipped. */
 function userScale() { return Math.max(0.2, car.obj.scale.x || 1); }
@@ -152,13 +154,151 @@ function hitHull(): Hull {
     minZ: b.minZ + k, maxZ: b.maxZ - k,
   };
 }
-/** Gameplay circles are fat enough for a person. The truck should meet the wood, the stone, the prop. */
-function contactR(c: { r: number; tag?: string }) {
-  const r = c.r;
-  if (c.tag === 'tree') return Math.max(0.05, r * 0.3);
-  if (c.tag === 'rock') return Math.max(0.08, r * 0.5);
-  if (c.tag === 'prop') return Math.max(0.05, r * 0.4);
-  return Math.max(0.05, r * 0.5);
+/** Gameplay circles are the solid. The truck mesh meets them; nothing is added around the body. */
+function contactR(c: { r: number }) { return c.r; }
+
+type ShellTri = { ax: number; az: number; bx: number; bz: number; cx: number; cz: number; nx: number; nz: number; minX: number; maxX: number; minZ: number; maxZ: number };
+const SHELL_CELL = 0.45;
+const shellTris: ShellTri[] = [];
+const shellGrid = new Map<number, number[]>();
+let shellSeen: Int32Array | null = null;
+let shellStamp = 1;
+let shellReady = false;
+const shellKey = (i: number, j: number) => i * 8192 + j;
+function shellAdd(i: number, j: number, ti: number) {
+  const k = shellKey(i, j);
+  let a = shellGrid.get(k);
+  if (!a) shellGrid.set(k, (a = []));
+  a.push(ti);
+}
+/** Side panels, bumpers, doors, arches. Floors and the roof are not a collision box. */
+function buildShell() {
+  if (shellReady) return true;
+  const root = car.body;
+  if (!root) return false;
+  root.updateWorldMatrix(true, true);
+  car.obj.updateWorldMatrix(true, false);
+  const inv = car.obj.matrixWorld.clone().invert();
+  const parts: THREE.BufferGeometry[] = [];
+  root.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh || !m.geometry) return;
+    if (m.name === 'lens' || m.name === 'tail' || m.name === 'xray' || m.name === 'obj-outline') return;
+    if (m.userData.xray || m.userData.objOutline) return;
+    if (m.geometry.type === 'ConeGeometry') return;
+    const g = m.geometry.clone();
+    g.applyMatrix4(m.matrixWorld);
+    g.applyMatrix4(inv);
+    parts.push(g);
+  });
+  const merged = parts.length ? mergeGeometries(parts, false) : null;
+  for (const g of parts) g.dispose();
+  if (!merged) return false;
+  const pos = merged.getAttribute('position');
+  const index = merged.index;
+  const n = index ? index.count / 3 : pos.count / 3;
+  const vert = (i: number, out: THREE.Vector3) => {
+    const k = index ? index.getX(i) : i;
+    out.set(pos.getX(k), pos.getY(k), pos.getZ(k));
+  };
+  const va = new THREE.Vector3(), vb = new THREE.Vector3(), vc = new THREE.Vector3();
+  const e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), nn = new THREE.Vector3();
+  for (let f = 0; f < n; f++) {
+    vert(f * 3, va); vert(f * 3 + 1, vb); vert(f * 3 + 2, vc);
+    e1.subVectors(vb, va); e2.subVectors(vc, va);
+    nn.crossVectors(e1, e2);
+    const len = nn.length();
+    if (len < 1e-6) continue;
+    nn.multiplyScalar(1 / len);
+    if (Math.abs(nn.y) > 0.62) continue;
+    const nx = nn.x, nz = nn.z, nh = Math.hypot(nx, nz);
+    if (nh < 0.35) continue;
+    const ax = va.x, az = va.z, bx = vb.x, bz = vb.z, cx = vc.x, cz = vc.z;
+    const minX = Math.min(ax, bx, cx), maxX = Math.max(ax, bx, cx);
+    const minZ = Math.min(az, bz, cz), maxZ = Math.max(az, bz, cz);
+    const ti = shellTris.length;
+    shellTris.push({ ax, az, bx, bz, cx, cz, nx: nx / nh, nz: nz / nh, minX, maxX, minZ, maxZ });
+    const i0 = Math.floor(minX / SHELL_CELL), i1 = Math.floor(maxX / SHELL_CELL);
+    const j0 = Math.floor(minZ / SHELL_CELL), j1 = Math.floor(maxZ / SHELL_CELL);
+    for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) shellAdd(i, j, ti);
+  }
+  merged.dispose();
+  if (!shellTris.length) return false;
+  shellSeen = new Int32Array(shellTris.length);
+  shellReady = true;
+  return true;
+}
+function onTri(t: ShellTri, px: number, pz: number) {
+  const v0x = t.cx - t.ax, v0z = t.cz - t.az;
+  const v1x = t.bx - t.ax, v1z = t.bz - t.az;
+  const v2x = px - t.ax, v2z = pz - t.az;
+  const dot00 = v0x * v0x + v0z * v0z, dot01 = v0x * v1x + v0z * v1z, dot02 = v0x * v2x + v0z * v2z;
+  const dot11 = v1x * v1x + v1z * v1z, dot12 = v1x * v2x + v1z * v2z;
+  const den = dot00 * dot11 - dot01 * dot01;
+  if (Math.abs(den) < 1e-10) return false;
+  const inv = 1 / den;
+  const u = (dot11 * dot02 - dot01 * dot12) * inv;
+  const v = (dot00 * dot12 - dot01 * dot02) * inv;
+  return u >= -1e-4 && v >= -1e-4 && u + v <= 1.001;
+}
+function edgePoint(ax: number, az: number, bx: number, bz: number, px: number, pz: number) {
+  const abx = bx - ax, abz = bz - az;
+  const l2 = abx * abx + abz * abz || 1e-12;
+  let t = ((px - ax) * abx + (pz - az) * abz) / l2;
+  if (t < 0) t = 0; else if (t > 1) t = 1;
+  return { x: ax + abx * t, z: az + abz * t };
+}
+/** Push a circle in the truck's own XZ (scale removed) out of the body panels. ux,uz point out of the metal. */
+function shellPush(lx: number, lz: number, rad: number): { ux: number; uz: number; pen: number } | null {
+  if (!shellSeen || !shellTris.length) return null;
+  if (++shellStamp > 2e9) { shellSeen.fill(0); shellStamp = 1; }
+  const reach = Math.max(rad + 0.08, 1.85);
+  const i0 = Math.floor((lx - reach) / SHELL_CELL), i1 = Math.floor((lx + reach) / SHELL_CELL);
+  const j0 = Math.floor((lz - reach) / SHELL_CELL), j1 = Math.floor((lz + reach) / SHELL_CELL);
+  let best = 1e9, qx = lx, qz = lz, nx = 1, nz = 0;
+  const seen = shellSeen;
+  for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+    const cell = shellGrid.get(shellKey(i, j));
+    if (!cell) continue;
+    for (const ti of cell) {
+      if (seen[ti] === shellStamp) continue;
+      seen[ti] = shellStamp;
+      const t = shellTris[ti];
+      if (lx > t.maxX + reach || lx < t.minX - reach || lz > t.maxZ + reach || lz < t.minZ - reach) continue;
+      let cx: number, cz: number, d: number;
+      if (onTri(t, lx, lz)) { cx = lx; cz = lz; d = 0; }
+      else {
+        const e1 = edgePoint(t.ax, t.az, t.bx, t.bz, lx, lz);
+        const e2 = edgePoint(t.bx, t.bz, t.cx, t.cz, lx, lz);
+        const e3 = edgePoint(t.cx, t.cz, t.ax, t.az, lx, lz);
+        const d1 = Math.hypot(lx - e1.x, lz - e1.z), d2 = Math.hypot(lx - e2.x, lz - e2.z), d3 = Math.hypot(lx - e3.x, lz - e3.z);
+        if (d1 <= d2 && d1 <= d3) { cx = e1.x; cz = e1.z; d = d1; }
+        else if (d2 <= d3) { cx = e2.x; cz = e2.z; d = d2; }
+        else { cx = e3.x; cz = e3.z; d = d3; }
+      }
+      if (d < best) { best = d; qx = cx; qz = cz; nx = t.nx; nz = t.nz; }
+    }
+  }
+  if (best > 2.6) return null;
+  const outside = (lx - qx) * nx + (lz - qz) * nz >= -0.004;
+  if (outside) {
+    if (best >= rad) return null;
+    let ux = lx - qx, uz = lz - qz;
+    const L = Math.hypot(ux, uz);
+    if (L < 1e-5) { ux = nx; uz = nz; } else { ux /= L; uz /= L; }
+    return { ux, uz, pen: rad - best };
+  }
+  return { ux: nx, uz: nz, pen: rad + best };
+}
+function localOf(x: number, z: number) {
+  const sc = userScale();
+  const h = car.heading, co = Math.cos(h), si = Math.sin(h);
+  const dx = x - car.pos.x, dz = z - car.pos.z;
+  return { x: (dx * co - dz * si) / sc, z: (dx * si + dz * co) / sc, sc };
+}
+function worldDir(ux: number, uz: number) {
+  const h = car.heading, co = Math.cos(h), si = Math.sin(h);
+  return { x: co * ux + si * uz, z: -si * ux + co * uz };
 }
 /** metres from (x, z) to the truck's footprint. 0 when you are standing inside it. */
 export function distToCarEdge(x: number, z: number) {
@@ -361,77 +501,113 @@ function separate(p: { x: number; z: number }, r: number) {
   }
   return { hit, hard, nx, nz };
 }
-/** The whole footprint, not eight corner spheres: a trunk used to slip between the probes. */
+/** The body mesh, not the bounding box: a trunk used to stop on the empty rectangle around the truck. */
 function separateHull() {
-  const b = hitHull();
+  if (!shellReady && !buildShell()) {
+    const b = hitHull();
+    const sc = userScale();
+    const hdg = car.heading;
+    const co = Math.cos(hdg), si = Math.sin(hdg);
+    const reach = (Math.hypot(Math.max(-b.minX, b.maxX), Math.max(-b.minZ, b.maxZ)) + 1.2) * sc;
+    query(car.pos.x, car.pos.z, reach, _hits);
+    let hit = false, hard = false, nx = 0, nz = 0, deepest = 0;
+    for (const col of _hits) {
+      if (col.kind !== 'c') continue;
+      const kind = blocker(col);
+      if (!kind) continue;
+      const dx = col.x - car.pos.x, dz = col.z - car.pos.z;
+      const lx = (dx * co - dz * si) / sc;
+      const lz = (dx * si + dz * co) / sc;
+      const cr = contactR(col) / sc;
+      const qx = Math.max(b.minX, Math.min(lx, b.maxX));
+      const qz = Math.max(b.minZ, Math.min(lz, b.maxZ));
+      const ex = lx - qx, ez = lz - qz, dist = Math.hypot(ex, ez);
+      if (dist >= cr) continue;
+      let ux: number, uz: number, pen: number;
+      if (dist > 1e-4) { ux = ex / dist; uz = ez / dist; pen = cr - dist; }
+      else {
+        const L = lx - b.minX, Rgt = b.maxX - lx, Dn = lz - b.minZ, Up = b.maxZ - lz, m = Math.min(L, Rgt, Dn, Up);
+        pen = m + cr;
+        if (m === L) { ux = -1; uz = 0; }
+        else if (m === Rgt) { ux = 1; uz = 0; }
+        else if (m === Dn) { ux = 0; uz = -1; }
+        else { ux = 0; uz = 1; }
+      }
+      const wx = co * ux + si * uz, wz = -si * ux + co * uz;
+      const push = pen * sc;
+      car.pos.x -= wx * push;
+      car.pos.z -= wz * push;
+      hit = true;
+      if (kind === 2) hard = true;
+      if (push > deepest) { deepest = push; nx = -wx; nz = -wz; }
+    }
+    return { hit, hard, nx, nz };
+  }
   const sc = userScale();
-  const hdg = car.heading;
-  const co = Math.cos(hdg), si = Math.sin(hdg);
-  const reach = (Math.hypot(Math.max(-b.minX, b.maxX), Math.max(-b.minZ, b.maxZ)) + 1.2) * sc;
+  const b = carHull();
+  const reach = (Math.hypot(Math.max(-b.minX, b.maxX), Math.max(-b.minZ, b.maxZ)) + 1.4) * sc;
   query(car.pos.x, car.pos.z, reach, _hits);
   let hit = false, hard = false, nx = 0, nz = 0, deepest = 0;
   for (const col of _hits) {
     if (col.kind !== 'c') continue;
     const kind = blocker(col);
     if (!kind) continue;
-    const dx = col.x - car.pos.x, dz = col.z - car.pos.z;
-    const lx = (dx * co - dz * si) / sc;
-    const lz = (dx * si + dz * co) / sc;
-    const cr = contactR(col) / sc;
-    const qx = Math.max(b.minX, Math.min(lx, b.maxX));
-    const qz = Math.max(b.minZ, Math.min(lz, b.maxZ));
-    const ex = lx - qx, ez = lz - qz, dist = Math.hypot(ex, ez);
-    if (dist >= cr) continue;
-    let ux: number, uz: number, pen: number;
-    if (dist > 1e-4) { ux = ex / dist; uz = ez / dist; pen = cr - dist; }
-    else {
-      const L = lx - b.minX, Rgt = b.maxX - lx, Dn = lz - b.minZ, Up = b.maxZ - lz, m = Math.min(L, Rgt, Dn, Up);
-      pen = m + cr;
-      if (m === L) { ux = -1; uz = 0; }
-      else if (m === Rgt) { ux = 1; uz = 0; }
-      else if (m === Dn) { ux = 0; uz = -1; }
-      else { ux = 0; uz = 1; }
-    }
-    const wx = co * ux + si * uz, wz = -si * ux + co * uz;
-    const push = pen * sc;
-    car.pos.x -= wx * push;
-    car.pos.z -= wz * push;
+    const loc = localOf(col.x, col.z);
+    const s = shellPush(loc.x, loc.z, col.r / sc);
+    if (!s) continue;
+    const w = worldDir(s.ux, s.uz);
+    const push = s.pen * sc;
+    car.pos.x -= w.x * push;
+    car.pos.z -= w.z * push;
     hit = true;
     if (kind === 2) hard = true;
-    if (push > deepest) { deepest = push; nx = -wx; nz = -wz; }
+    if (push > deepest) { deepest = push; nx = -w.x; nz = -w.z; }
   }
   return { hit, hard, nx, nz };
 }
-/** On foot the truck is solid, including while it is parked. */
+/** On foot the truck is the body mesh, including while it is parked. A few centimetres, not a box. */
 export function pushOutOfCar(x: number, y: number, z: number, _r: number) {
   const sc = userScale();
-  if (y > car.pos.y + 2.2 * sc) return { x, z };
-  const b = hitHull();
-  const hdg = car.heading;
-  const co = Math.cos(hdg), si = Math.sin(hdg);
+  if (y > car.pos.y + 2.35 * sc) return { x, z };
   const dx = x - car.pos.x, dz = z - car.pos.z;
-  if (dx * dx + dz * dz > (6 * sc) * (6 * sc)) return { x, z };
-  let px = x, pz = z;
-  const cr = SKIN / sc;
-  for (let n = 0; n < 2; n++) {
-    const lx = ((px - car.pos.x) * co - (pz - car.pos.z) * si) / sc;
-    const lz = ((px - car.pos.x) * si + (pz - car.pos.z) * co) / sc;
-    const qx = Math.max(b.minX, Math.min(lx, b.maxX));
-    const qz = Math.max(b.minZ, Math.min(lz, b.maxZ));
-    const ex = lx - qx, ez = lz - qz, dist = Math.hypot(ex, ez);
-    if (dist >= cr) break;
-    let ux: number, uz: number, pen: number;
-    if (dist > 1e-4) { ux = ex / dist; uz = ez / dist; pen = cr - dist; }
-    else {
-      const L = lx - b.minX, Rgt = b.maxX - lx, Dn = lz - b.minZ, Up = b.maxZ - lz, m = Math.min(L, Rgt, Dn, Up);
-      pen = m + cr;
-      if (m === L) { ux = -1; uz = 0; }
-      else if (m === Rgt) { ux = 1; uz = 0; }
-      else if (m === Dn) { ux = 0; uz = -1; }
-      else { ux = 0; uz = 1; }
+  if (dx * dx + dz * dz > (6.5 * sc) * (6.5 * sc)) return { x, z };
+  if (!shellReady && !buildShell()) {
+    const b = hitHull();
+    const hdg = car.heading, co = Math.cos(hdg), si = Math.sin(hdg);
+    let px = x, pz = z;
+    const cr = 0.04 / sc;
+    for (let n = 0; n < 2; n++) {
+      const lx = ((px - car.pos.x) * co - (pz - car.pos.z) * si) / sc;
+      const lz = ((px - car.pos.x) * si + (pz - car.pos.z) * co) / sc;
+      const qx = Math.max(b.minX, Math.min(lx, b.maxX));
+      const qz = Math.max(b.minZ, Math.min(lz, b.maxZ));
+      const ex = lx - qx, ez = lz - qz, dist = Math.hypot(ex, ez);
+      if (dist >= cr) break;
+      let ux: number, uz: number, pen: number;
+      if (dist > 1e-4) { ux = ex / dist; uz = ez / dist; pen = cr - dist; }
+      else {
+        const L = lx - b.minX, Rgt = b.maxX - lx, Dn = lz - b.minZ, Up = b.maxZ - lz, m = Math.min(L, Rgt, Dn, Up);
+        pen = m + cr;
+        if (m === L) { ux = -1; uz = 0; }
+        else if (m === Rgt) { ux = 1; uz = 0; }
+        else if (m === Dn) { ux = 0; uz = -1; }
+        else { ux = 0; uz = 1; }
+      }
+      px += (co * ux + si * uz) * pen * sc;
+      pz += (-si * ux + co * uz) * pen * sc;
     }
-    px += (co * ux + si * uz) * pen * sc;
-    pz += (-si * ux + co * uz) * pen * sc;
+    return { x: px, z: pz };
+  }
+  // the torso meets the panel. 0.16 is the body, not the old fat capsule.
+  const rad = 0.16 / sc;
+  let px = x, pz = z;
+  for (let n = 0; n < 3; n++) {
+    const loc = localOf(px, pz);
+    const s = shellPush(loc.x, loc.z, rad);
+    if (!s) break;
+    const w = worldDir(s.ux, s.uz);
+    px += w.x * s.pen * sc;
+    pz += w.z * s.pen * sc;
   }
   return { x: px, z: pz };
 }

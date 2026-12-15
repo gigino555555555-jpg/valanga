@@ -92,9 +92,11 @@ function shift(arr: Float32Array, di: number, dj: number) {
 // regions where the shown snow is still moving toward its target
 const active: { i0: number; i1: number; j0: number; j1: number; t: number }[] = [];
 function recenter(cx: number, cz: number) {
-  const step = S / N;
-  const nx = Math.round(cx / step) * step, nz = Math.round(cz / step) * step;
-  const di = Math.round((nx - origin.x) / step), dj = Math.round((nz - origin.y) / step);
+  // 1 m is a whole number of mesh cells (1/3 m) and of footprint texels (1/8 m), so a rebuild
+  // lands on the same world points. Painted snow does not slide.
+  const trail = S / N;
+  const nx = Math.round(cx), nz = Math.round(cz);
+  const di = Math.round((nx - origin.x) / trail), dj = Math.round((nz - origin.y) / trail);
   shift(val, di, dj); shift(tgt, di, dj);
   for (let k = 0; k < val.length; k++) data[k] = Math.max(0, Math.min(255, ((val[k] + 0.35) / 1.35) * 255));
   for (const r of active) { r.i0 -= di; r.i1 -= di; r.j0 -= dj; r.j1 -= dj; }
@@ -114,28 +116,76 @@ function recenter(cx: number, cz: number) {
   geo.computeVertexNormals();
   dirty = true;
 }
+const _e1 = new THREE.Vector3(), _e2 = new THREE.Vector3(), _va = new THREE.Vector3(), _vb = new THREE.Vector3(), _vc = new THREE.Vector3(), _nn = new THREE.Vector3();
+/** normals only around the vertices that just moved, so a big stroke does not rebuild the whole blanket */
+function normalsIn(ix0: number, ix1: number, iy0: number, iy1: number) {
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const nor = geo.attributes.normal as THREE.BufferAttribute;
+  const stride = SEG + 1;
+  const x0 = Math.max(0, ix0), x1 = Math.min(SEG, ix1), y0 = Math.max(0, iy0), y1 = Math.min(SEG, iy1);
+  for (let iy = y0; iy <= y1; iy++) for (let ix = x0; ix <= x1; ix++) nor.setXYZ(iy * stride + ix, 0, 0, 0);
+  const add = (ia: number, ib: number, ic: number) => {
+    _va.fromBufferAttribute(pos, ia); _vb.fromBufferAttribute(pos, ib); _vc.fromBufferAttribute(pos, ic);
+    _e1.subVectors(_vb, _va); _e2.subVectors(_vc, _va); _nn.crossVectors(_e1, _e2);
+    const put = (k: number) => {
+      const ix = k % stride, iy = (k / stride) | 0;
+      if (ix < x0 || ix > x1 || iy < y0 || iy > y1) return;
+      nor.setXYZ(k, nor.getX(k) + _nn.x, nor.getY(k) + _nn.y, nor.getZ(k) + _nn.z);
+    };
+    put(ia); put(ib); put(ic);
+  };
+  const fx0 = Math.max(0, x0 - 1), fx1 = Math.min(SEG - 1, x1);
+  const fy0 = Math.max(0, y0 - 1), fy1 = Math.min(SEG - 1, y1);
+  for (let iy = fy0; iy <= fy1; iy++) for (let ix = fx0; ix <= fx1; ix++) {
+    const a = iy * stride + ix, b = a + stride, d = a + 1, c = b + 1;
+    add(a, b, d); add(b, c, d);
+  }
+  for (let iy = y0; iy <= y1; iy++) for (let ix = x0; ix <= x1; ix++) {
+    const k = iy * stride + ix;
+    _nn.set(nor.getX(k), nor.getY(k), nor.getZ(k));
+    if (_nn.lengthSq() < 1e-8) _nn.set(0, 1, 0); else _nn.normalize();
+    if (_nn.y < 0) _nn.negate();
+    nor.setXYZ(k, _nn.x, _nn.y, _nn.z);
+  }
+  nor.needsUpdate = true;
+}
+function cellWindow(x0: number, z0: number, x1: number, z1: number) {
+  const step = S / SEG;
+  const ix = (x: number) => (x - origin.x + S / 2) / step;
+  const iy = (z: number) => (z - origin.y + S / 2) / step;
+  return {
+    ix0: Math.max(0, Math.floor(ix(x0)) - 1), ix1: Math.min(SEG, Math.ceil(ix(x1)) + 1),
+    iy0: Math.max(0, Math.floor(iy(z0)) - 1), iy1: Math.min(SEG, Math.ceil(iy(z1)) + 1),
+  };
+}
 /** the ground changed under the blanket (a road was painted): rebuild its depth in that box */
 export function refreshSnowArea(x0: number, z0: number, x1: number, z1: number, ground = false) {
   refreshTerrainThick(x0, z0, x1, z1);
   if (!geo || x1 < origin.x - S / 2 || x0 > origin.x + S / 2 || z1 < origin.y - S / 2 || z0 > origin.y + S / 2) return;
   const a = geo.attributes.aSnow as THREE.BufferAttribute, p = geo.attributes.position as THREE.BufferAttribute, lfa = geo.attributes.aLift as THREE.BufferAttribute;
-  for (let i = 0; i < p.count; i++) {
+  const gny = geo.attributes.aGroundNY as THREE.BufferAttribute;
+  const w = cellWindow(x0, z0, x1, z1);
+  const stride = SEG + 1;
+  for (let iy = w.iy0; iy <= w.iy1; iy++) for (let ix = w.ix0; ix <= w.ix1; ix++) {
+    const i = iy * stride + ix;
     const wx = p.getX(i) + origin.x, wz = p.getZ(i) + origin.y;
-    if (wx < x0 || wx > x1 || wz < z0 || wz > z1) continue;
+    if (wx < x0 - 0.4 || wx > x1 + 0.4 || wz < z0 - 0.4 || wz > z1 + 0.4) continue;
     const th = snowThick(wx, wz), fade = a.getY(i);
     a.setX(i, th); a.setZ(i, roadAt(wx, wz)[0]);
     p.setY(i, heightAt(wx, wz) + 0.03 + th * fade);
-    if (ground) {
-      lfa.setX(i, liftAt(wx, wz));
-      (geo.attributes.aGroundNY as THREE.BufferAttribute).setX(i, groundNY(wx, wz));
-    }
+    if (ground) { lfa.setX(i, liftAt(wx, wz)); gny.setX(i, groundNY(wx, wz)); }
   }
   a.needsUpdate = true; p.needsUpdate = true;
-  if (ground) { lfa.needsUpdate = true; geo.attributes.aGroundNY.needsUpdate = true; }
-  geo.computeVertexNormals();
+  if (ground) { lfa.needsUpdate = true; gny.needsUpdate = true; }
+  normalsIn(w.ix0, w.ix1, w.iy0, w.iy1);
 }
-/** move the blanket to (cx, cz) now, e.g. where the editor camera looks */
-export function focusSnow(cx: number, cz: number) { if (geo && (Math.abs(cx - origin.x) > 10 || Math.abs(cz - origin.y) > 10)) recenter(cx, cz); }
+/** move the blanket to (cx, cz) only when the brush would leave it. Same lattice, so the snow already placed stays put. */
+export function focusSnow(cx: number, cz: number) {
+  if (!geo) return;
+  const edge = S * 0.5 - 6;
+  if (origin.x < 1e8 && Math.abs(cx - origin.x) <= edge && Math.abs(cz - origin.y) <= edge) return;
+  recenter(cx, cz);
+}
 function region(x: number, z: number, R: number) {
   const i0 = Math.max(0, Math.floor(((x - R - origin.x) / S + 0.5) * N)), i1 = Math.min(N - 1, Math.ceil(((x + R - origin.x) / S + 0.5) * N));
   const j0 = Math.max(0, Math.floor(((z - R - origin.y) / S + 0.5) * N)), j1 = Math.min(N - 1, Math.ceil(((z + R - origin.y) / S + 0.5) * N));

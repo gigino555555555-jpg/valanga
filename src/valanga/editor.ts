@@ -897,22 +897,25 @@ const road = { tool: 'draw' as 'draw' | 'erase', t: 1, w: 5, g: true };
 let cursor: THREE.LineLoop;
 const _ray = new THREE.Raycaster();
 /** where the mouse points on the ground (walks the ray over the height field) */
-function groundAt(cx: number, cy: number): THREE.Vector3 | null {
+function rayGround(cx: number, cy: number, top: (x: number, z: number) => number): THREE.Vector3 | null {
   const r = dom.getBoundingClientRect();
   _ray.setFromCamera(new THREE.Vector2(((cx - r.left) / r.width) * 2 - 1, -((cy - r.top) / r.height) * 2 + 1), camera);
   const o = _ray.ray.origin, d = _ray.ray.direction;
   let prev = 0, step = 1.5;
   for (let t = 0; t < 4000; t += step) {
     const x = o.x + d.x * t, y = o.y + d.y * t, z = o.z + d.z * t;
-    if (y < heightAt(x, z)) {
+    if (y < top(x, z)) {
       let a = prev, b = t;
-      for (let k = 0; k < 14; k++) { const m = (a + b) / 2; if (o.y + d.y * m < heightAt(o.x + d.x * m, o.z + d.z * m)) b = m; else a = m; }
+      for (let k = 0; k < 14; k++) { const m = (a + b) / 2; if (o.y + d.y * m < top(o.x + d.x * m, o.z + d.z * m)) b = m; else a = m; }
       return new THREE.Vector3(o.x + d.x * b, 0, o.z + d.z * b);
     }
     prev = t; step = Math.min(6, 1.5 + t * 0.004);
   }
   return null;
 }
+function groundAt(cx: number, cy: number) { return rayGround(cx, cy, heightAt); }
+/** aim at the snow you see, not at the ground buried under a tall pile */
+function snowAt(cx: number, cy: number) { return rayGround(cx, cy, (x, z) => heightAt(x, z) + snowThick(x, z)); }
 const roadMode = () => dbg.on && (mainTab === 'roads' || mainTab === 'sculpt' || mainTab === 'grass');
 const sculptMode = () => dbg.on && mainTab === 'sculpt';
 const grassMode = () => dbg.on && mainTab === 'grass';
@@ -928,7 +931,7 @@ function brushR() { return road.tool === 'erase' ? Math.max(2, road.w * 0.6) : r
 function moveCursor(cx: number, cy: number, shift = false) {
   if (!cursor) return;
   if (sculptMode() && (wallTool || deckTool)) { cursor.visible = false; return; }
-  const g = roadMode() ? groundAt(cx, cy) : null;
+  const g = (sculptMode() && snowTool) ? snowAt(cx, cy) : (roadMode() ? groundAt(cx, cy) : null);
   cursor.visible = !!g;
   if (!g) return;
   const pos = cursor.geometry.attributes.position as THREE.BufferAttribute;
@@ -955,7 +958,7 @@ function moveCursor(cx: number, cy: number, shift = false) {
   (cursor.material as THREE.LineBasicMaterial).color.set(grassMode() ? (gr.erase ? 0xff6655 : 0xd7c07a) : road.tool === 'erase' ? 0xff6655 : 0xffd84a);
 }
 function paintAt(cx: number, cy: number, first: boolean, shift = false) {
-  const g = groundAt(cx, cy); if (!g) return;
+  const g = (sculptMode() && snowTool) ? snowAt(cx, cy) : groundAt(cx, cy); if (!g) return;
   if (grassMode()) { if (first) beginGrass(g.x, g.z, gr.r, gr.d, gr.sc, gr.erase); else extendGrass(g.x, g.z); markDirty(); return; }
   if (sculptMode() && snowTool) {
     const erase = sn.erase || shift;

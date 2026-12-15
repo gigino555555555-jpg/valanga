@@ -96,7 +96,8 @@ function dab(st: SnowStroke, x: number, z: number) {
     const wx = i * CELL, wz = j * CELL;
     const base = snowBase(wx, wz);
     const amt = st.h * t.peak;
-    if (!st.e) slot.c[slot.k] = Math.min(1.5, Math.max(0, base + t.before) + amt) - base;
+    // the painted metres stay. A high pile is not flattened, and it is not tied to a cap that reshapes it.
+    if (!st.e) slot.c[slot.k] = Math.min(48, Math.max(0, base + t.before) + amt) - base;
     else {
       let total = Math.max(0, base + t.before - amt);
       if (total < 0.03) total *= total / 0.03;
@@ -123,14 +124,15 @@ export function beginSnow(sh: number, w: number, h: number, erase: boolean, x: n
   ensureSnow();
   const wind = Math.atan2(G.windDir.z, G.windDir.x);
   touch.clear();
+  const px = +x.toFixed(2), pz = +z.toFixed(2);
   cur = {
     sh: Math.max(0, Math.min(3, sh | 0)), w: +w.toFixed(2), h: +h.toFixed(2), e: erase ? 1 : 0, a: +wind.toFixed(4),
-    seed: (Math.abs(Math.sin(x * 12.9898 + z * 78.233)) * 43758 | 0) || 1,
-    p: [+x.toFixed(2), +z.toFixed(2)],
+    seed: (Math.abs(Math.sin(px * 12.9898 + pz * 78.233)) * 43758 | 0) || 1,
+    p: [px, pz],
   };
-  tip = { x, z };
+  tip = { x: px, z: pz };
   level.snow.push(cur);
-  show(dab(cur, x, z));
+  show(dab(cur, px, pz));
 }
 export function extendSnow(x: number, z: number) {
   if (!cur) return;
