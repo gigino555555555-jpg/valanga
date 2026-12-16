@@ -12,7 +12,7 @@ import { loadGear } from './gear';
 import { initProps, updateProps } from './custom';
 import { cutCam, buildingZoom } from './buildings';
 import { initRoadMask, initRoadWorld } from './roads';
-import { initGrass, updateGrass } from './grass';
+import { initGrass } from './grass';
 import { initSculptBoot, treesInBox } from './terraform';
 import { initSnowPaint } from './snowpaint';
 import { initWater, updateWater, renderReflection } from './water';
@@ -338,7 +338,6 @@ async function boot() {
     updateWater(rdt);
     updateBlood(dt);
     updateSnowLayer(dt, dbg.on ? dbg.target.x : P.pos.x, dbg.on ? dbg.target.z : P.pos.z, 0.004 + G.weather.snow * 0.02 + G.weather.wind * 0.006);
-    updateGrass(rdt);
     // camera
     const closeCam = started && !dbg.on && (buildingZoom || shelterZoomNow());
     const shot = level.cam;

@@ -23,7 +23,6 @@ function collect(): string[] {
   for (const c of CHARS) add(`assets/characters/${c}/${c}.glb`);
   add('assets/props/vehicles/offroad.glb');
   add('assets/materials/drygrass.png');
-  add('erba_secca.png');
   for (const f of ['axe', 'campfire', 'backpack', 'rifle', 'bow', 'arrow', 'pine', 'pine_lo', 'pioppo', 'dead_pine', 'bush', 'stone', 'twigs', 'log', 'crate', 'log_wall', 'crates_stack', 'rock_snow', 'rock_bare', 'sleeping_bag', 'fence']) add('assets/models/' + f + '.glb');
   for (const n of HERO_ANIMS) add(`assets/anims/hero/${n}.json`);
   for (const n of RAIDER_ANIMS) add(`assets/anims/raider/${n}.json`);
