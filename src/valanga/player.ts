@@ -2457,9 +2457,10 @@ export function updatePlayer(dt) {
 }
 /** percent of the stamina bar spent per second while sprinting. eff is metres of snow ahead. */
 function sprintStamina(eff: number) {
-	if (eff <= 0.05) return 5;
-	if (eff <= 0.24) return 15;
-	if (eff <= 0.42) return 30;
+	if (eff <= 0.04) return 1;
+	if (eff <= 0.05) return 2;
+	if (eff <= 0.24) return 5;
+	if (eff <= 0.42) return 20;
 	return 40;
 }
 /** procedural weight on top of the clips: lean into acceleration and turns, slump and sway when exhausted */
