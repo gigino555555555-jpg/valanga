@@ -226,6 +226,7 @@ function buildShell() {
   merged.dispose();
   if (!shellTris.length) return false;
   shellSeen = new Int32Array(shellTris.length);
+  buildFoot();
   shellReady = true;
   return true;
 }
@@ -566,29 +567,99 @@ function separateHull() {
   }
   return { hit, hard, nx, nz };
 }
-/** On foot the truck is the body mesh, including while it is parked. A few centimetres, not a box. */
-export function pushOutOfCar(x: number, y: number, z: number, _r: number) {
+/** convex silhouette of the body, in the truck's own XZ. The player walks around this, never through it. */
+let foot: { x: number; z: number }[] = [];
+function buildFoot() {
+  const raw: { x: number; z: number }[] = [];
+  for (const t of shellTris) raw.push({ x: t.ax, z: t.az }, { x: t.bx, z: t.bz }, { x: t.cx, z: t.cz });
+  if (raw.length < 3) { foot = []; return; }
+  raw.sort((a, b) => a.x === b.x ? a.z - b.z : a.x - b.x);
+  const pts: { x: number; z: number }[] = [];
+  for (const q of raw) {
+    const last = pts[pts.length - 1];
+    if (last && Math.abs(last.x - q.x) < 1e-3 && Math.abs(last.z - q.z) < 1e-3) continue;
+    pts.push(q);
+  }
+  if (pts.length < 3) { foot = pts; return; }
+  const cross = (o: { x: number; z: number }, a: { x: number; z: number }, b: { x: number; z: number }) => (a.x - o.x) * (b.z - o.z) - (a.z - o.z) * (b.x - o.x);
+  const lower: { x: number; z: number }[] = [];
+  for (const q of pts) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], q) <= 0) lower.pop();
+    lower.push(q);
+  }
+  const upper: { x: number; z: number }[] = [];
+  for (let i = pts.length - 1; i >= 0; i--) {
+    const q = pts[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], q) <= 0) upper.pop();
+    upper.push(q);
+  }
+  lower.pop(); upper.pop();
+  foot = lower.concat(upper);
+}
+/** circle vs the footprint. Always pushes out to `rad`, never back into the metal. */
+function pushFoot(lx: number, lz: number, rad: number): { x: number; z: number } {
+  const n = foot.length;
+  if (n < 3) return { x: lx, z: lz };
+  let inside = true;
+  let best = 1e9, qx = lx, qz = lz, near = 0;
+  for (let i = 0; i < n; i++) {
+    const a = foot[i], b = foot[(i + 1) % n];
+    const ex = b.x - a.x, ez = b.z - a.z;
+    const L2 = ex * ex + ez * ez || 1e-9;
+    const L = Math.sqrt(L2);
+    let t = ((lx - a.x) * ex + (lz - a.z) * ez) / L2;
+    if (t < 0) t = 0; else if (t > 1) t = 1;
+    const cx = a.x + ex * t, cz = a.z + ez * t;
+    const d = Math.hypot(lx - cx, lz - cz);
+    if (d < best) { best = d; qx = cx; qz = cz; near = i; }
+    const signed = (ex * (lz - a.z) - ez * (lx - a.x)) / L;
+    if (signed < -1e-4) inside = false;
+  }
+  if (!inside) {
+    if (best >= rad) return { x: lx, z: lz };
+    let ux = lx - qx, uz = lz - qz, L = Math.hypot(ux, uz);
+    if (L < 1e-5) {
+      const a = foot[near], b = foot[(near + 1) % n];
+      const el = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+      ux = (b.z - a.z) / el; uz = -(b.x - a.x) / el; L = 1;
+    }
+    return { x: qx + (ux / L) * rad, z: qz + (uz / L) * rad };
+  }
+  let edge = 0, gap = 1e9;
+  for (let i = 0; i < n; i++) {
+    const a = foot[i], b = foot[(i + 1) % n];
+    const ex = b.x - a.x, ez = b.z - a.z, L = Math.hypot(ex, ez) || 1;
+    const signed = (ex * (lz - a.z) - ez * (lx - a.x)) / L;
+    if (signed < gap) { gap = signed; edge = i; }
+  }
+  const a = foot[edge], b = foot[(edge + 1) % n];
+  const el = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+  return { x: lx + ((b.z - a.z) / el) * (Math.max(0, gap) + rad), z: lz + (-(b.x - a.x) / el) * (Math.max(0, gap) + rad) };
+}
+/** On foot the truck is a solid polygon, parked or repaired. A few tens of centimetres off the body, and no pull back in. */
+export function pushOutOfCar(x: number, y: number, z: number, r: number) {
   const sc = userScale();
-  if (y > car.pos.y + 2.35 * sc) return { x, z };
+  if (y > car.pos.y + 2.4 * sc) return { x, z };
   const dx = x - car.pos.x, dz = z - car.pos.z;
-  if (dx * dx + dz * dz > (6.5 * sc) * (6.5 * sc)) return { x, z };
-  if (!shellReady && !buildShell()) {
+  const reach = (3.4 + r) * sc;
+  if (dx * dx + dz * dz > reach * reach) return { x, z };
+  if ((!shellReady && !buildShell()) || foot.length < 3) {
     const b = hitHull();
     const hdg = car.heading, co = Math.cos(hdg), si = Math.sin(hdg);
+    const rad = Math.max(0.32, r) / sc;
     let px = x, pz = z;
-    const cr = 0.04 / sc;
     for (let n = 0; n < 2; n++) {
       const lx = ((px - car.pos.x) * co - (pz - car.pos.z) * si) / sc;
       const lz = ((px - car.pos.x) * si + (pz - car.pos.z) * co) / sc;
       const qx = Math.max(b.minX, Math.min(lx, b.maxX));
       const qz = Math.max(b.minZ, Math.min(lz, b.maxZ));
       const ex = lx - qx, ez = lz - qz, dist = Math.hypot(ex, ez);
-      if (dist >= cr) break;
+      if (dist >= rad) break;
       let ux: number, uz: number, pen: number;
-      if (dist > 1e-4) { ux = ex / dist; uz = ez / dist; pen = cr - dist; }
+      if (dist > 1e-4) { ux = ex / dist; uz = ez / dist; pen = rad - dist; }
       else {
         const L = lx - b.minX, Rgt = b.maxX - lx, Dn = lz - b.minZ, Up = b.maxZ - lz, m = Math.min(L, Rgt, Dn, Up);
-        pen = m + cr;
+        pen = m + rad;
         if (m === L) { ux = -1; uz = 0; }
         else if (m === Rgt) { ux = 1; uz = 0; }
         else if (m === Dn) { ux = 0; uz = -1; }
@@ -599,18 +670,10 @@ export function pushOutOfCar(x: number, y: number, z: number, _r: number) {
     }
     return { x: px, z: pz };
   }
-  // the torso meets the panel. 0.16 is the body, not the old fat capsule.
-  const rad = 0.16 / sc;
-  let px = x, pz = z;
-  for (let n = 0; n < 3; n++) {
-    const loc = localOf(px, pz);
-    const s = shellPush(loc.x, loc.z, rad);
-    if (!s) break;
-    const w = worldDir(s.ux, s.uz);
-    px += w.x * s.pen * sc;
-    pz += w.z * s.pen * sc;
-  }
-  return { x: px, z: pz };
+  const loc = localOf(x, z);
+  const q = pushFoot(loc.x, loc.z, Math.max(0.32, r) / sc);
+  const w = worldDir(q.x, q.z);
+  return { x: car.pos.x + w.x * sc, z: car.pos.z + w.z * sc };
 }
 
 /** returns damage dealt to the car this frame */

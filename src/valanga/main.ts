@@ -21,7 +21,7 @@ import { updateRope } from './rope';
 import { initWalls } from './rockwall';
 import { initGates } from './gate';
 import { initShelters, updateShelters, shelterZoomNow } from './shelter';
-import { updateBlizzard, resetBlizzard } from './blizzard';
+import { updateBlizzard, resetBlizzard, blizzardLocksWeather } from './blizzard';
 import { initCaves } from './caves';
 import { initEditor, updateEditor, dbg, initTreeEdit, applyLevelTrees, setCamTargetRef, restoreCopiedSites } from './editor';
 import { Particles, Tracks, Shafts, FogBanks, LightPool, makeSnowfall, makeComposer } from './fx';
@@ -408,7 +408,7 @@ async function boot() {
     bloom.radius = post.bloomR; bloom.threshold = post.bloomT;
     renderReflection(renderer, scene, camera, dbg.on ? dbg.target : camTarget);
     // sound
-    sfx.setAmb(W.wind, !!G.insideB || P.inCar, Math.max(0, ...fires.map((f) => (f.fuel > 0 ? Math.max(0, 1 - f.pos.distanceTo(P.pos) / 12) : 0)), 0), P.inCar && car.running ? 1 : 0, Math.abs(car.speed));
+    sfx.setAmb(W.wind, !!G.insideB || P.inCar, Math.max(0, ...fires.map((f) => (f.fuel > 0 ? Math.max(0, 1 - f.pos.distanceTo(P.pos) / 12) : 0)), 0), P.inCar && car.running ? 1 : 0, Math.abs(car.speed), blizzardLocksWeather());
     if (!P.inCar) setLights(false, 0, 0);
     if (playing) updateHUD();
     updateMinimap(P.inCar ? car.pos.x : P.pos.x, P.inCar ? car.pos.z : P.pos.z, P.inCar ? car.heading : P.heading, playing);

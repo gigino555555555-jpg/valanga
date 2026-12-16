@@ -1,7 +1,7 @@
 // @ts-nocheck
 import * as THREE from 'three';
 import { G, notify } from './state';
-import { heightAt, POI, PLAY, MAPK, normalAt, floorAt, snowThick } from './terrain';
+import { heightAt, POI, PLAY, MAPK, normalAt, floorAt, snowThick, waterDepth } from './terrain';
 import { caveGround } from './caves';
 import { applyFit, dominantClip, ENEMY_AXE_ANIMS, ENEMY_RIFLE_ANIMS } from './gear';
 import { spawnChar, gltfs, clips, Anim, findBone } from './models';
@@ -182,6 +182,7 @@ export function damageAnimal(a, dmg, from, zone) {
 		a.timer = 0;
 		if (zoneOrBleed(a)) bloodPool(a.pos.x, a.pos.z, .4 + ACFG[a.type].scale * .25);
 		if (a.anim) a.anim.mixer.timeScale = 0;
+		if (a.type === "wolf") sfx.wolfDie();
 		if (a.wanim) noteWolfDeath(a);
 		G.killed++;
 		notify(`${ACFG[a.type].name} abbattuto. [E] per scuoiarlo`, "good");
@@ -200,8 +201,9 @@ export function damageAnimal(a, dmg, from, zone) {
 		a.state = "chase";
 		a.timer = 10;
 	}
-	if (a.type === "bear") sfx.growl();
-	else if (a.type === "wolf" || a.type === "boar") sfx.snarl();
+	if (a.type === "wolf") sfx.wolfHit();
+	else if (a.type === "bear") sfx.growl();
+	else if (a.type === "boar") sfx.snarl();
 	void from;
 }
 const zoneOrBleed = (a) => (a.bleed ?? 0) > 0 || a.type !== "rabbit";
@@ -225,16 +227,66 @@ export function bloodPuff(x, y, z) {
 	});
 }
 let packId = 1;
-export function spawnWolfPack(px, pz) {
-	const a = R() * Math.PI * 2;
-	const cx = px + Math.cos(a) * 42, cz = pz + Math.sin(a) * 42;
-	if (Math.hypot(cx, cz) > PLAY) return;
+function litOrbit(x, z) {
+	for (const f of fires) if (f.fuel > 0 && Math.hypot(f.pos.x - x, f.pos.z - z) < 11) return true;
+	return false;
+}
+function spawnBlocked(x, z) {
+	if (Math.hypot(x, z) > PLAY - 8) return true;
+	if (waterDepth(x, z) > 0.05) return true;
+	if (litOrbit(x, z)) return true;
+	query(x, z, 1.6, _cols);
+	for (const c of _cols) {
+		if (c.kind !== "c" || !c.active) continue;
+		if (c.tag !== "tree" && c.tag !== "rock") continue;
+		if (Math.hypot(x - c.x, z - c.z) < c.r + 0.9) return true;
+	}
+	return false;
+}
+/** outside the camera, and still outside 6 m closer to the framed centre */
+function offScreen(x, z, cx, cz) {
+	frameFrustum();
+	if (!_frOn) return !spawnBlocked(x, z);
+	_fp.set(x, heightAt(x, z) + 0.9, z);
+	if (_fr.containsPoint(_fp)) return false;
+	const dx = cx - x, dz = cz - z, L = Math.hypot(dx, dz) || 1;
+	const mx = x + dx / L * 6, mz = z + dz / L * 6;
+	_fp.set(mx, heightAt(mx, mz) + 0.9, mz);
+	return !_fr.containsPoint(_fp);
+}
+function hiddenSpot(cx, cz) {
+	for (let i = 0; i < 36; i++) {
+		const ang = R() * Math.PI * 2;
+		const dist = 26 + R() * 10;
+		const x = cx + Math.cos(ang) * dist, z = cz + Math.sin(ang) * dist;
+		if (spawnBlocked(x, z) || !offScreen(x, z, cx, cz)) continue;
+		return { x, z };
+	}
+	return null;
+}
+export function spawnWolfPack(px, pz, toward = null) {
+	const aim = toward && isFinite(toward.x) && isFinite(toward.z) ? toward : { x: px, z: pz };
+	const atFire = Math.hypot(aim.x - px, aim.z - pz) > 1.5;
+	const spot = hiddenSpot(aim.x, aim.z) || hiddenSpot(px, pz);
+	if (!spot) return;
 	const id = packId++;
+	const face = Math.atan2(aim.x - spot.x, aim.z - spot.z);
+	const rx = Math.cos(face), rz = -Math.sin(face);
 	for (let i = 0; i < 3; i++) {
-		const w = spawnAnimal("wolf", cx + (R() - .5) * 6, cz + (R() - .5) * 6);
+		const side = (i - 1) * 2.1;
+		let x = spot.x + rx * side, z = spot.z + rz * side;
+		if (spawnBlocked(x, z) || !offScreen(x, z, aim.x, aim.z)) { x = spot.x; z = spot.z; }
+		const w = spawnAnimal("wolf", x, z);
 		w.pack = id;
-		w.state = "circle";
-		w.orbit = a + Math.PI + (i - 1) * .6;
+		w.state = "approach";
+		w.timer = 12;
+		w.heading = Math.atan2(aim.x - x, aim.z - z);
+		w.speed = 5.2;
+		w.home.set(spot.x, 0, spot.z);
+		if (atFire) {
+			const vx = x - aim.x, vz = z - aim.z, L = Math.hypot(vx, vz) || 1;
+			w.beacon = { x: aim.x + vx / L * 9.2, z: aim.z + vz / L * 9.2 };
+		}
 	}
 	sfx.howl(1.5);
 	notify("Ululati vicini... un branco di lupi ti ha fiutato.", "bad");
@@ -489,7 +541,7 @@ export function updateAnimals(dt, player) {
 							if (a.cool <= 0) {
 								player.hurt(c.dmg, "Sbranato dai lupi");
 								a.cool = 1;
-								sfx.snarl();
+								sfx.wolfAttack();
 							}
 							a.state = "back";
 							a.timer = 1.4;
@@ -509,13 +561,13 @@ export function updateAnimals(dt, player) {
 						if (dist < 12 && a.timer <= 0 && !fireRepel && R() < dt * .35) {
 							a.state = "lunge";
 							a.timer = 2.5;
-							sfx.snarl();
+							sfx.wolfAttack();
 						}
 						if (a.timer <= 0) a.timer = 1 + R() * 2;
 					}
 				}
 				// howl now and then
-				if (R() < dt * .01) sfx.howl(Math.max(1, dist / 15));
+				if (a.state !== "lunge" && a.state !== "flee" && R() < dt * .01) sfx.wolfCircle();
 				break;
 			}
 		}

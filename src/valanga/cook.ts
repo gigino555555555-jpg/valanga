@@ -92,6 +92,11 @@ function burn() {
 
 export function cookBusy() { return !!job; }
 
+export function cookFire(): { x: number; z: number } | null {
+  if (!job || job.fire.fuel <= 0) return null;
+  return { x: job.fire.pos.x, z: job.fire.pos.z };
+}
+
 export function beginCook(fire: Fire) {
   if (job || !fire || fire.fuel <= 0) return false;
   const { g, mat } = meatMesh();

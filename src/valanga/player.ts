@@ -32,7 +32,8 @@ import { beginGateFrame, pushGateBody, holdGateBody } from './gate';
 import { caveOpen, caveSettle } from './caves';
 import { climbMode, offerFace, offerCrest, offerDown, climbStart, climbDrop, updateClimb, takeClimbFall, edgeDrop } from './climb';
 import { clipBuildingMove, buildingWalkY } from './buildings';
-import { cookBusy, beginCook, pressCook, cookHint } from './cook';
+import { cookBusy, cookFire, beginCook, pressCook, cookHint } from './cook';
+import { wolfHuntPaused, takeWolfReturn } from './wolf';
 import { stillFoliage } from './foliagewind';
 import { attachXray } from './xray';
 import { noteOpen, openNote, survivalPhase, completeObjectiveHighlight } from './objectives';
@@ -2428,16 +2429,29 @@ export function updatePlayer(dt) {
 	// ---- survival ----
 	applyFallDamage(takeClimbFall());
 	survival(dt, mv.sprint);
-	// ---- wolves hunt at night / smell raw meat ----
-	const night = G.hour > 20 || G.hour < 6;
-	const meat = G.inv.count("raw") > 0;
-	P.wolfT -= dt * (night ? 1 : meat ? .5 : 0) * (meat ? 1.8 : 1);
+	// ---- wolves: day and night, off camera. Day 0 and the blizzard stay quiet. ----
+	P.wolfT -= dt;
 	if (P.wolfT <= 0) {
-		P.wolfT = 80 + Math.random() * 70;
-		const wolves = animals.filter((a) => a.type === "wolf" && !a.dead && a.pos.distanceTo(P.pos) < 90).length;
-		if (G.day >= 1 && !faunaSuspended() && wolves < 2 && !G.insideB && !P.inCar) spawnWolfPack(P.pos.x, P.pos.z);
+		P.wolfT = 75 + Math.random() * 55;
+		if (G.day >= 1 && !faunaSuspended() && !G.insideB && !P.inCar && !wolfHuntPaused()) {
+			const near = animals.filter((a) => a.type === "wolf" && !a.dead && a.pos.distanceTo(P.pos) < 90);
+			const back = takeWolfReturn();
+			if (back) {
+				if (Math.random() < 0.3 && near.length < 2) spawnWolfPack(P.pos.x, P.pos.z, back);
+			} else if (near.length < 2) {
+				const meat = G.inv.count("raw") > 0;
+				const cooked = cookFire();
+				const packOn = near.some((a) => a.pack != null);
+				let chance = 0.4;
+				let toward = null;
+				if (meat) chance = 0.65;
+				else if (cooked && !packOn) { chance = 0.65; toward = cooked; }
+				if (Math.random() < chance) spawnWolfPack(P.pos.x, P.pos.z, toward);
+			}
+		}
 	}
 	// car lights
+	const night = G.hour > 20 || G.hour < 6;
 	setLights(P.inCar && car.running, night ? 1 : 0, G.weather.fog);
 	if (!P.inCar && climbMode() === "ground") bodyLayer(dt);
 }

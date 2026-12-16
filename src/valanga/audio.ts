@@ -1,7 +1,10 @@
 // Procedural Web Audio: wind, fire, footsteps, chops, animals, rifle, engine.
 export class Sfx {
-  ctx: AudioContext | null = null; master!: GainNode; windG!: GainNode; windF!: BiquadFilterNode; engG!: GainNode; engO!: OscillatorNode; engF!: BiquadFilterNode;
+  ctx: AudioContext | null = null; master!: GainNode; windG!: GainNode; stormG!: GainNode; engG!: GainNode; engO!: OscillatorNode; engF!: BiquadFilterNode;
   fireG!: GainNode; rev!: ConvolverNode; noiseBuf!: AudioBuffer;
+  private clips = new Map<string, AudioBuffer>();
+  private beds = false;
+  private circleAt = 0;
   start() {
     if (this.ctx) { void this.ctx.resume(); return; }
     const C = new AudioContext();
@@ -18,11 +21,9 @@ export class Sfx {
     for (let ch = 0; ch < 2; ch++) { const x = ir.getChannelData(ch); for (let i = 0; i < x.length; i++) x[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / x.length, 3); }
     this.rev.buffer = ir;
     const rg = C.createGain(); rg.gain.value = 0.35; this.rev.connect(rg); rg.connect(this.master);
-    // wind bed
-    const wn = C.createBufferSource(); wn.buffer = this.noiseBuf; wn.loop = true;
-    this.windF = C.createBiquadFilter(); this.windF.type = 'bandpass'; this.windF.frequency.value = 400; this.windF.Q.value = 0.6;
-    this.windG = C.createGain(); this.windG.gain.value = 0;
-    wn.connect(this.windF); this.windF.connect(this.windG); this.windG.connect(this.master); wn.start();
+    this.windG = C.createGain(); this.windG.gain.value = 0; this.windG.connect(this.master);
+    this.stormG = C.createGain(); this.stormG.gain.value = 0; this.stormG.connect(this.master);
+    void this.loadClips();
     // fire crackle bed
     const fn = C.createBufferSource(); fn.buffer = this.noiseBuf; fn.loop = true; fn.playbackRate.value = 0.6;
     const ff = C.createBiquadFilter(); ff.type = 'lowpass'; ff.frequency.value = 700;
@@ -35,11 +36,56 @@ export class Sfx {
     this.engO.connect(this.engF); this.engF.connect(this.engG); this.engG.connect(this.master); this.engO.start();
   }
   t() { return this.ctx ? this.ctx.currentTime : 0; }
-  setAmb(wind: number, inside: boolean, fire: number, engine: number, speed: number) {
+  private async loadClips() {
+    if (!this.ctx || this.beds) return;
+    this.beds = true;
+    const C = this.ctx;
+    const grab = async (url: string) => {
+      const r = await fetch(url);
+      return C.decodeAudioData(await r.arrayBuffer());
+    };
+    try {
+      const [wind, storm, howl, attack, hit, die, c1, c2, c3] = await Promise.all([
+        grab('/assets/audio/vento.mp3'),
+        grab('/assets/audio/bufera.mp3'),
+        grab('/assets/audio/ululato.mp3'),
+        grab('/assets/audio/attacco.mp3'),
+        grab('/assets/audio/lupo-colpito.mp3'),
+        grab('/assets/audio/lupo-morte.mp3'),
+        grab('/assets/audio/accerchiamento1.mp3'),
+        grab('/assets/audio/accerchiamento2.mp3'),
+        grab('/assets/audio/accerchiamento3.mp3'),
+      ]);
+      this.clips.set('howl', howl);
+      this.clips.set('attack', attack);
+      this.clips.set('hit', hit);
+      this.clips.set('die', die);
+      this.clips.set('c1', c1);
+      this.clips.set('c2', c2);
+      this.clips.set('c3', c3);
+      const loop = (buf: AudioBuffer, g: GainNode) => {
+        const s = C.createBufferSource();
+        s.buffer = buf; s.loop = true; s.connect(g); s.start();
+      };
+      loop(wind, this.windG);
+      loop(storm, this.stormG);
+    } catch { /* keep the rest of the mix if a file is missing */ }
+  }
+  private playClip(name: string, vol: number) {
+    const buf = this.clips.get(name);
+    if (!buf || !this.ctx) return;
+    const C = this.ctx, t = this.t();
+    const s = C.createBufferSource(); s.buffer = buf;
+    const g = C.createGain(); g.gain.setValueAtTime(vol, t);
+    s.connect(g); g.connect(this.master);
+    s.start(t);
+  }
+  setAmb(_wind: number, inside: boolean, fire: number, engine: number, speed: number, storm = false) {
     if (!this.ctx) return;
     const t = this.t();
-    this.windG.gain.setTargetAtTime((0.04 + wind * 0.22) * (inside ? 0.35 : 1), t, 0.5);
-    this.windF.frequency.setTargetAtTime(300 + wind * 500 + Math.sin(t * 0.7) * 120 * wind, t, 0.3);
+    const duck = inside ? 0.35 : 1;
+    this.windG.gain.setTargetAtTime(0.4 * duck, t, 0.5);
+    this.stormG.gain.setTargetAtTime(storm ? 0.35 * duck : 0, t, 0.8);
     this.fireG.gain.setTargetAtTime(fire * 0.18, t, 0.2);
     this.engG.gain.setTargetAtTime(engine * 0.12, t, 0.1);
     this.engO.frequency.setTargetAtTime(38 + speed * 4.5, t, 0.1);
@@ -75,9 +121,14 @@ export class Sfx {
   craft() { this.noise(0.25, 1500, 0.15); this.tone(400, 700, 0.15, 0.08, 'triangle', false, 0.1); }
   ignite() { this.noise(0.8, 500, 0.4, 'lowpass', false, 0.5); }
   sizzle() { this.noise(0.32, 2800, 0.16, 'highpass', false, 1.7); this.noise(0.18, 1600, 0.1, 'bandpass', false, 2.4); this.tone(880, 1500, 0.1, 0.035, 'triangle'); }
-  howl(dist = 1) {
-    const v = 0.12 / dist;
-    this.tone(320, 520, 1.2, v, 'sine', true); this.tone(520, 380, 1.6, v, 'sine', true, 1.1);
+  howl(_dist = 1) { this.playClip('howl', 0.45); }
+  wolfAttack() { this.playClip('attack', 0.45); }
+  wolfHit() { this.playClip('hit', 0.45); }
+  wolfDie() { this.playClip('die', 0.45); }
+  wolfCircle() {
+    if (!this.ctx || this.t() < this.circleAt) return;
+    this.circleAt = this.t() + 3.4 + Math.random() * 3.2;
+    this.playClip('c' + (1 + Math.floor(Math.random() * 3)), 0.45);
   }
   growl() { this.noise(0.9, 140, 0.5, 'lowpass', true, 0.4); this.tone(70, 50, 0.9, 0.25, 'sawtooth'); }
   snarl() { this.noise(0.4, 400, 0.3, 'bandpass', false, 0.7); this.tone(150, 110, 0.4, 0.12, 'sawtooth'); }
