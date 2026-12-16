@@ -116,7 +116,6 @@ export const RECIPES: Recipe[] = [
   { id: 'hammer', name: 'Martello di pietra', needs: { stone: 1, stick: 2, rope: 1 }, out: ['hammer', 1], desc: 'Una pietra legata a un manico con la corda. Serve per costruire.' },
   { id: 'bow', name: 'Arco', needs: { rope: 2, stick: 5 }, out: ['bow', 1], desc: 'Due pezzi di corda e cinque rametti. Si usura e si spezza: non si ripara.' },
   { id: 'arrow', name: 'Frecce', needs: { stick: 2, stone: 2 }, out: ['arrow', 4], desc: 'Due rametti e due pietre: quattro frecce.' },
-  { id: 'hut', name: 'Baracca di tronchi', needs: {}, logs: 5, tools: ['hammer'], place: 'hut', special: 'hut', outdoor: true, icon: '🛖', desc: 'Raggruppa 5 tronchi vicini, scegli dove sorgerà e martellala. Ripara un po\' dal freddo, di più con un fuoco vicino.' },
   { id: 'shelter', name: 'Riparo di tronchi', needs: { stick: 6 }, logs: 3, place: 'shelter', desc: 'Servono 3 tronchi a terra qui vicino. Ferma il vento.' },
   { id: 'bandage', name: 'Bende', needs: { cloth: 2 }, out: ['bandage', 1], desc: 'Curano 30 di salute.' },
   { id: 'hbandage', name: 'Bende alle erbe', needs: { cloth: 1, herb: 1 }, out: ['bandage', 1], desc: 'Bende con erbe medicinali.' },

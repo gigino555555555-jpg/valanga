@@ -67,13 +67,28 @@ function inside(s: ShelterZone, x: number, y: number, z: number) {
   return Math.abs(lx) <= s.w * 0.5 + 0.04 && Math.abs(ly) <= s.h * 0.5 + 0.06 && Math.abs(lz) <= Math.max(0.05, s.d) * 0.5 + 0.04;
 }
 
+const extraShelters: ShelterZone[] = [];
+
 export function shelterAt(x: number, y: number, z: number): ShelterZone | null {
-  const list = level.shelters;
-  if (!list?.length) return null;
-  for (const s of list) {
-    if (inside(s, x, y + 0.3, z) || inside(s, x, y + 1.05, z) || inside(s, x, y + 1.55, z)) return s;
+  const lists = [extraShelters, level.shelters];
+  for (const list of lists) {
+    if (!list?.length) continue;
+    for (const s of list) {
+      if (inside(s, x, y + 0.3, z) || inside(s, x, y + 1.05, z) || inside(s, x, y + 1.55, z)) return s;
+    }
   }
   return null;
+}
+
+/** a finished shack registers its shelter here. It is not written into the map file. */
+export function mountRuntimeShelter(s: ShelterZone) {
+  const i = extraShelters.findIndex((x) => x.id === s.id);
+  if (i >= 0) extraShelters[i] = s;
+  else extraShelters.push(s);
+}
+export function clearRuntimeShelter(id: string) {
+  const i = extraShelters.findIndex((x) => x.id === id);
+  if (i >= 0) extraShelters.splice(i, 1);
 }
 
 export function initShelters(scene: THREE.Scene) {
@@ -125,10 +140,15 @@ export function updateShelters(dt: number, x: number, y: number, z: number): str
   if (!s) { insideId = ''; return null; }
   if (s.id !== insideId) {
     insideId = s.id;
-    notify(s.cave ? 'Sei entrato in una grotta: sei al riparo dalle intemperie' : 'Sei in una zona riparata', 'good');
+    const shack = s.id.startsWith('shack');
+    notify(s.cave ? 'Sei entrato in una grotta: sei al riparo dalle intemperie' : shack ? 'Sei al riparo: la tua temperatura scenderà più lentamente.' : 'Sei in una zona riparata', 'good');
   }
   const st = G.stats;
-  if (s.tempOn) st.warmth = clamp(st.warmth + (s.temp || 0) * dt, 0, 100);
+  if (s.tempOn) {
+    let t = s.temp || 0;
+    if (t < 0 && s.id.startsWith('shack') && G.nearFire > 0.25) t = 0;
+    st.warmth = clamp(st.warmth + t * dt, 0, 100);
+  }
   if (s.stamOn) st.stamina = clamp(st.stamina + (s.stam || 0) * dt, 0, 100);
   if (s.hpOn) {
     st.hp = clamp(st.hp + (s.hp || 0) * dt, 0, 100);

@@ -7,7 +7,7 @@ import { noteOpen, closeNote, survivalPhase } from './objectives';
 import { gateLine } from './gate';
 import { sfx } from './audio';
 import type { Container } from './entities';
-import { buildBusy, cancelBuild, hutFire } from './build';
+import { shackPlacing, cancelShackPlace, insideFinishedShack } from './shack';
 import { saveGame, saveInfo } from './save';
 import { cookView } from './cook';
 import { itemIcon, slotIcon } from './icons';
@@ -100,7 +100,7 @@ export function updateHUD() {
     (document.getElementById('h-wtxt') as HTMLElement).textContent = s > 0.75 ? 'Bufera' : s > 0.45 ? 'Forte' : s > 0.2 ? 'Fresco' : 'Calmo';
   }
   hud.day.textContent = 'Giorno ' + G.day + (G.hour > 20 || G.hour < 6 ? ' · Notte' : '');
-  const where = P.inCar ? `Fuoristrada · benzina ${Math.round(car.fuel)}% · danni ${Math.round(100 - car.hp)}%` : G.insideB?.name === 'hut' ? (hutFire(G.insideB) ? 'Nella baracca · il fuoco vicino ti scalda' : 'Nella baracca · con un fuoco vicino staresti più caldo') : G.insideB ? 'Al riparo dal vento' : G.nearShelter ? 'Al riparo' : G.nearFire > 0.15 ? '🔥 Ti scaldi al fuoco' : '';
+  const where = P.inCar ? `Fuoristrada · benzina ${Math.round(car.fuel)}% · danni ${Math.round(100 - car.hp)}%` : insideFinishedShack() ? 'Nella baracca' : G.insideB ? 'Al riparo dal vento' : G.nearShelter ? 'Al riparo' : G.nearFire > 0.15 ? '🔥 Ti scaldi al fuoco' : '';
   const e = G.snowEff;
   const sn = P.inCar ? '' : e > 0.42 ? 'Cumulo di neve: affondi fino alle gambe, non puoi correre' : e > 0.24 ? 'Neve profonda: fatichi' : e > 0.12 ? 'Neve accumulata' : 'Neve leggera: sei agile';
   const wetLine = G.inWater ? 'In acqua gelida: congeli' : G.wet > 0.04 ? 'Bagnato: scaldati al fuoco' : '';
@@ -571,7 +571,7 @@ export function uiKeys() {
   if (take('craft')) toggle('craft');
   if (take('close')) {
     if (G.uiOpen) closePanel();
-    else if (buildBusy()) cancelBuild();
+    else if (shackPlacing()) cancelShackPlace();
     else if (G.mode === 'play') openPause();
   }
 }

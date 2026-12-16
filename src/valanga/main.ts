@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { G, notify } from './state';
 import { loadGame } from './save';
-import { huts } from './build';
+import { initShack } from './shack';
 import { props, refreshCol } from './custom';
 import { resolve } from './collide';
 import { buildHeights, makeTerrain, makeRiver, sharedUniforms, POI, snowThick, setMapScale, heightAt, refreshTerrainThick, setIceEnvironment } from './terrain';
@@ -146,6 +146,7 @@ async function boot() {
   initWalls(scene);
   initGates(scene);
   initShelters(scene);
+  initShack(scene);
   initCaves(scene);
   initWater(scene);
   initBlood(scene);
@@ -253,7 +254,7 @@ async function boot() {
   window.addEventListener('dead', () => showDeath());
   initMinimap();
   initEditor(scene, camera, renderer.domElement);
-  (window as any).__q = { G, P, car, buildings, snowThick, trailAt, trees, camera, layers, logs, spawnLog, heightAt, huts, pickups, props, resolve, refreshCol };
+  (window as any).__q = { G, P, car, buildings, snowThick, trailAt, trees, camera, layers, logs, spawnLog, heightAt, pickups, props, resolve, refreshCol };
 
   // camera rig. Gameplay zoom is locked: far outside, close inside an explorable building or a shelter that asks for it.
   let zoom = 18, zoomT = 18;

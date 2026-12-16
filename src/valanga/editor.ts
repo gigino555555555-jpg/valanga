@@ -11,6 +11,7 @@ import { repaintMinimap } from './minimap';
 import { addWall, removeWall, syncWall, wallAxes } from './rockwall';
 import { addGate, removeGate, syncGate, setGateEditor, gateObject } from './gate';
 import { addShelter, removeShelter, syncShelter, setShelterEditor, shelterObject } from './shelter';
+import { showHutEditor, hideHutEditor, applyHutGizmo, hutUnderRay, selectHut, hutRows, hutSelection, addHutSlot, removeHutSelection, toggleHutBench, hutShelter, patchHutShelter, editObject, hutEditorOn } from './shack';
 import { beginSculpt, extendSculpt, endSculpt, undoSculpt, clearSculpt, SHAPES, onSculptChanged, brushOutline } from './terraform';
 import { beginCave, extendCave, endCave, undoCave, clearCaves, caveFace, caveCount } from './caves';
 import { beginSnow, extendSnow, endSnow, undoSnow, clearSnow, snowOutline, snowStrokeNow, SNOW_SHAPES } from './snowpaint';
@@ -788,6 +789,7 @@ export function initEditor(scene: THREE.Scene, cam: THREE.PerspectiveCamera, can
     const obj = tc.object;
     if (bedOn && bedGhost && obj === bedGhost) { onBedMoved(); return; }
     if (vehicleEditing && obj === car.obj) { onVehicleMoved(); return; }
+    if (applyHutGizmo(obj)) { markDirty(); return; }
     if (packGizmo && P.pack && obj === P.pack) { onPackMoved(); return; }
     const w = fitWeapon();
     // a crate (or anything else on the map) is the proxy. Never treat the player body as the weapon.
@@ -795,7 +797,7 @@ export function initEditor(scene: THREE.Scene, cam: THREE.PerspectiveCamera, can
     if (!sel || obj !== proxy) return;
     proxy.updateMatrix(); sel.set(proxy.matrix.clone()); sel.record(); markDirty(); fillSel();
   });
-  tc.addEventListener('dragging-changed', (e) => { if (!(e as unknown as { value: boolean }).value) { flushBounds(); sel?.done?.(); } });
+  tc.addEventListener('dragging-changed', (e) => { if (!(e as unknown as { value: boolean }).value) { flushBounds(); sel?.done?.(); if (mainTab === 'baracca') renderHutPanel(); } });
   const helper = tc.getHelper(); helper.visible = false; scene.add(helper);
   ring = new THREE.Mesh(new THREE.TorusGeometry(1, 0.06, 6, 40), new THREE.MeshBasicMaterial({ color: 0xffd84a, fog: false, depthTest: false, transparent: true }));
   ring.rotation.x = Math.PI / 2; ring.visible = false; ring.renderOrder = 9; scene.add(ring);
@@ -839,6 +841,7 @@ export function toggle(force?: boolean) {
     if (mainTab === 'pack') enterPackEdit();
     else if (mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy') enterRifleEdit();
     else if (mainTab === 'vehicle') enterVehicleEdit();
+    else if (mainTab === 'baracca') enterHutTab();
     renderWorldList();
     if (isTestDrive()) status('Prova ancora attiva: chiudi l\'editor e premi E per risalire. Fine prova la annulla.');
   } else {
@@ -849,6 +852,7 @@ export function toggle(force?: boolean) {
     leavePackEdit();
     leaveRifleEdit();
     leaveVehicleEdit();
+    leaveHutTab();
     setEditorInterior(false);
     const ib = root.querySelector('#dz-int') as HTMLButtonElement | null;
     if (ib) ib.classList.remove('on');
@@ -980,6 +984,7 @@ function onKey(e: KeyboardEvent) {
   else if (e.code === 'Digit3') setMode('scale');
   else if ((e.code === 'Delete' || e.code === 'Backspace') && sel) delSel();
   else if (e.code === 'KeyF' && sel) focusSel();
+  if (mainTab === 'baracca' && (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3')) renderHutPanel();
   keys.add(e.code);
 }
 let down: { x: number; y: number; b: number; moved: boolean; gizmo: boolean; paint?: boolean } | null = null;
@@ -1110,7 +1115,7 @@ function onDown(e: PointerEvent) {
     paintAt(e.clientX, e.clientY, true, e.shiftKey);
     return;
   }
-  down = { x: e.clientX, y: e.clientY, b: e.button, moved: false, gizmo: e.button === 0 && tc.axis !== null && (!!sel || mainTab === 'pack' || mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy' || mainTab === 'vehicle') };
+  down = { x: e.clientX, y: e.clientY, b: e.button, moved: false, gizmo: e.button === 0 && tc.axis !== null && (!!sel || mainTab === 'pack' || mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy' || mainTab === 'vehicle' || mainTab === 'baracca') };
 }
 function onMove(e: PointerEvent) {
   if (dbg.on && e.target === dom) moveCursor(e.clientX, e.clientY, e.shiftKey);
@@ -1135,6 +1140,7 @@ function onUp(e: PointerEvent) {
   const d = down; down = null;
   if (d.paint) { if (sculptMode() && snowTool) endSnow(); else if (sculptMode() && caveTool) endCave(); else if (sculptMode()) endSculpt(); else if (grassMode()) endGrass(); else if (road.tool === 'draw') endRoad(); return; }
   if (d.gizmo || d.moved || d.b !== 0 || e.target !== dom) return;
+  if (mainTab === 'baracca') { pickHutAt(e.clientX, e.clientY); return; }
   if (mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy') return;
   pick(e.clientX, e.clientY);
   if (mainTab === 'gates' && sel?.kind !== 'gate') {
@@ -1278,9 +1284,10 @@ function select(it: Item | null) {
   else if (rifleGizmo) { const w = fitWeapon(); if (w) tc.attach(w); else tc.detach(); }
   else if (bedOn && bedGhost) tc.attach(bedGhost);
   else if (vehicleEditing) tc.attach(car.obj);
+  else if (hutEditorOn()) { const o = editObject(); if (o) tc.attach(o); else tc.detach(); }
   else tc.detach();
   gizmoAxes();
-  tc.getHelper().visible = dbg.on && (!!it || packGizmo || rifleGizmo || vehicleEditing);
+  tc.getHelper().visible = dbg.on && (!!it || packGizmo || rifleGizmo || vehicleEditing || (hutEditorOn() && !!editObject()));
   ring.visible = dbg.on && !!it;
   (root.querySelector('#dz-sel') as HTMLElement).style.display = it ? 'block' : 'none';
   (root.querySelector('#dz-nosel') as HTMLElement).style.display = it ? 'none' : 'block';
@@ -1393,6 +1400,80 @@ function renderShelterPanel() {
     if (sel?.shelter === s) select(null);
     removeShelter(s); markDirty(); renderShelterPanel();
   }));
+}
+function attachHut(obj: THREE.Object3D | null) {
+  if (!obj) { tc.detach(); tc.getHelper().visible = false; return; }
+  select(null);
+  tc.space = 'local';
+  tc.attach(obj);
+  tc.setSize(0.85);
+  tc.getHelper().visible = true;
+}
+function pickHutAt(cx: number, cy: number) {
+  const rect = dom.getBoundingClientRect();
+  if (rect.width < 1 || rect.height < 1) return;
+  _ndc.set(((cx - rect.left) / rect.width) * 2 - 1, -((cy - rect.top) / rect.height) * 2 + 1);
+  raycaster.setFromCamera(_ndc, camera);
+  const obj = hutUnderRay(raycaster);
+  if (!obj) return;
+  selectHut(String(obj.userData.hutKey || 'c0'));
+  attachHut(obj);
+  renderHutPanel();
+}
+function renderHutPanel() {
+  const box = root?.querySelector('#dz-hutlist') as HTMLElement | null;
+  const sh = hutShelter();
+  const setC = (id: string, on: boolean) => {
+    const el = root.querySelector(id) as HTMLInputElement | null;
+    if (el && document.activeElement !== el) el.checked = on;
+  };
+  const setN = (id: string, v: number) => {
+    const el = root.querySelector(id) as HTMLInputElement | null;
+    if (el && document.activeElement !== el) el.value = v.toFixed(2);
+  };
+  const show = (id: string, on: boolean) => { const el = root.querySelector(id) as HTMLElement | null; if (el) el.style.display = on ? '' : 'none'; };
+  setC('#dz-hstorm', sh.storm !== false);
+  setC('#dz-htemp-on', !!sh.tempOn);
+  setC('#dz-hstam-on', !!sh.stamOn);
+  setC('#dz-hhp-on', !!sh.hpOn);
+  setN('#dz-htemp', sh.temp || 0); setN('#dz-htempn', sh.temp || 0);
+  setN('#dz-hstam', sh.stam || 0); setN('#dz-hstamn', sh.stam || 0);
+  setN('#dz-hhp', sh.hp || 0); setN('#dz-hhpn', sh.hp || 0);
+  show('#dz-htemp-row', !!sh.tempOn);
+  show('#dz-hstam-row', !!sh.stamOn);
+  show('#dz-hhp-row', !!sh.hpOn);
+  const hasBench = hutRows().some((r) => r.key === 'bench');
+  const benchBtn = root.querySelector('#dz-hutbench') as HTMLButtonElement | null;
+  if (benchBtn) benchBtn.textContent = hasBench ? 'Rimuovi banco' : '+ Segnaposto banco';
+  root.querySelector('#dz-hut-mv')?.classList.toggle('on', tc.mode === 'translate');
+  root.querySelector('#dz-hut-rot')?.classList.toggle('on', tc.mode === 'rotate');
+  root.querySelector('#dz-hut-sc')?.classList.toggle('on', tc.mode === 'scale');
+  if (!box) return;
+  const selKey = hutSelection();
+  box.innerHTML = hutRows().map((r) => `<div class="dz-ver ${selKey === r.key ? 'on' : ''}"><span>${r.label}<small>${r.sub}</small></span><button data-hk="${r.key}">Scegli</button></div>`).join('');
+  box.querySelectorAll<HTMLElement>('button[data-hk]').forEach((b) => (b.onclick = () => {
+    const o = selectHut(b.dataset.hk || 'c0');
+    attachHut(o);
+    renderHutPanel();
+  }));
+}
+function enterHutTab() {
+  leavePackEdit();
+  leaveRifleEdit();
+  leaveVehicleEdit();
+  tc.space = 'local';
+  const obj = showHutEditor(dbg.target.x, dbg.target.z);
+  attachHut(obj);
+  renderHutPanel();
+  status('Baracca: 1 sposta, 2 ruota, 3 scala. Salva il mondo tiene il progetto.');
+}
+function leaveHutTab() {
+  hideHutEditor();
+  const obj = tc.object as THREE.Object3D | null;
+  if (obj?.userData?.hutKey) tc.detach();
+  tc.space = 'world';
+  tc.setSize(0.9);
+  if (!sel) tc.getHelper().visible = false;
 }
 function placeRockWall(x: number, z: number) {
   const w = addWall(x, z, dbg.yaw, wallSz.w, wallSz.h);
@@ -2076,7 +2157,7 @@ function buildUI() {
   const pk = (label: string, id: string, a: number, b: number, st: number) => row(label, `<input type="range" id="${id}r" min="${a}" max="${b}" step="${st}"><input type="number" id="${id}" step="${st}">`);
   root = $(`<div class="dz" style="display:none">
     <div class="dz-head"><b>DEBUG · EDITOR</b><span id="dz-status"></span><button id="dz-exit" title="Esci (F9)">✕</button></div>
-    <div class="dz-tabs"><button data-t="vehicle" class="dz-tab-car">Veicolo</button><button data-t="map" class="on">Mappa</button><button data-t="models">Modelli</button><button data-t="buildings">Edifici</button><button data-t="roads">Strade</button><button data-t="sculpt">Terreno</button><button data-t="grass">Erba</button><button data-t="gates">Pareti invisibili</button><button data-t="shelter">Zona Riparo</button><button data-t="ents">Entità</button><button data-t="pack">Zaino</button><button data-t="rifle">Fucile</button><button data-t="bow">Arco</button><button data-t="axe">Ascia</button><button data-t="enemy">Nemici</button><button data-t="light">Luce</button><button data-t="fx">EFFETTI</button><button data-t="save">Salva</button></div>
+    <div class="dz-tabs"><button data-t="vehicle" class="dz-tab-car">Veicolo</button><button data-t="map" class="on">Mappa</button><button data-t="models">Modelli</button><button data-t="buildings">Edifici</button><button data-t="roads">Strade</button><button data-t="sculpt">Terreno</button><button data-t="grass">Erba</button><button data-t="gates">Pareti invisibili</button><button data-t="shelter">Zona Riparo</button><button data-t="baracca">Baracca</button><button data-t="ents">Entità</button><button data-t="pack">Zaino</button><button data-t="rifle">Fucile</button><button data-t="bow">Arco</button><button data-t="axe">Ascia</button><button data-t="enemy">Nemici</button><button data-t="light">Luce</button><button data-t="fx">EFFETTI</button><button data-t="save">Salva</button></div>
     <div class="dz-body">
       <section data-p="map">
         <div class="dz-help">Trascina per muoverti · tasto destro (o Shift) per ruotare la visuale · rotella per lo zoom · WASD/frecce per scorrere · Q per girare · E posizione · R rotazione · Ctrl+C copia · Ctrl+V incolla · clic su qualsiasi elemento per sceglierlo</div>
@@ -2198,6 +2279,20 @@ function buildUI() {
           <div class="dz-help">Protegge dalla Bufera è attiva di default: dentro non perdi salute per la bufera. Gli slider, se spuntati, si sommano all'esposizione normale (da -0.50/s a +0.50/s). Con Zoom telecamera la visuale si avvicina come negli edifici esplorabili e torna lontana all'uscita.</div>
         </div>
         <div id="dz-slist"></div>
+      </section>
+      <section data-p="baracca" style="display:none">
+        <div class="dz-help">Il progetto è in spazio locale, attorno a (0,0,0): in partita quel punto è dove il player fissa la zona. Slot 1 sono i 4 tronchi d'angolo. 1 sposta, 2 ruota, 3 scala. Si salva con Salva il mondo.</div>
+        <div class="dz-mode dz-btns"><button id="dz-hut-mv" class="on">Sposta (1)</button><button id="dz-hut-rot">Ruota (2)</button><button id="dz-hut-sc">Scala (3)</button></div>
+        <div class="dz-btns"><button id="dz-hutadd" class="main">+ Aggiungi Slot Tronco</button><button id="dz-hutdel" class="warn">Rimuovi selezione</button><button id="dz-hutbench">+ Segnaposto banco</button></div>
+        <div class="dz-help">La Zona Riparo qui sotto vale solo per la baracca finita. Di default protegge dalla bufera e, in partita, la dispersione di calore scende al 35% rispetto all'aperto. Il banco è un segnaposto, non si usa ancora.</div>
+        <label class="dz-check"><input type="checkbox" id="dz-hstorm" checked> Protegge dalla Bufera</label>
+        <label class="dz-check"><input type="checkbox" id="dz-htemp-on"> Modifica Temperatura Corporea</label>
+        <label class="dz-row" id="dz-htemp-row" style="display:none"><span>variazione al secondo</span><input type="range" id="dz-htemp" min="-0.5" max="0.5" step="0.01" value="0"><input type="number" id="dz-htempn" min="-0.5" max="0.5" step="0.01" value="0"></label>
+        <label class="dz-check"><input type="checkbox" id="dz-hstam-on"> Modifica Stamina</label>
+        <label class="dz-row" id="dz-hstam-row" style="display:none"><span>variazione al secondo</span><input type="range" id="dz-hstam" min="-0.5" max="0.5" step="0.01" value="0"><input type="number" id="dz-hstamn" min="-0.5" max="0.5" step="0.01" value="0"></label>
+        <label class="dz-check"><input type="checkbox" id="dz-hhp-on"> Modifica Salute</label>
+        <label class="dz-row" id="dz-hhp-row" style="display:none"><span>variazione al secondo</span><input type="range" id="dz-hhp" min="-0.5" max="0.5" step="0.01" value="0"><input type="number" id="dz-hhpn" min="-0.5" max="0.5" step="0.01" value="0"></label>
+        <div id="dz-hutlist"></div>
       </section>
       <section data-p="ents" style="display:none">
         <div class="dz-help">Ogni cosa compare al centro della visuale: poi la sposti, la giri e la scali col gizmo. Clic sul palo colorato o sul nome per sceglierla. I segni colorati si vedono solo nell'editor.</div>
@@ -2341,10 +2436,13 @@ function buildUI() {
     if (b.dataset.t === 'shelter') renderShelterPanel();
     if (b.dataset.t === 'fx') refreshFx();
     if (b.dataset.t === 'light') refreshLight();
+    const prevTab = mainTab;
     mainTab = b.dataset.t ?? 'map';
+    if (prevTab === 'baracca' && mainTab !== 'baracca') leaveHutTab();
     if (mainTab === 'pack') enterPackEdit();
     else if (mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy') enterRifleEdit();
     else if (mainTab === 'vehicle') enterVehicleEdit();
+    else if (mainTab === 'baracca') enterHutTab();
     else {
       leavePackEdit();
       leaveRifleEdit();
@@ -3034,6 +3132,45 @@ function buildUI() {
   bindRate('#dz-stemp', '#dz-stempn', 'temp');
   bindRate('#dz-sstam', '#dz-sstamn', 'stam');
   bindRate('#dz-shp', '#dz-shpn', 'hp');
+  q('#dz-hut-mv').onclick = () => { setMode('translate'); renderHutPanel(); };
+  q('#dz-hut-rot').onclick = () => { setMode('rotate'); renderHutPanel(); };
+  q('#dz-hut-sc').onclick = () => { setMode('scale'); renderHutPanel(); };
+  q('#dz-hutadd').onclick = () => {
+    const o = addHutSlot();
+    attachHut(o);
+    markDirty();
+    renderHutPanel();
+  };
+  q('#dz-hutdel').onclick = () => {
+    if (!removeHutSelection()) { status('Angoli e Zona Riparo restano. Puoi togliere uno slot o il banco.', true); return; }
+    attachHut(editObject());
+    markDirty();
+    renderHutPanel();
+  };
+  q('#dz-hutbench').onclick = () => {
+    const o = toggleHutBench();
+    attachHut(o);
+    markDirty();
+    renderHutPanel();
+  };
+  q<HTMLInputElement>('#dz-hstorm').onchange = () => { patchHutShelter({ storm: q<HTMLInputElement>('#dz-hstorm').checked }); markDirty(); renderHutPanel(); };
+  q<HTMLInputElement>('#dz-htemp-on').onchange = () => { patchHutShelter({ tempOn: q<HTMLInputElement>('#dz-htemp-on').checked }); markDirty(); renderHutPanel(); };
+  q<HTMLInputElement>('#dz-hstam-on').onchange = () => { patchHutShelter({ stamOn: q<HTMLInputElement>('#dz-hstam-on').checked }); markDirty(); renderHutPanel(); };
+  q<HTMLInputElement>('#dz-hhp-on').onchange = () => { patchHutShelter({ hpOn: q<HTMLInputElement>('#dz-hhp-on').checked }); markDirty(); renderHutPanel(); };
+  const bindHut = (rangeId: string, numId: string, key: 'temp' | 'stam' | 'hp') => {
+    const apply = (from: string, to: string) => {
+      const v = Math.max(-0.5, Math.min(0.5, parseFloat(q<HTMLInputElement>(from).value) || 0));
+      patchHutShelter({ [key]: v });
+      const other = q<HTMLInputElement>(to);
+      if (other) other.value = v.toFixed(2);
+      markDirty();
+    };
+    q<HTMLInputElement>(rangeId).oninput = () => apply(rangeId, numId);
+    q<HTMLInputElement>(numId).oninput = () => apply(numId, rangeId);
+  };
+  bindHut('#dz-htemp', '#dz-htempn', 'temp');
+  bindHut('#dz-hstam', '#dz-hstamn', 'stam');
+  bindHut('#dz-hhp', '#dz-hhpn', 'hp');
   // models
   const glb = q<HTMLInputElement>('#dz-glb');
   q('#dz-glbpick').onclick = () => glb.click();

@@ -56,13 +56,14 @@ export function initInput(canvas: HTMLElement) {
   window.addEventListener('pointermove', (e) => { if (!e.pointerType || e.pointerType === 'mouse') { inp.mouse.buttons = e.buttons; inp.mouse.right = (e.buttons & 2) !== 0; } });
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 }
-export function moveAxes() {
+export function moveAxes(opts?: { sideArrows?: boolean }) {
   let x = 0, y = 0;
   const k = inp.keys;
+  const side = opts?.sideArrows !== false;
   if (k.has('KeyW') || k.has('ArrowUp')) y += 1;
   if (k.has('KeyS') || k.has('ArrowDown')) y -= 1;
-  if (k.has('KeyA') || k.has('ArrowLeft')) x -= 1;
-  if (k.has('KeyD') || k.has('ArrowRight')) x += 1;
+  if (k.has('KeyA') || (side && k.has('ArrowLeft'))) x -= 1;
+  if (k.has('KeyD') || (side && k.has('ArrowRight'))) x += 1;
   if (inp.joy.active) { x = inp.joy.x; y = inp.joy.y; }
   const l = Math.hypot(x, y);
   if (l > 1) { x /= l; y /= l; }

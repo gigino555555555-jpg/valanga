@@ -14,7 +14,7 @@ import { wakeLog } from './physics';
 import { raiders, removeRaider } from './actors';
 import { entOf } from './spawns';
 import { props, removeProp, takenPlaces, placeKey } from './custom';
-import { huts, buildHut } from './build';
+import { shackSave, shackLoad } from './shack';
 import { cookSave, cookLoad } from './cook';
 
 const KEY = 'valanga_partita', VER = 2;
@@ -85,7 +85,7 @@ export function saveGame(): boolean {
     cook: cookSave(),
     shelters: shelters.map((s) => [r1(s.pos.x), r1(s.pos.z), r2(s.rot)]),
     snares: snares.map((s) => [r1(s.pos.x), r1(s.pos.z), Math.round(s.timer), s.caught ? 1 : 0]),
-    huts: huts.map((h) => [r2(h.x), r2(h.z), h.q, r2(h.p)]),
+    shacks: shackSave(),
     dead: [...deadNames],
     taken: [...takenPlaces],
   };
@@ -190,7 +190,7 @@ export function loadGame(): boolean {
   cookLoad(s.cook);
   for (const it of arr(s.shelters)) spawnShelter(num(it[0], 0), num(it[1], 0), num(it[2], 0));
   for (const it of arr(s.snares)) { const sn = spawnSnare(num(it[0], 0), num(it[1], 0)); sn.timer = it[3] ? 0 : num(it[2], 90); }
-  for (const it of arr(s.huts)) buildHut(num(it[0], 0), num(it[1], 0), num(it[2], 0), num(it[3], 0));
+  shackLoad(s.shacks);
   // raiders already dealt with, models already picked up
   deadNames.clear();
   for (const n of Array.isArray(s.dead) ? s.dead : []) if (typeof n === 'string') deadNames.add(n);
