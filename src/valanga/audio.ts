@@ -5,6 +5,9 @@ export class Sfx {
   private clips = new Map<string, AudioBuffer>();
   private beds = false;
   private circleAt = 0;
+  private intro: 'off' | 'wait' | 'go' | 'on' | 'done' = 'off';
+  private introG: GainNode | null = null;
+  private introS: AudioBufferSourceNode | null = null;
   start() {
     if (this.ctx) { void this.ctx.resume(); return; }
     const C = new AudioContext();
@@ -45,7 +48,7 @@ export class Sfx {
       return C.decodeAudioData(await r.arrayBuffer());
     };
     try {
-      const [wind, storm, howl, attack, hit, die, c1, c2, c3] = await Promise.all([
+      const [wind, storm, howl, attack, hit, die, c1, c2, c3, intro] = await Promise.all([
         grab('/assets/audio/vento.mp3'),
         grab('/assets/audio/bufera.mp3'),
         grab('/assets/audio/ululato.mp3'),
@@ -55,6 +58,7 @@ export class Sfx {
         grab('/assets/audio/accerchiamento1.mp3'),
         grab('/assets/audio/accerchiamento2.mp3'),
         grab('/assets/audio/accerchiamento3.mp3'),
+        grab('/assets/audio/attraversamento.mp3'),
       ]);
       this.clips.set('howl', howl);
       this.clips.set('attack', attack);
@@ -63,13 +67,48 @@ export class Sfx {
       this.clips.set('c1', c1);
       this.clips.set('c2', c2);
       this.clips.set('c3', c3);
+      this.clips.set('intro', intro);
       const loop = (buf: AudioBuffer, g: GainNode) => {
         const s = C.createBufferSource();
         s.buffer = buf; s.loop = true; s.connect(g); s.start();
       };
       loop(wind, this.windG);
       loop(storm, this.stormG);
+      if (this.intro === 'go') this.startIntro();
     } catch { /* keep the rest of the mix if a file is missing */ }
+  }
+  /** A fresh start in the snow. The cue waits until the first step after getting up. */
+  armIntro() { if (this.intro === 'off') this.intro = 'wait'; }
+  /** First movement once the player is on their feet. */
+  introStep() {
+    if (this.intro === 'wait') this.intro = 'go';
+    if (this.intro === 'go') this.startIntro();
+  }
+  /** Long fade out when the axe is picked up. */
+  introOut() {
+    if (this.intro === 'off' || this.intro === 'done') return;
+    if (this.intro !== 'on' || !this.ctx || !this.introG) { this.intro = 'done'; return; }
+    this.intro = 'done';
+    const t = this.t(), g = this.introG.gain, FADE = 8;
+    g.cancelScheduledValues(t);
+    g.setValueAtTime(g.value, t);
+    g.linearRampToValueAtTime(0, t + FADE);
+    this.introS?.stop(t + FADE + 0.05);
+  }
+  private startIntro() {
+    const buf = this.clips.get('intro');
+    if (!buf || !this.ctx || this.intro !== 'go') return;
+    this.intro = 'on';
+    const C = this.ctx, t = this.t(), FADE = 8;
+    const s = C.createBufferSource();
+    s.buffer = buf;
+    const g = C.createGain();
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(0.42, t + FADE);
+    s.connect(g); g.connect(this.master);
+    s.start(t);
+    this.introG = g; this.introS = s;
+    s.onended = () => { if (this.intro === 'on') this.intro = 'done'; };
   }
   private playClip(name: string, vol: number) {
     const buf = this.clips.get(name);

@@ -202,6 +202,7 @@ async function boot() {
     if (cont) { camTarget.copy(P.pos); whiteT = 4; grade.uniforms.uWhite.value = 0; }
     started = true;
     sfx.start();
+    if (!resumed) sfx.armIntro();
     G.mode = 'play';
     grade.uniforms.uWhite.value = 1;
     tesana.gameplay.levelStart({ levelId: 'valle', levelIndex: 0 });
