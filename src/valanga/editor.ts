@@ -23,7 +23,7 @@ import { BUILDING_GROUPS, BUILDING_LIB, attachExplorable, detachExplorable, refr
 import { surfaceY } from './snowlayer';
 import { addCircle, moveCircle, addBox } from './collide';
 import { inp } from './input';
-import { level, adopt, snapshot, readStore, writeStore, PRESET_KEYS, PresetKey, LightPreset, defaultLight, defaultPost, PostLook, TreeEdit, TreeAdd, PropEdit, PropAdd, ModelDef, ModelPlace, defaultOpts, EntPlace, EntKind, ENT_KINDS, defaultPackFit, RIFLE_BONES, ARM_BONES, TORSO_BONES, cargoScale, BED_LOGS, BED_CRATES, type VehicleSpawn, type RockWall, type GateWall, type ShelterZone, type FixtureEdit } from './leveldata';
+import { level, adopt, snapshot, readStore, writeStore, PRESET_KEYS, PresetKey, LightPreset, defaultLight, defaultPost, defaultGameCam, PostLook, TreeEdit, TreeAdd, PropEdit, PropAdd, ModelDef, ModelPlace, defaultOpts, EntPlace, EntKind, ENT_KINDS, defaultPackFit, RIFLE_BONES, ARM_BONES, TORSO_BONES, cargoScale, BED_LOGS, BED_CRATES, type VehicleSpawn, type RockWall, type GateWall, type ShelterZone, type FixtureEdit } from './leveldata';
 import { P, poseIdleForPack, setPackEditing, setPackPreview, touchPack, commitPackFit, movePackBone, applyPackFit, exitCar, seatForVehicleTest, giveItem, setHeld, setRifleEditing, setRiflePreview, showRifleClip, stepRifleEditor, rememberRifleGrip, commitRifleGrips, readRifleGrip, moveRifleBone, resetRifleGrip, rifleEditorClip, setRiflePaused, rememberArmBone, clearArmPose, setArmFreeze, armFreezeState, releaseEditorWeapon, riflePreviewOn, poseYawDeg, setPoseYaw } from './player';
 import { fitWeapon, fitAnim, useFit, placeEnemy, clearEnemy, copyCurrentPose, pasteCurrentPose, resetAnimPose } from './fitbridge';
 import { clipNames } from './gear';
@@ -812,7 +812,16 @@ export function initEditor(scene: THREE.Scene, cam: THREE.PerspectiveCamera, can
   canvas.addEventListener('pointerdown', onDown);
   window.addEventListener('pointermove', onMove);
   window.addEventListener('pointerup', onUp);
-  canvas.addEventListener('wheel', (e) => { if (dbg.on) { const min = mainTab === 'pack' || mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy' ? 1.5 : mainTab === 'vehicle' ? 4 : 6; dbg.dist = THREE.MathUtils.clamp(dbg.dist * (e.deltaY > 0 ? 1.12 : 0.89), min, 900); } }, { passive: true });
+  canvas.addEventListener('wheel', (e) => {
+    if (!dbg.on) return;
+    if (mainTab === 'camera') {
+      level.cam.dist = THREE.MathUtils.clamp(level.cam.dist * (e.deltaY > 0 ? 1.06 : 0.94), 8, 70);
+      fillGameCam(); markDirty();
+      return;
+    }
+    const min = mainTab === 'pack' || mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy' ? 1.5 : mainTab === 'vehicle' ? 4 : 6;
+    dbg.dist = THREE.MathUtils.clamp(dbg.dist * (e.deltaY > 0 ? 1.12 : 0.89), min, 900);
+  }, { passive: true });
   if (sessionStorage.getItem('valanga_dbg_reopen')) { sessionStorage.removeItem('valanga_dbg_reopen'); setTimeout(() => toggle(true), 300); }
 }
 let camTargetRef: THREE.Vector3 | null = null;
@@ -1124,6 +1133,15 @@ function onMove(e: PointerEvent) {
   const dx = e.clientX - down.x, dy = e.clientY - down.y;
   if (!down.moved && Math.hypot(dx, dy) < 4) return;
   down.moved = true;
+  if (mainTab === 'camera') {
+    if (down.b === 2 || e.shiftKey) {
+      const c = level.cam;
+      c.yaw = ((c.yaw - e.movementX * 0.28) % 360 + 360) % 360;
+      c.pitch = THREE.MathUtils.clamp(c.pitch + e.movementY * 0.14, 12, 78);
+      fillGameCam(); markDirty();
+    }
+    return;
+  }
   if (down.b === 2 || e.shiftKey) {
     dbg.yaw -= e.movementX * 0.005;
     dbg.pitch = THREE.MathUtils.clamp(dbg.pitch + e.movementY * 0.004, mainTab === 'pack' || mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy' ? -0.4 : mainTab === 'vehicle' ? 0.05 : 0.25, 1.5);
@@ -1668,6 +1686,20 @@ function placeNew(type: 'pine' | 'dead' | 'poplar', from?: Tree) {
 // ---------------------------------------------------------------- per frame
 export function updateEditor(dt: number) {
   if (!dbg.on) return;
+  if (mainTab === 'camera') {
+    const c = level.cam;
+    if (keys.has('KeyQ')) c.yaw = (c.yaw + dt * 48) % 360;
+    if (keys.has('KeyE')) c.yaw = (c.yaw - dt * 48 + 360) % 360;
+    if (keys.has('KeyQ') || keys.has('KeyE')) { fillGameCam(); markDirty(); }
+    const pitch = THREE.MathUtils.degToRad(c.pitch), yaw = THREE.MathUtils.degToRad(c.yaw), D = c.dist;
+    const tx = P.pos.x, ty = P.pos.y + 1, tz = P.pos.z;
+    camera.position.set(tx + Math.cos(pitch) * D * Math.sin(yaw), ty + Math.sin(pitch) * D, tz + Math.cos(pitch) * D * Math.cos(yaw));
+    camera.lookAt(tx, ty, tz);
+    G.hour = dbg.hour;
+    restorePlayer();
+    if (P?.obj) P.obj.visible = true;
+    return;
+  }
   const sp = dbg.dist * 1.1 * dt * (keys.has('ShiftLeft') ? 3 : 1);
   const fx = -Math.sin(dbg.yaw), fz = -Math.cos(dbg.yaw), rx = Math.cos(dbg.yaw), rz = -Math.sin(dbg.yaw);
   if (keys.has('KeyW') || keys.has('ArrowUp')) { dbg.target.x += fx * sp; dbg.target.z += fz * sp; }
@@ -1707,6 +1739,29 @@ const WEATHER_PREVIEW: Record<string, { wind: number; snow: number; fog: number 
 };
 
 function row(label: string, inner: string) { return `<label class="dz-row"><span>${label}</span>${inner}</label>`; }
+let camFill = false;
+function fillGameCam() {
+  if (!root || camFill) return;
+  camFill = true;
+  const c = level.cam;
+  const put = (id: string, v: number) => {
+    const s = (Math.round(v * 10) / 10).toString();
+    const n = root.querySelector('#' + id) as HTMLInputElement | null;
+    const r = root.querySelector('#' + id + 'r') as HTMLInputElement | null;
+    if (n && document.activeElement !== n) n.value = s;
+    if (r && document.activeElement !== r) r.value = s;
+  };
+  put('dz-camd', c.dist); put('dz-camy', c.yaw); put('dz-camp', c.pitch);
+  camFill = false;
+}
+function writeGameCam(id: string, v: number) {
+  if (!isFinite(v)) return;
+  const c = level.cam;
+  if (id === 'dz-camd') c.dist = THREE.MathUtils.clamp(v, 8, 70);
+  else if (id === 'dz-camy') c.yaw = ((v % 360) + 360) % 360;
+  else if (id === 'dz-camp') c.pitch = THREE.MathUtils.clamp(v, 12, 78);
+  markDirty();
+}
 let packFill = false;
 const packPrevS = new THREE.Vector3(1, 1, 1);
 function fillPackFields() {
@@ -2203,7 +2258,7 @@ function buildUI() {
   const pk = (label: string, id: string, a: number, b: number, st: number) => row(label, `<input type="range" id="${id}r" min="${a}" max="${b}" step="${st}"><input type="number" id="${id}" step="${st}">`);
   root = $(`<div class="dz" style="display:none">
     <div class="dz-head"><b>DEBUG · EDITOR</b><span id="dz-status"></span><button id="dz-exit" title="Esci (F9)">✕</button></div>
-    <div class="dz-tabs"><button data-t="vehicle" class="dz-tab-car">Veicolo</button><button data-t="map" class="on">Mappa</button><button data-t="models">Modelli</button><button data-t="buildings">Edifici</button><button data-t="roads">Strade</button><button data-t="sculpt">Terreno</button><button data-t="grass">Erba</button><button data-t="gates">Pareti invisibili</button><button data-t="shelter">Zona Riparo</button><button data-t="baracca">Baracca</button><button data-t="ents">Entità</button><button data-t="pack">Zaino</button><button data-t="rifle">Fucile</button><button data-t="bow">Arco</button><button data-t="axe">Ascia</button><button data-t="enemy">Nemici</button><button data-t="light">Luce</button><button data-t="fx">EFFETTI</button><button data-t="save">Salva</button></div>
+    <div class="dz-tabs"><button data-t="vehicle" class="dz-tab-car">Veicolo</button><button data-t="map" class="on">Mappa</button><button data-t="models">Modelli</button><button data-t="buildings">Edifici</button><button data-t="roads">Strade</button><button data-t="sculpt">Terreno</button><button data-t="grass">Erba</button><button data-t="gates">Pareti invisibili</button><button data-t="shelter">Zona Riparo</button><button data-t="baracca">Baracca</button><button data-t="ents">Entità</button><button data-t="pack">Zaino</button><button data-t="rifle">Fucile</button><button data-t="bow">Arco</button><button data-t="axe">Ascia</button><button data-t="enemy">Nemici</button><button data-t="light">Luce</button><button data-t="camera">Camera</button><button data-t="fx">EFFETTI</button><button data-t="save">Salva</button></div>
     <div class="dz-body">
       <section data-p="map">
         <div class="dz-help">Trascina per muoverti · tasto destro (o Shift) per ruotare la visuale · rotella per lo zoom · WASD/frecce per scorrere · Q per girare · E posizione · R rotazione · Ctrl+C copia · Ctrl+V incolla · clic su qualsiasi elemento per sceglierlo</div>
@@ -2421,6 +2476,13 @@ function buildUI() {
         <div class="dz-btns" id="dz-bed-list"></div>
         <div class="dz-btns"><button type="button" id="dz-bed-save" class="main">Salva trasporto</button><button type="button" id="dz-bed-reset">Posti iniziali</button><button type="button" id="dz-vhstop">Fine prova</button></div>
       </section>
+      <section data-p="camera" style="display:none">
+        <div class="dz-help">Una sola inquadratura, quella fissa del gioco sul player. Non si muove in partita: qui la regoli e resta così. Rotella o la barra cambiano la distanza. Tasto destro, Q/E o la barra girano intorno al player. L'inclinazione è quanto la camera sta alta. Salva il mondo la tiene per ogni partita. Rotazione e inclinazione restano queste anche dentro un edificio esplorabile o una zona riparo: lì, se è zoomabile, cambia solo la distanza.</div>
+        ${pk('Distanza (m)', 'dz-camd', 8, 70, 0.5)}
+        ${pk('Rotazione (°)', 'dz-camy', 0, 360, 1)}
+        ${pk('Inclinazione (°)', 'dz-camp', 12, 78, 0.5)}
+        <div class="dz-btns"><button type="button" id="dz-camreset">Inquadratura iniziale</button></div>
+      </section>
       <section data-p="light" style="display:none">
         <div class="dz-btns"><button id="dz-openfx" class="main" style="width:100%">EFFETTI IMMAGINE — bloom, grana, vignette…</button></div>
         ${row('Anteprima ora', '<input type="range" id="dz-hour" min="0" max="24" step="0.05"><em id="dz-hourv"></em>')}
@@ -2440,7 +2502,7 @@ function buildUI() {
         <div class="dz-btns"><button id="dz-spawn" class="main">Il giocatore parte da questo punto</button></div>
         ${row('Nome versione', '<input type="text" id="dz-vname" placeholder="es. bosco a nord">')}
         <div class="dz-btns"><button id="dz-save" class="main">💾 Salva il mondo</button></div>
-        <div class="dz-help">Salva luci, effetti, terreno, grotte, pareti rocciose, pareti invisibili, zone riparo, strade, erba, alberi, case, tende, casse, falò, modelli, la partenza del giocatore, l'aggancio dello zaino, gli agganci del fucile, la posizione del veicolo, i posti sul cassone e tutto quello che hai spostato, ruotato, scalato o eliminato. Quel salvataggio è il mondo con cui parte ogni partita nuova, anche dopo aver chiuso la pagina, e viene caricato sul repository GitHub valanga.</div>
+        <div class="dz-help">Salva luci, effetti, l'inquadratura della camera, terreno, grotte, pareti rocciose, pareti invisibili, zone riparo, strade, erba, alberi, case, tende, casse, falò, modelli, la partenza del giocatore, l'aggancio dello zaino, gli agganci del fucile, la posizione del veicolo, i posti sul cassone e tutto quello che hai spostato, ruotato, scalato o eliminato. Quel salvataggio è il mondo con cui parte ogni partita nuova, anche dopo aver chiuso la pagina, e viene caricato sul repository GitHub valanga.</div>
         <div class="dz-btns"><button id="dz-export" class="main">⬇ Esporta la mappa</button><button id="dz-import">⬆ Importa file</button><button id="dz-build">Ricarica l'ultimo salvataggio</button></div>
         <div class="dz-help">Esporta scarica <b>edits.json</b>: neve, montagne, grotte, acqua, strade, erba, pareti, pareti invisibili, zone riparo, alberi, case, oggetti messi e oggetti tolti. Sostituisci <b>public/assets/level/edits.json</b> nella copia locale e caricalo su GitHub.</div>
         <input type="file" id="dz-file" accept=".json,application/json" style="display:none">
@@ -2476,6 +2538,13 @@ function buildUI() {
   root.addEventListener('pointerdown', (e) => e.stopPropagation());
   root.addEventListener('wheel', (e) => e.stopPropagation(), { passive: true });
   q('#dz-exit').onclick = () => toggle(false);
+  for (const id of ['dz-camd', 'dz-camy', 'dz-camp']) {
+    const box = q('#' + id).closest('label');
+    box?.querySelectorAll<HTMLInputElement>('input').forEach((inp) => {
+      inp.oninput = () => writeGameCam(id, parseFloat(inp.value));
+    });
+  }
+  q('#dz-camreset').onclick = () => { level.cam = defaultGameCam(); fillGameCam(); markDirty(); };
   root.querySelectorAll<HTMLElement>('.dz-tabs:not(.dz-sub) button').forEach((b) => (b.onclick = () => {
     root.querySelectorAll('.dz-tabs:not(.dz-sub) button').forEach((x) => x.classList.toggle('on', x === b));
     root.querySelectorAll<HTMLElement>('section').forEach((s) => (s.style.display = s.dataset.p === b.dataset.t ? 'block' : 'none'));
@@ -2487,6 +2556,7 @@ function buildUI() {
     if (b.dataset.t === 'shelter') renderShelterPanel();
     if (b.dataset.t === 'fx') refreshFx();
     if (b.dataset.t === 'light') refreshLight();
+    if (b.dataset.t === 'camera') { fillGameCam(); if (P?.obj) P.obj.visible = true; }
     const prevTab = mainTab;
     mainTab = b.dataset.t ?? 'map';
     if (prevTab === 'baracca' && mainTab !== 'baracca') leaveHutTab();
@@ -2498,7 +2568,7 @@ function buildUI() {
       leavePackEdit();
       leaveRifleEdit();
       leaveVehicleEdit();
-      if (mainTab === 'roads' || mainTab === 'sculpt' || mainTab === 'grass' || mainTab === 'light' || mainTab === 'fx' || mainTab === 'save') select(null);
+      if (mainTab === 'roads' || mainTab === 'sculpt' || mainTab === 'grass' || mainTab === 'light' || mainTab === 'fx' || mainTab === 'save' || mainTab === 'camera') select(null);
     }
     if (mainTab !== 'roads' && mainTab !== 'sculpt' && mainTab !== 'grass' && cursor) cursor.visible = false;
   }));
