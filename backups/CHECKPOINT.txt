@@ -1,6 +1,14 @@
-Checkpoint build 2026-12-14 19:58 CET
-Commit: 9df8219 (main)
-Archivio attuale: backups/build-ok-2026-12-14-1958.tar.gz
-Codice ripristinabile: .checkpoints/build-2026-12-14-1958 (copiare src/ sopra /workspace/src)
-Include: menu in tre schermate (splash, caricamento reale, menu), 1080p nativi con SMAA e senza downscale, inventario che cresce con borsa e zaino, editor che non sposta il giocatore, copia e incolla (Ctrl+C / Ctrl+V) e modalità posizione (E) e rotazione (R) sugli oggetti in mappa. Resta anche tutto il checkpoint precedente: Pennello Neve, ombre della neve, obiettivi in sequenza, salvataggio mondo su GitHub.
+Checkpoint build 2026-12-16 03:00 CET
+Commit: a797404 (main)
+Archivio attuale: backups/build-ok-2026-12-16-0300.tar.gz
+Codice ripristinabile: .checkpoints/build-2026-12-16-0300 (copiare src/ sopra /workspace/src)
+Include la build attuale, con tutto quello sistemato fin qui:
+- Giorno 0 alle 12:00, una scatoletta, niente lupi naturali fino al Giorno 1 (gli spawner dell'editor F9 restano attivi).
+- Zoom della telecamera bloccato all'esterno; la rotella è spenta. Zoom solo dentro gli edifici esplorabili, poi torna lontano.
+- Bufera dal Giorno 1: preavviso di 1 minuto, banner, fuga degli animali, durata massima 8 minuti. Danno allo scoperto solo se non sei al falò acceso o in una Zona Riparo.
+- Editor F9: Zone Riparo, pennello grotta, pareti invisibili, luci salvate con il mondo, ombre degli alberi che seguono il vento.
+- Falò: piazzamento con ologramma (tasto sinistro o E, destro annulla). La bufera lo spegne, tranne dentro una Zona Riparo.
+- Collisione del fuoristrada poligonale: ci giri intorno e non lo attraversi, da fermo e quando è riparato.
+- Lupi: spawn fuori inquadratura e ingresso di corsa, orbita del falò senza scatti, schivata di alberi tronchi e rocce. Incontri 40% (65% con carne cruda o cottura, 30% di ritorno dopo l'assedio). Texture del pelo a posto.
+- Audio: ululato all'arrivo, attacco, tre suoni di accerchiamento, colpito e morte al 45%. Vento normale in loop al 40%. La bufera si somma al 35% e sparisce a fine tempesta.
 I checkpoint precedenti sono stati rimossi. Questo è l'unico.
