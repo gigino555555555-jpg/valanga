@@ -6,8 +6,8 @@
   "humanoid": false,
   "facingConvention": "web:+z",
   "facingCertified": true,
-  "fileBytes": 775740,
+  "fileBytes": 5446676,
   "textureMaxPx": 1024,
-  "textureFormat": "image/webp",
+  "textureFormat": "image/jpeg",
   "webReady": true
 }
