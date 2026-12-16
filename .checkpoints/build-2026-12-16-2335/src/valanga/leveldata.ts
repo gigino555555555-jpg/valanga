@@ -134,6 +134,78 @@ export interface RockWall { id: string; x: number; y: number; z: number; yaw: nu
 export interface GateWall { id: string; x: number; y: number; z: number; yaw: number; rx: number; rz: number; w: number; h: number; d: number; msgOn?: boolean; msg?: string }
 /** shelter volume. Visible only in the editor. Local +Y is up. Rates are per real second, from -0.5 to 0.5. */
 export interface ShelterZone { id: string; x: number; y: number; z: number; yaw: number; rx: number; rz: number; w: number; h: number; d: number; cave?: boolean; storm?: boolean; tempOn?: boolean; temp?: number; stamOn?: boolean; stam?: number; hpOn?: boolean; hp?: number; zoom?: boolean }
+/** one log of the shack blueprint, in the shack's own space (y up from the floor) */
+export interface HutPose { x: number; y: number; z: number; rx: number; ry: number; rz: number; sx: number; sy: number; sz: number }
+/** shelter volume in the same local space. Rates match a map Zona Riparo. */
+export interface HutShelterLocal { x: number; y: number; z: number; yaw: number; rx: number; rz: number; w: number; h: number; d: number; storm?: boolean; tempOn?: boolean; temp?: number; stamOn?: boolean; stam?: number; hpOn?: boolean; hp?: number }
+/** future workbench mount, saved but not used in game yet */
+export interface HutAnchor { x: number; y: number; z: number; ry: number }
+export interface HutBlueprint { corners: HutPose[]; slots: HutPose[]; shelter: HutShelterLocal; bench: HutAnchor | null }
+function hutPose(x: number, y: number, z: number, rx: number, ry: number, rz: number): HutPose {
+  return { x, y, z, rx, ry, rz, sx: 1, sy: 1, sz: 1 };
+}
+export function defaultHutShelter(): HutShelterLocal {
+  return { x: 0, y: 0, z: 0, yaw: 0, rx: 0, rz: 0, w: 4.2, h: 2.8, d: 3.8, storm: true, tempOn: false, temp: 0, stamOn: false, stam: 0, hpOn: false, hp: 0 };
+}
+/** Slot 1: four corner posts. Extra wall logs are added in the editor. */
+export function defaultHut(): HutBlueprint {
+  const post = (x: number, z: number) => hutPose(x, 1.2, z, 0, 0, Math.PI / 2);
+  return {
+    corners: [post(-1.55, -1.25), post(1.55, -1.25), post(-1.55, 1.25), post(1.55, 1.25)],
+    slots: [],
+    shelter: defaultHutShelter(),
+    bench: null,
+  };
+}
+function numIn(v: unknown, lim: number) { return typeof v === 'number' && isFinite(v) && Math.abs(v) <= lim; }
+function parseHutPose(raw: unknown): HutPose | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  if (!numIn(o.x, 40) || !numIn(o.y, 40) || !numIn(o.z, 40)) return null;
+  const ang = (k: string) => numIn(o[k], 20) ? o[k] as number : 0;
+  const sc = (k: string) => numIn(o[k], 12) ? Math.min(8, Math.max(0.05, Math.abs(o[k] as number))) : 1;
+  return { x: o.x as number, y: o.y as number, z: o.z as number, rx: ang('rx'), ry: ang('ry'), rz: ang('rz'), sx: sc('sx'), sy: sc('sy'), sz: sc('sz') };
+}
+function parseHutPoses(raw: unknown, max: number): HutPose[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: HutPose[] = [];
+  for (const it of raw) {
+    const p = parseHutPose(it);
+    if (p) out.push(p);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+export function parseHut(raw: unknown): HutBlueprint | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const corners = parseHutPoses(o.corners, 4);
+  if (!corners || corners.length !== 4) return null;
+  const slots = parseHutPoses(o.slots, 200) ?? [];
+  const sh = (o.shelter && typeof o.shelter === 'object') ? o.shelter as Record<string, unknown> : null;
+  const shelter = defaultHutShelter();
+  if (sh) {
+    const ang = (k: string) => numIn(sh[k], 20) ? sh[k] as number : 0;
+    const rate = (k: string) => numIn(sh[k], 2) ? Math.max(-0.5, Math.min(0.5, sh[k] as number)) : 0;
+    if (numIn(sh.x, 40)) shelter.x = sh.x as number;
+    if (numIn(sh.y, 40)) shelter.y = sh.y as number;
+    if (numIn(sh.z, 40)) shelter.z = sh.z as number;
+    shelter.yaw = ang('yaw'); shelter.rx = ang('rx'); shelter.rz = ang('rz');
+    if (numIn(sh.w, 80)) shelter.w = Math.max(0.4, sh.w as number);
+    if (numIn(sh.h, 40)) shelter.h = Math.max(0.4, sh.h as number);
+    if (numIn(sh.d, 80)) shelter.d = Math.max(0.4, sh.d as number);
+    shelter.storm = sh.storm !== false;
+    shelter.tempOn = sh.tempOn === true; shelter.temp = rate('temp');
+    shelter.stamOn = sh.stamOn === true; shelter.stam = rate('stam');
+    shelter.hpOn = sh.hpOn === true; shelter.hp = rate('hp');
+  }
+  let bench: HutAnchor | null = null;
+  if (o.bench && typeof o.bench === 'object') {
+    const b = o.bench as Record<string, unknown>;
+    if (numIn(b.x, 40) && numIn(b.y, 40) && numIn(b.z, 40)) bench = { x: b.x as number, y: b.y as number, z: b.z as number, ry: numIn(b.ry, 20) ? b.ry as number : 0 };
+  }
+  return { corners, slots, shelter, bench };
+}
 export interface Cleared { trees: boolean; rocks: boolean; plants: boolean }
 export function defaultRifleGrip(): RifleGrip {
   return { bone: 'RightHand', p: [0, 0, 0], q: [-0.079197, -0.143697, 0.684089, 0.710705], s: [1, 1, 1] };
@@ -142,7 +214,10 @@ export interface SiteEdit { id: string; p?: number[]; q?: number[]; s?: number[]
 /** a house, tent, crate or campfire the editor moved: same shape as a site edit */
 export type FixtureEdit = SiteEdit;
 export interface SkyWeather { kind: string; icon: string; wind: number; snow: number; fog: number; tempOff: number }
-export interface LevelData { v: number; light: Record<PresetKey, LightPreset>; post: PostLook; hour: number | null; weather: SkyWeather | null; spawn: SpawnPoint | null; axe: AxeSpawn | null; pack: PackFit | null; rifle: Record<string, RifleGrip> | null; gear: GearBook | null; vehicle: VehicleSpawn | null; bed: BedLayout | null; trees: { edits: TreeEdit[]; added: TreeAdd[] }; clear: Cleared; mapScale: number; props: { edits: PropEdit[]; added: PropAdd[] }; models: { defs: ModelDef[]; placed: ModelPlace[] }; roads: RoadStroke[]; sculpt: SculptStroke[]; caves: CaveStroke[]; waters: WaterBody[]; grass: GrassStroke[]; snow: SnowStroke[]; walls: RockWall[]; gates: GateWall[]; shelters: ShelterZone[]; ents: EntPlace[]; entsInit: boolean; sites: SiteEdit[]; fixtures: FixtureEdit[] }
+export interface GameCam { dist: number; yaw: number; pitch: number }
+/** the one fixed shot outside: distance in metres, yaw and pitch in degrees. 45° / 56° is the original framing. */
+export function defaultGameCam(): GameCam { return { dist: 36, yaw: 45, pitch: 56 }; }
+export interface LevelData { v: number; light: Record<PresetKey, LightPreset>; post: PostLook; hour: number | null; weather: SkyWeather | null; cam: GameCam; spawn: SpawnPoint | null; axe: AxeSpawn | null; pack: PackFit | null; rifle: Record<string, RifleGrip> | null; gear: GearBook | null; vehicle: VehicleSpawn | null; bed: BedLayout | null; trees: { edits: TreeEdit[]; added: TreeAdd[] }; clear: Cleared; mapScale: number; props: { edits: PropEdit[]; added: PropAdd[] }; models: { defs: ModelDef[]; placed: ModelPlace[] }; roads: RoadStroke[]; sculpt: SculptStroke[]; caves: CaveStroke[]; waters: WaterBody[]; grass: GrassStroke[]; snow: SnowStroke[]; walls: RockWall[]; gates: GateWall[]; shelters: ShelterZone[]; hut: HutBlueprint | null; ents: EntPlace[]; entsInit: boolean; sites: SiteEdit[]; fixtures: FixtureEdit[] }
 
 export function defaultLight(): Record<PresetKey, LightPreset> {
   return {
@@ -152,7 +227,7 @@ export function defaultLight(): Record<PresetKey, LightPreset> {
     notte: { h: 22, sunAz: 270, sunEl: -20, sunI: 0, sunCol: '#ff9654', moonAz: 219, moonEl: 49, moonI: 0.2, moonCol: '#8aa6d8', sky: '#24365a', ground: '#1a2230', ambI: 0.08, envI: 0.1, fogCol: '#0d1626', fogDen: 0.008, exposure: 1.15, contrast: 1.08, sat: 0.84, cold: 0.6, shafts: 0 },
   };
 }
-export function emptyLevel(): LevelData { return { v: 1, light: defaultLight(), post: defaultPost(), hour: null, weather: null, spawn: null, axe: null, pack: null, rifle: null, gear: null, vehicle: null, bed: null, trees: { edits: [], added: [] }, clear: { trees: false, rocks: false, plants: false }, mapScale: 1, props: { edits: [], added: [] }, models: { defs: [], placed: [] }, roads: [], sculpt: [], caves: [], waters: [], grass: [], snow: [], walls: [], gates: [], shelters: [], ents: [], entsInit: false, sites: [], fixtures: [] }; }
+export function emptyLevel(): LevelData { return { v: 1, light: defaultLight(), post: defaultPost(), hour: null, weather: null, cam: defaultGameCam(), spawn: null, axe: null, pack: null, rifle: null, gear: null, vehicle: null, bed: null, trees: { edits: [], added: [] }, clear: { trees: false, rocks: false, plants: false }, mapScale: 1, props: { edits: [], added: [] }, models: { defs: [], placed: [] }, roads: [], sculpt: [], caves: [], waters: [], grass: [], snow: [], walls: [], gates: [], shelters: [], hut: null, ents: [], entsInit: false, sites: [], fixtures: [] }; }
 
 /** the level in use; the editor changes it in place */
 export const level: LevelData = emptyLevel();
@@ -287,6 +362,7 @@ export function adopt(src: unknown) {
         };
       });
   }
+  d.hut = parseHut(j.hut);
   if (Array.isArray(j.ents)) for (const e of j.ents) {
     if (!e || typeof e.id !== 'string' || !ENT_KINDS.includes(e.k) || !Array.isArray(e.p) || e.p.length < 3 || !e.p.every((n) => typeof n === 'number' && isFinite(n))) continue;
     const D = ENT_DEFAULTS[e.k], o: Record<string, EntVal> = { ...D };
@@ -417,6 +493,12 @@ export function adopt(src: unknown) {
     const sc = (v: unknown) => typeof v === 'number' && isFinite(v) ? Math.min(2.5, Math.max(0.3, v)) : 1;
     d.bed = { logs: take(raw.logs, BED_LOGS, dfl.logs), crates: take(raw.crates, BED_CRATES, dfl.crates), logS: sc((raw as { logS?: unknown }).logS), crateS: sc((raw as { crateS?: unknown }).crateS) };
   }
+  if (j.cam && typeof j.cam === 'object') {
+    const c = j.cam as unknown as Record<string, unknown>;
+    const n = (k: string, a: number, b: number, f: number) => (typeof c[k] === 'number' && isFinite(c[k] as number) ? Math.min(b, Math.max(a, c[k] as number)) : f);
+    const f = defaultGameCam();
+    d.cam = { dist: n('dist', 8, 70, f.dist), yaw: ((n('yaw', -720, 720, f.yaw) % 360) + 360) % 360, pitch: n('pitch', 12, 78, f.pitch) };
+  }
   if (typeof j.hour === 'number' && isFinite(j.hour)) d.hour = ((j.hour % 24) + 24) % 24;
   if (j.weather && typeof j.weather === 'object') {
     const w = j.weather as unknown as Record<string, unknown>;
@@ -425,7 +507,7 @@ export function adopt(src: unknown) {
       d.weather = { kind: w.kind.slice(0, 40), icon: typeof w.icon === 'string' ? w.icon.slice(0, 8) : '', wind: w.wind as number, snow: w.snow as number, fog: w.fog as number, tempOff: w.tempOff as number };
     }
   }
-  level.v = 1; level.light = d.light; level.post = d.post; level.hour = d.hour; level.weather = d.weather; level.spawn = d.spawn; level.axe = d.axe; level.pack = d.pack; level.rifle = d.rifle; level.gear = d.gear; level.vehicle = d.vehicle; level.bed = d.bed; level.trees = d.trees; level.clear = d.clear; level.mapScale = d.mapScale; level.props = d.props; level.models = d.models; level.roads = d.roads; level.sculpt = d.sculpt; level.caves = d.caves; level.waters = d.waters; level.grass = d.grass; level.snow = d.snow; level.walls = d.walls; level.gates = d.gates; level.shelters = d.shelters; level.ents = d.ents; level.entsInit = d.entsInit; level.sites = d.sites; level.fixtures = d.fixtures;
+  level.v = 1; level.light = d.light; level.post = d.post; level.hour = d.hour; level.weather = d.weather; level.cam = d.cam; level.spawn = d.spawn; level.axe = d.axe; level.pack = d.pack; level.rifle = d.rifle; level.gear = d.gear; level.vehicle = d.vehicle; level.bed = d.bed; level.trees = d.trees; level.clear = d.clear; level.mapScale = d.mapScale; level.props = d.props; level.models = d.models; level.roads = d.roads; level.sculpt = d.sculpt; level.caves = d.caves; level.waters = d.waters; level.grass = d.grass; level.snow = d.snow; level.walls = d.walls; level.gates = d.gates; level.shelters = d.shelters; level.hut = d.hut; level.ents = d.ents; level.entsInit = d.entsInit; level.sites = d.sites; level.fixtures = d.fixtures;
 }
 export function snapshot(): LevelData { return JSON.parse(JSON.stringify(level)); }
 
@@ -433,7 +515,7 @@ export function snapshot(): LevelData { return JSON.parse(JSON.stringify(level))
 function isWorld(b: unknown): boolean {
   if (!b || typeof b !== 'object') return false;
   const o = b as Record<string, unknown>;
-  return !!(o.light || o.sculpt || o.caves || o.roads || o.models || o.trees || o.grass || o.snow || o.ents || o.props || o.walls || o.gates || o.shelters || o.sites || o.fixtures);
+  return !!(o.light || o.sculpt || o.caves || o.roads || o.models || o.trees || o.grass || o.snow || o.ents || o.props || o.walls || o.gates || o.shelters || o.hut || o.sites || o.fixtures);
 }
 /** at boot the file written by Salva il mondo IS the game. A leftover copy in this browser must not cover it. */
 export async function loadLevel() {

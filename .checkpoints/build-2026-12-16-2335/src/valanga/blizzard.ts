@@ -1,4 +1,4 @@
-// Blizzard days. None on day 0. From day 1, a 15% roll at a random hour.
+// Blizzard days. None on day 0. From day 1, a 30% roll at a random hour.
 // One real minute of warning, then a storm of at most 8 real minutes.
 // A storm that crosses midnight cancels the next day's roll.
 import { G, notify } from './state';
@@ -57,7 +57,7 @@ function roll() {
   rolledFor = G.day;
   prevH = G.hour;
   if (G.day === skipDay) { hourAt = -1; return; }
-  hourAt = Math.random() < 0.15 ? 0.05 + Math.random() * 23.9 : -1;
+  hourAt = Math.random() < 0.3 ? 0.05 + Math.random() * 23.9 : -1;
 }
 
 function startWarn() {

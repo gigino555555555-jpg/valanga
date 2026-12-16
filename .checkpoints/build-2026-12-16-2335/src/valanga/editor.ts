@@ -11,6 +11,7 @@ import { repaintMinimap } from './minimap';
 import { addWall, removeWall, syncWall, wallAxes } from './rockwall';
 import { addGate, removeGate, syncGate, setGateEditor, gateObject } from './gate';
 import { addShelter, removeShelter, syncShelter, setShelterEditor, shelterObject } from './shelter';
+import { showHutEditor, hideHutEditor, applyHutGizmo, hutUnderRay, selectHut, hutRows, hutSelection, addHutSlot, removeHutSelection, toggleHutBench, hutShelter, patchHutShelter, editObject, hutEditorOn, hutTune, tuneHut, placeHutPreview } from './shack';
 import { beginSculpt, extendSculpt, endSculpt, undoSculpt, clearSculpt, SHAPES, onSculptChanged, brushOutline } from './terraform';
 import { beginCave, extendCave, endCave, undoCave, clearCaves, caveFace, caveCount } from './caves';
 import { beginSnow, extendSnow, endSnow, undoSnow, clearSnow, snowOutline, snowStrokeNow, SNOW_SHAPES } from './snowpaint';
@@ -22,7 +23,7 @@ import { BUILDING_GROUPS, BUILDING_LIB, attachExplorable, detachExplorable, refr
 import { surfaceY } from './snowlayer';
 import { addCircle, moveCircle, addBox } from './collide';
 import { inp } from './input';
-import { level, adopt, snapshot, readStore, writeStore, PRESET_KEYS, PresetKey, LightPreset, defaultLight, defaultPost, PostLook, TreeEdit, TreeAdd, PropEdit, PropAdd, ModelDef, ModelPlace, defaultOpts, EntPlace, EntKind, ENT_KINDS, defaultPackFit, RIFLE_BONES, ARM_BONES, TORSO_BONES, cargoScale, BED_LOGS, BED_CRATES, type VehicleSpawn, type RockWall, type GateWall, type ShelterZone, type FixtureEdit } from './leveldata';
+import { level, adopt, snapshot, readStore, writeStore, PRESET_KEYS, PresetKey, LightPreset, defaultLight, defaultPost, defaultGameCam, PostLook, TreeEdit, TreeAdd, PropEdit, PropAdd, ModelDef, ModelPlace, defaultOpts, EntPlace, EntKind, ENT_KINDS, defaultPackFit, RIFLE_BONES, ARM_BONES, TORSO_BONES, cargoScale, BED_LOGS, BED_CRATES, type VehicleSpawn, type RockWall, type GateWall, type ShelterZone, type FixtureEdit } from './leveldata';
 import { P, poseIdleForPack, setPackEditing, setPackPreview, touchPack, commitPackFit, movePackBone, applyPackFit, exitCar, seatForVehicleTest, giveItem, setHeld, setRifleEditing, setRiflePreview, showRifleClip, stepRifleEditor, rememberRifleGrip, commitRifleGrips, readRifleGrip, moveRifleBone, resetRifleGrip, rifleEditorClip, setRiflePaused, rememberArmBone, clearArmPose, setArmFreeze, armFreezeState, releaseEditorWeapon, riflePreviewOn, poseYawDeg, setPoseYaw } from './player';
 import { fitWeapon, fitAnim, useFit, placeEnemy, clearEnemy, copyCurrentPose, pasteCurrentPose, resetAnimPose } from './fitbridge';
 import { clipNames } from './gear';
@@ -788,6 +789,7 @@ export function initEditor(scene: THREE.Scene, cam: THREE.PerspectiveCamera, can
     const obj = tc.object;
     if (bedOn && bedGhost && obj === bedGhost) { onBedMoved(); return; }
     if (vehicleEditing && obj === car.obj) { onVehicleMoved(); return; }
+    if (applyHutGizmo(obj)) { markDirty(); fillHutTf(); return; }
     if (packGizmo && P.pack && obj === P.pack) { onPackMoved(); return; }
     const w = fitWeapon();
     // a crate (or anything else on the map) is the proxy. Never treat the player body as the weapon.
@@ -795,7 +797,7 @@ export function initEditor(scene: THREE.Scene, cam: THREE.PerspectiveCamera, can
     if (!sel || obj !== proxy) return;
     proxy.updateMatrix(); sel.set(proxy.matrix.clone()); sel.record(); markDirty(); fillSel();
   });
-  tc.addEventListener('dragging-changed', (e) => { if (!(e as unknown as { value: boolean }).value) { flushBounds(); sel?.done?.(); } });
+  tc.addEventListener('dragging-changed', (e) => { if (!(e as unknown as { value: boolean }).value) { flushBounds(); sel?.done?.(); if (mainTab === 'baracca') renderHutPanel(); } });
   const helper = tc.getHelper(); helper.visible = false; scene.add(helper);
   ring = new THREE.Mesh(new THREE.TorusGeometry(1, 0.06, 6, 40), new THREE.MeshBasicMaterial({ color: 0xffd84a, fog: false, depthTest: false, transparent: true }));
   ring.rotation.x = Math.PI / 2; ring.visible = false; ring.renderOrder = 9; scene.add(ring);
@@ -810,7 +812,16 @@ export function initEditor(scene: THREE.Scene, cam: THREE.PerspectiveCamera, can
   canvas.addEventListener('pointerdown', onDown);
   window.addEventListener('pointermove', onMove);
   window.addEventListener('pointerup', onUp);
-  canvas.addEventListener('wheel', (e) => { if (dbg.on) { const min = mainTab === 'pack' || mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy' ? 1.5 : mainTab === 'vehicle' ? 4 : 6; dbg.dist = THREE.MathUtils.clamp(dbg.dist * (e.deltaY > 0 ? 1.12 : 0.89), min, 900); } }, { passive: true });
+  canvas.addEventListener('wheel', (e) => {
+    if (!dbg.on) return;
+    if (mainTab === 'camera') {
+      level.cam.dist = THREE.MathUtils.clamp(level.cam.dist * (e.deltaY > 0 ? 1.06 : 0.94), 8, 70);
+      fillGameCam(); markDirty();
+      return;
+    }
+    const min = mainTab === 'pack' || mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy' ? 1.5 : mainTab === 'vehicle' ? 4 : 6;
+    dbg.dist = THREE.MathUtils.clamp(dbg.dist * (e.deltaY > 0 ? 1.12 : 0.89), min, 900);
+  }, { passive: true });
   if (sessionStorage.getItem('valanga_dbg_reopen')) { sessionStorage.removeItem('valanga_dbg_reopen'); setTimeout(() => toggle(true), 300); }
 }
 let camTargetRef: THREE.Vector3 | null = null;
@@ -839,6 +850,7 @@ export function toggle(force?: boolean) {
     if (mainTab === 'pack') enterPackEdit();
     else if (mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy') enterRifleEdit();
     else if (mainTab === 'vehicle') enterVehicleEdit();
+    else if (mainTab === 'baracca') enterHutTab();
     renderWorldList();
     if (isTestDrive()) status('Prova ancora attiva: chiudi l\'editor e premi E per risalire. Fine prova la annulla.');
   } else {
@@ -849,6 +861,7 @@ export function toggle(force?: boolean) {
     leavePackEdit();
     leaveRifleEdit();
     leaveVehicleEdit();
+    leaveHutTab();
     setEditorInterior(false);
     const ib = root.querySelector('#dz-int') as HTMLButtonElement | null;
     if (ib) ib.classList.remove('on');
@@ -980,6 +993,7 @@ function onKey(e: KeyboardEvent) {
   else if (e.code === 'Digit3') setMode('scale');
   else if ((e.code === 'Delete' || e.code === 'Backspace') && sel) delSel();
   else if (e.code === 'KeyF' && sel) focusSel();
+  if (mainTab === 'baracca' && (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3')) renderHutPanel();
   keys.add(e.code);
 }
 let down: { x: number; y: number; b: number; moved: boolean; gizmo: boolean; paint?: boolean } | null = null;
@@ -1110,7 +1124,7 @@ function onDown(e: PointerEvent) {
     paintAt(e.clientX, e.clientY, true, e.shiftKey);
     return;
   }
-  down = { x: e.clientX, y: e.clientY, b: e.button, moved: false, gizmo: e.button === 0 && tc.axis !== null && (!!sel || mainTab === 'pack' || mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy' || mainTab === 'vehicle') };
+  down = { x: e.clientX, y: e.clientY, b: e.button, moved: false, gizmo: e.button === 0 && tc.axis !== null && (!!sel || mainTab === 'pack' || mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy' || mainTab === 'vehicle' || mainTab === 'baracca') };
 }
 function onMove(e: PointerEvent) {
   if (dbg.on && e.target === dom) moveCursor(e.clientX, e.clientY, e.shiftKey);
@@ -1119,6 +1133,15 @@ function onMove(e: PointerEvent) {
   const dx = e.clientX - down.x, dy = e.clientY - down.y;
   if (!down.moved && Math.hypot(dx, dy) < 4) return;
   down.moved = true;
+  if (mainTab === 'camera') {
+    if (down.b === 2 || e.shiftKey) {
+      const c = level.cam;
+      c.yaw = ((c.yaw - e.movementX * 0.28) % 360 + 360) % 360;
+      c.pitch = THREE.MathUtils.clamp(c.pitch + e.movementY * 0.14, 12, 78);
+      fillGameCam(); markDirty();
+    }
+    return;
+  }
   if (down.b === 2 || e.shiftKey) {
     dbg.yaw -= e.movementX * 0.005;
     dbg.pitch = THREE.MathUtils.clamp(dbg.pitch + e.movementY * 0.004, mainTab === 'pack' || mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy' ? -0.4 : mainTab === 'vehicle' ? 0.05 : 0.25, 1.5);
@@ -1135,6 +1158,7 @@ function onUp(e: PointerEvent) {
   const d = down; down = null;
   if (d.paint) { if (sculptMode() && snowTool) endSnow(); else if (sculptMode() && caveTool) endCave(); else if (sculptMode()) endSculpt(); else if (grassMode()) endGrass(); else if (road.tool === 'draw') endRoad(); return; }
   if (d.gizmo || d.moved || d.b !== 0 || e.target !== dom) return;
+  if (mainTab === 'baracca') { pickHutAt(e.clientX, e.clientY); return; }
   if (mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy') return;
   pick(e.clientX, e.clientY);
   if (mainTab === 'gates' && sel?.kind !== 'gate') {
@@ -1278,9 +1302,10 @@ function select(it: Item | null) {
   else if (rifleGizmo) { const w = fitWeapon(); if (w) tc.attach(w); else tc.detach(); }
   else if (bedOn && bedGhost) tc.attach(bedGhost);
   else if (vehicleEditing) tc.attach(car.obj);
+  else if (hutEditorOn()) { const o = editObject(); if (o) tc.attach(o); else tc.detach(); }
   else tc.detach();
   gizmoAxes();
-  tc.getHelper().visible = dbg.on && (!!it || packGizmo || rifleGizmo || vehicleEditing);
+  tc.getHelper().visible = dbg.on && (!!it || packGizmo || rifleGizmo || vehicleEditing || (hutEditorOn() && !!editObject()));
   ring.visible = dbg.on && !!it;
   (root.querySelector('#dz-sel') as HTMLElement).style.display = it ? 'block' : 'none';
   (root.querySelector('#dz-nosel') as HTMLElement).style.display = it ? 'none' : 'block';
@@ -1293,6 +1318,7 @@ function select(it: Item | null) {
   (root.querySelector('#dz-selnote') as HTMLElement).textContent = it?.note ?? '';
   fillSel();
   fillRole();
+  if (it?.kind === 'shelter') (root.querySelector('#dz-sel') as HTMLElement | null)?.scrollIntoView({ block: 'nearest' });
   if (wallTool) renderWallList();
   if (deckTool) renderDeckList();
   renderWorldList();
@@ -1393,6 +1419,124 @@ function renderShelterPanel() {
     if (sel?.shelter === s) select(null);
     removeShelter(s); markDirty(); renderShelterPanel();
   }));
+}
+function attachHut(obj: THREE.Object3D | null) {
+  if (!obj) { tc.detach(); tc.getHelper().visible = false; return; }
+  select(null);
+  tc.space = 'local';
+  tc.attach(obj);
+  tc.setSize(0.85);
+  tc.getHelper().visible = true;
+}
+function pickHutAt(cx: number, cy: number) {
+  const rect = dom.getBoundingClientRect();
+  if (rect.width < 1 || rect.height < 1) return;
+  _ndc.set(((cx - rect.left) / rect.width) * 2 - 1, -((cy - rect.top) / rect.height) * 2 + 1);
+  raycaster.setFromCamera(_ndc, camera);
+  const obj = hutUnderRay(raycaster);
+  if (!obj) return;
+  selectHut(String(obj.userData.hutKey || 'c0'));
+  attachHut(obj);
+  renderHutPanel();
+}
+function renderHutPanel() {
+  const box = root?.querySelector('#dz-hutlist') as HTMLElement | null;
+  const sh = hutShelter();
+  const setC = (id: string, on: boolean) => {
+    const el = root.querySelector(id) as HTMLInputElement | null;
+    if (el && document.activeElement !== el) el.checked = on;
+  };
+  const setN = (id: string, v: number) => {
+    const el = root.querySelector(id) as HTMLInputElement | null;
+    if (el && document.activeElement !== el) el.value = v.toFixed(2);
+  };
+  const show = (id: string, on: boolean) => { const el = root.querySelector(id) as HTMLElement | null; if (el) el.style.display = on ? '' : 'none'; };
+  setC('#dz-hstorm', sh.storm !== false);
+  setC('#dz-htemp-on', !!sh.tempOn);
+  setC('#dz-hstam-on', !!sh.stamOn);
+  setC('#dz-hhp-on', !!sh.hpOn);
+  setN('#dz-htemp', sh.temp || 0); setN('#dz-htempn', sh.temp || 0);
+  setN('#dz-hstam', sh.stam || 0); setN('#dz-hstamn', sh.stam || 0);
+  setN('#dz-hhp', sh.hp || 0); setN('#dz-hhpn', sh.hp || 0);
+  show('#dz-htemp-row', !!sh.tempOn);
+  show('#dz-hstam-row', !!sh.stamOn);
+  show('#dz-hhp-row', !!sh.hpOn);
+  fillHutTf();
+  const hasBench = hutRows().some((r) => r.key === 'bench');
+  const benchBtn = root.querySelector('#dz-hutbench') as HTMLButtonElement | null;
+  if (benchBtn) benchBtn.textContent = hasBench ? 'Rimuovi banco' : '+ Segnaposto banco';
+  root.querySelector('#dz-hut-mv')?.classList.toggle('on', tc.mode === 'translate');
+  root.querySelector('#dz-hut-rot')?.classList.toggle('on', tc.mode === 'rotate');
+  root.querySelector('#dz-hut-sc')?.classList.toggle('on', tc.mode === 'scale');
+  if (!box) return;
+  const selKey = hutSelection();
+  box.innerHTML = hutRows().map((r) => `<div class="dz-ver ${selKey === r.key ? 'on' : ''}"><span>${r.label}<small>${r.sub}</small></span><button data-hk="${r.key}">Scegli</button></div>`).join('');
+  box.querySelectorAll<HTMLElement>('button[data-hk]').forEach((b) => (b.onclick = () => {
+    const o = selectHut(b.dataset.hk || 'c0');
+    attachHut(o);
+    renderHutPanel();
+  }));
+}
+function fillHutTf() {
+  const box = root?.querySelector('#dz-hut-tf') as HTMLElement | null;
+  if (!box || !root) return;
+  const t = hutTune();
+  const show = !!t && (t.kind === 'log' || t.kind === 'shelter');
+  box.style.display = show ? '' : 'none';
+  if (!t || !show) return;
+  const cap = root.querySelector('#dz-hut-tfcap');
+  if (cap) {
+    const row = hutRows().find((r) => r.key === hutSelection());
+    cap.textContent = t.kind === 'shelter'
+      ? 'Zona Riparo della baracca — posizione, rotazione e dimensioni, in spazio locale. Non è la zona della mappa.'
+      : `${row?.label ?? 'Tronco'} — lo stesso tronco che esce dall'albero. Posizione, rotazione e scala in spazio locale.`;
+  }
+  const scaleName: Record<string, string> = t.kind === 'shelter'
+    ? { sx: 'Larghezza (m)', sy: 'Altezza (m)', sz: 'Profondità (m)' }
+    : { sx: 'Scala X', sy: 'Scala Y', sz: 'Scala Z' };
+  const uniRow = root.querySelector('#dz-hut-unirow') as HTMLElement | null;
+  if (uniRow) uniRow.style.display = t.kind === 'log' ? '' : 'none';
+  const vals: Record<string, number> = { px: t.x, py: t.y, pz: t.z, rx: t.rx, ry: t.ry, rz: t.rz, sx: t.sx, sy: t.sy, sz: t.sz };
+  box.querySelectorAll<HTMLInputElement>('input').forEach((i) => {
+    const k = i.dataset.k ?? i.dataset.n ?? '';
+    const lab = i.closest('label')?.querySelector('span');
+    if (lab && scaleName[k]) lab.textContent = scaleName[k];
+    if (k === 'sx' || k === 'sy' || k === 'sz') {
+      if (t.kind === 'shelter') {
+        i.min = '0.4';
+        i.max = k === 'sy' ? '20' : '40';
+      } else {
+        i.min = '0.05';
+        i.max = '8';
+      }
+    }
+    if (document.activeElement === i) return;
+    const n = vals[k];
+    if (n === undefined) return;
+    i.value = (Math.round(n * 100) / 100).toString();
+  });
+}
+function enterHutTab() {
+  leavePackEdit();
+  leaveRifleEdit();
+  leaveVehicleEdit();
+  tc.space = 'local';
+  dbg.dist = 8;
+  dbg.pitch = 0.78;
+  if (P?.obj) P.obj.visible = false;
+  const obj = showHutEditor(dbg.target.x, dbg.target.z);
+  attachHut(obj);
+  renderHutPanel();
+  status('Baracca: 1 sposta, 2 ruota, 3 scala. Le barre valgono per il tronco scelto e per la Zona Riparo.');
+}
+function leaveHutTab() {
+  hideHutEditor();
+  if (P?.obj) P.obj.visible = true;
+  const obj = tc.object as THREE.Object3D | null;
+  if (obj?.userData?.hutKey) tc.detach();
+  tc.space = 'world';
+  tc.setSize(0.9);
+  if (!sel) tc.getHelper().visible = false;
 }
 function placeRockWall(x: number, z: number) {
   const w = addWall(x, z, dbg.yaw, wallSz.w, wallSz.h);
@@ -1542,6 +1686,20 @@ function placeNew(type: 'pine' | 'dead' | 'poplar', from?: Tree) {
 // ---------------------------------------------------------------- per frame
 export function updateEditor(dt: number) {
   if (!dbg.on) return;
+  if (mainTab === 'camera') {
+    const c = level.cam;
+    if (keys.has('KeyQ')) c.yaw = (c.yaw + dt * 48) % 360;
+    if (keys.has('KeyE')) c.yaw = (c.yaw - dt * 48 + 360) % 360;
+    if (keys.has('KeyQ') || keys.has('KeyE')) { fillGameCam(); markDirty(); }
+    const pitch = THREE.MathUtils.degToRad(c.pitch), yaw = THREE.MathUtils.degToRad(c.yaw), D = c.dist;
+    const tx = P.pos.x, ty = P.pos.y + 1, tz = P.pos.z;
+    camera.position.set(tx + Math.cos(pitch) * D * Math.sin(yaw), ty + Math.sin(pitch) * D, tz + Math.cos(pitch) * D * Math.cos(yaw));
+    camera.lookAt(tx, ty, tz);
+    G.hour = dbg.hour;
+    restorePlayer();
+    if (P?.obj) P.obj.visible = true;
+    return;
+  }
   const sp = dbg.dist * 1.1 * dt * (keys.has('ShiftLeft') ? 3 : 1);
   const fx = -Math.sin(dbg.yaw), fz = -Math.cos(dbg.yaw), rx = Math.cos(dbg.yaw), rz = -Math.sin(dbg.yaw);
   if (keys.has('KeyW') || keys.has('ArrowUp')) { dbg.target.x += fx * sp; dbg.target.z += fz * sp; }
@@ -1552,6 +1710,7 @@ export function updateEditor(dt: number) {
   if (keys.has('KeyE') && !mapPlace()) dbg.yaw -= dt * 1.4;
   dbg.target.y += (heightAt(dbg.target.x, dbg.target.z) + 1 - dbg.target.y) * Math.min(1, dt * 6);
   if (mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy') stepRifleEditor(dt);
+  if (mainTab === 'baracca' && !tc.dragging) placeHutPreview(dbg.target.x, dbg.target.z);
   const D = dbg.dist;
   camera.position.set(dbg.target.x + Math.cos(dbg.pitch) * D * Math.sin(dbg.yaw), dbg.target.y + Math.sin(dbg.pitch) * D, dbg.target.z + Math.cos(dbg.pitch) * D * Math.cos(dbg.yaw));
   camera.lookAt(dbg.target);
@@ -1580,6 +1739,29 @@ const WEATHER_PREVIEW: Record<string, { wind: number; snow: number; fog: number 
 };
 
 function row(label: string, inner: string) { return `<label class="dz-row"><span>${label}</span>${inner}</label>`; }
+let camFill = false;
+function fillGameCam() {
+  if (!root || camFill) return;
+  camFill = true;
+  const c = level.cam;
+  const put = (id: string, v: number) => {
+    const s = (Math.round(v * 10) / 10).toString();
+    const n = root.querySelector('#' + id) as HTMLInputElement | null;
+    const r = root.querySelector('#' + id + 'r') as HTMLInputElement | null;
+    if (n && document.activeElement !== n) n.value = s;
+    if (r && document.activeElement !== r) r.value = s;
+  };
+  put('dz-camd', c.dist); put('dz-camy', c.yaw); put('dz-camp', c.pitch);
+  camFill = false;
+}
+function writeGameCam(id: string, v: number) {
+  if (!isFinite(v)) return;
+  const c = level.cam;
+  if (id === 'dz-camd') c.dist = THREE.MathUtils.clamp(v, 8, 70);
+  else if (id === 'dz-camy') c.yaw = ((v % 360) + 360) % 360;
+  else if (id === 'dz-camp') c.pitch = THREE.MathUtils.clamp(v, 12, 78);
+  markDirty();
+}
 let packFill = false;
 const packPrevS = new THREE.Vector3(1, 1, 1);
 function fillPackFields() {
@@ -2076,7 +2258,7 @@ function buildUI() {
   const pk = (label: string, id: string, a: number, b: number, st: number) => row(label, `<input type="range" id="${id}r" min="${a}" max="${b}" step="${st}"><input type="number" id="${id}" step="${st}">`);
   root = $(`<div class="dz" style="display:none">
     <div class="dz-head"><b>DEBUG · EDITOR</b><span id="dz-status"></span><button id="dz-exit" title="Esci (F9)">✕</button></div>
-    <div class="dz-tabs"><button data-t="vehicle" class="dz-tab-car">Veicolo</button><button data-t="map" class="on">Mappa</button><button data-t="models">Modelli</button><button data-t="buildings">Edifici</button><button data-t="roads">Strade</button><button data-t="sculpt">Terreno</button><button data-t="grass">Erba</button><button data-t="gates">Pareti invisibili</button><button data-t="shelter">Zona Riparo</button><button data-t="ents">Entità</button><button data-t="pack">Zaino</button><button data-t="rifle">Fucile</button><button data-t="bow">Arco</button><button data-t="axe">Ascia</button><button data-t="enemy">Nemici</button><button data-t="light">Luce</button><button data-t="fx">EFFETTI</button><button data-t="save">Salva</button></div>
+    <div class="dz-tabs"><button data-t="vehicle" class="dz-tab-car">Veicolo</button><button data-t="map" class="on">Mappa</button><button data-t="models">Modelli</button><button data-t="buildings">Edifici</button><button data-t="roads">Strade</button><button data-t="sculpt">Terreno</button><button data-t="grass">Erba</button><button data-t="gates">Pareti invisibili</button><button data-t="shelter">Zona Riparo</button><button data-t="baracca">Baracca</button><button data-t="ents">Entità</button><button data-t="pack">Zaino</button><button data-t="rifle">Fucile</button><button data-t="bow">Arco</button><button data-t="axe">Ascia</button><button data-t="enemy">Nemici</button><button data-t="light">Luce</button><button data-t="camera">Camera</button><button data-t="fx">EFFETTI</button><button data-t="save">Salva</button></div>
     <div class="dz-body">
       <section data-p="map">
         <div class="dz-help">Trascina per muoverti · tasto destro (o Shift) per ruotare la visuale · rotella per lo zoom · WASD/frecce per scorrere · Q per girare · E posizione · R rotazione · Ctrl+C copia · Ctrl+V incolla · clic su qualsiasi elemento per sceglierlo</div>
@@ -2199,6 +2381,25 @@ function buildUI() {
         </div>
         <div id="dz-slist"></div>
       </section>
+      <section data-p="baracca" style="display:none">
+        <div class="dz-help">Il progetto è in spazio locale: in partita l'origine è dove fissi la zona. I tronchi sono gli stessi che escono dall'albero, quelli che trascini e carichi sul fuoristrada. Slot 1 sono i 4 tronchi d'angolo. Seleziona uno slot o la Zona Riparo: sotto compaiono le barre di posizione, rotazione e scala. Si salva con Salva il mondo.</div>
+        <div class="dz-mode dz-btns"><button id="dz-hut-mv" class="on">Sposta (1)</button><button id="dz-hut-rot">Ruota (2)</button><button id="dz-hut-sc">Scala (3)</button></div>
+        <div class="dz-btns"><button id="dz-hutadd" class="main">+ Aggiungi Slot Tronco</button><button id="dz-hutdel" class="warn">Rimuovi selezione</button><button id="dz-hutbench">+ Segnaposto banco</button></div>
+        <div id="dz-hut-tf" style="display:none;position:sticky;top:0;z-index:3;background:rgba(10,14,20,.97);padding:4px 0 6px;border-bottom:1px solid rgba(255,255,255,.14)">
+          <div class="dz-help" id="dz-hut-tfcap"></div>
+          <div id="dz-hut-tfrows"></div>
+          <label class="dz-row" id="dz-hut-unirow"><span>Scala uniforme</span><input type="checkbox" id="dz-hut-uni" checked></label>
+        </div>
+        <div id="dz-hutlist"></div>
+        <div class="dz-help">La Zona Riparo vale solo per la baracca finita. Di default protegge dalla bufera e, in partita, la dispersione di calore scende al 35% rispetto all'aperto. Il banco è un segnaposto, non si usa ancora.</div>
+        <label class="dz-check"><input type="checkbox" id="dz-hstorm" checked> Protegge dalla Bufera</label>
+        <label class="dz-check"><input type="checkbox" id="dz-htemp-on"> Modifica Temperatura Corporea</label>
+        <label class="dz-row" id="dz-htemp-row" style="display:none"><span>variazione al secondo</span><input type="range" id="dz-htemp" min="-0.5" max="0.5" step="0.01" value="0"><input type="number" id="dz-htempn" min="-0.5" max="0.5" step="0.01" value="0"></label>
+        <label class="dz-check"><input type="checkbox" id="dz-hstam-on"> Modifica Stamina</label>
+        <label class="dz-row" id="dz-hstam-row" style="display:none"><span>variazione al secondo</span><input type="range" id="dz-hstam" min="-0.5" max="0.5" step="0.01" value="0"><input type="number" id="dz-hstamn" min="-0.5" max="0.5" step="0.01" value="0"></label>
+        <label class="dz-check"><input type="checkbox" id="dz-hhp-on"> Modifica Salute</label>
+        <label class="dz-row" id="dz-hhp-row" style="display:none"><span>variazione al secondo</span><input type="range" id="dz-hhp" min="-0.5" max="0.5" step="0.01" value="0"><input type="number" id="dz-hhpn" min="-0.5" max="0.5" step="0.01" value="0"></label>
+      </section>
       <section data-p="ents" style="display:none">
         <div class="dz-help">Ogni cosa compare al centro della visuale: poi la sposti, la giri e la scali col gizmo. Clic sul palo colorato o sul nome per sceglierla. I segni colorati si vedono solo nell'editor.</div>
         <div class="dz-btns dz-eadd">${ENT_KINDS.map((k) => `<button data-ek="${k}">+ ${k === 'house' ? 'Casa casuale' : KIND_NAMES[k]}</button>`).join('')}</div>
@@ -2275,6 +2476,13 @@ function buildUI() {
         <div class="dz-btns" id="dz-bed-list"></div>
         <div class="dz-btns"><button type="button" id="dz-bed-save" class="main">Salva trasporto</button><button type="button" id="dz-bed-reset">Posti iniziali</button><button type="button" id="dz-vhstop">Fine prova</button></div>
       </section>
+      <section data-p="camera" style="display:none">
+        <div class="dz-help">Una sola inquadratura, quella fissa del gioco sul player. Non si muove in partita: qui la regoli e resta così. Rotella o la barra cambiano la distanza. Tasto destro, Q/E o la barra girano intorno al player. L'inclinazione è quanto la camera sta alta. Salva il mondo la tiene per ogni partita. Rotazione e inclinazione restano queste anche dentro un edificio esplorabile o una zona riparo: lì, se è zoomabile, cambia solo la distanza.</div>
+        ${pk('Distanza (m)', 'dz-camd', 8, 70, 0.5)}
+        ${pk('Rotazione (°)', 'dz-camy', 0, 360, 1)}
+        ${pk('Inclinazione (°)', 'dz-camp', 12, 78, 0.5)}
+        <div class="dz-btns"><button type="button" id="dz-camreset">Inquadratura iniziale</button></div>
+      </section>
       <section data-p="light" style="display:none">
         <div class="dz-btns"><button id="dz-openfx" class="main" style="width:100%">EFFETTI IMMAGINE — bloom, grana, vignette…</button></div>
         ${row('Anteprima ora', '<input type="range" id="dz-hour" min="0" max="24" step="0.05"><em id="dz-hourv"></em>')}
@@ -2294,7 +2502,7 @@ function buildUI() {
         <div class="dz-btns"><button id="dz-spawn" class="main">Il giocatore parte da questo punto</button></div>
         ${row('Nome versione', '<input type="text" id="dz-vname" placeholder="es. bosco a nord">')}
         <div class="dz-btns"><button id="dz-save" class="main">💾 Salva il mondo</button></div>
-        <div class="dz-help">Salva luci, effetti, terreno, grotte, pareti rocciose, pareti invisibili, zone riparo, strade, erba, alberi, case, tende, casse, falò, modelli, la partenza del giocatore, l'aggancio dello zaino, gli agganci del fucile, la posizione del veicolo, i posti sul cassone e tutto quello che hai spostato, ruotato, scalato o eliminato. Quel salvataggio è il mondo con cui parte ogni partita nuova, anche dopo aver chiuso la pagina, e viene caricato sul repository GitHub valanga.</div>
+        <div class="dz-help">Salva luci, effetti, l'inquadratura della camera, terreno, grotte, pareti rocciose, pareti invisibili, zone riparo, strade, erba, alberi, case, tende, casse, falò, modelli, la partenza del giocatore, l'aggancio dello zaino, gli agganci del fucile, la posizione del veicolo, i posti sul cassone e tutto quello che hai spostato, ruotato, scalato o eliminato. Quel salvataggio è il mondo con cui parte ogni partita nuova, anche dopo aver chiuso la pagina, e viene caricato sul repository GitHub valanga.</div>
         <div class="dz-btns"><button id="dz-export" class="main">⬇ Esporta la mappa</button><button id="dz-import">⬆ Importa file</button><button id="dz-build">Ricarica l'ultimo salvataggio</button></div>
         <div class="dz-help">Esporta scarica <b>edits.json</b>: neve, montagne, grotte, acqua, strade, erba, pareti, pareti invisibili, zone riparo, alberi, case, oggetti messi e oggetti tolti. Sostituisci <b>public/assets/level/edits.json</b> nella copia locale e caricalo su GitHub.</div>
         <input type="file" id="dz-file" accept=".json,application/json" style="display:none">
@@ -2330,6 +2538,13 @@ function buildUI() {
   root.addEventListener('pointerdown', (e) => e.stopPropagation());
   root.addEventListener('wheel', (e) => e.stopPropagation(), { passive: true });
   q('#dz-exit').onclick = () => toggle(false);
+  for (const id of ['dz-camd', 'dz-camy', 'dz-camp']) {
+    const box = q('#' + id).closest('label');
+    box?.querySelectorAll<HTMLInputElement>('input').forEach((inp) => {
+      inp.oninput = () => writeGameCam(id, parseFloat(inp.value));
+    });
+  }
+  q('#dz-camreset').onclick = () => { level.cam = defaultGameCam(); fillGameCam(); markDirty(); };
   root.querySelectorAll<HTMLElement>('.dz-tabs:not(.dz-sub) button').forEach((b) => (b.onclick = () => {
     root.querySelectorAll('.dz-tabs:not(.dz-sub) button').forEach((x) => x.classList.toggle('on', x === b));
     root.querySelectorAll<HTMLElement>('section').forEach((s) => (s.style.display = s.dataset.p === b.dataset.t ? 'block' : 'none'));
@@ -2341,15 +2556,19 @@ function buildUI() {
     if (b.dataset.t === 'shelter') renderShelterPanel();
     if (b.dataset.t === 'fx') refreshFx();
     if (b.dataset.t === 'light') refreshLight();
+    if (b.dataset.t === 'camera') { fillGameCam(); if (P?.obj) P.obj.visible = true; }
+    const prevTab = mainTab;
     mainTab = b.dataset.t ?? 'map';
+    if (prevTab === 'baracca' && mainTab !== 'baracca') leaveHutTab();
     if (mainTab === 'pack') enterPackEdit();
     else if (mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy') enterRifleEdit();
     else if (mainTab === 'vehicle') enterVehicleEdit();
+    else if (mainTab === 'baracca') enterHutTab();
     else {
       leavePackEdit();
       leaveRifleEdit();
       leaveVehicleEdit();
-      if (mainTab === 'roads' || mainTab === 'sculpt' || mainTab === 'grass' || mainTab === 'light' || mainTab === 'fx' || mainTab === 'save') select(null);
+      if (mainTab === 'roads' || mainTab === 'sculpt' || mainTab === 'grass' || mainTab === 'light' || mainTab === 'fx' || mainTab === 'save' || mainTab === 'camera') select(null);
     }
     if (mainTab !== 'roads' && mainTab !== 'sculpt' && mainTab !== 'grass' && cursor) cursor.visible = false;
   }));
@@ -2527,6 +2746,35 @@ function buildUI() {
     applyProxy();
   };
   tf.querySelectorAll<HTMLInputElement>('input').forEach((inp2) => { inp2.oninput = () => onTf(inp2.dataset.k ?? inp2.dataset.n ?? '', parseFloat(inp2.value)); });
+  const htf = q('#dz-hut-tfrows');
+  const HT: [string, string, number, number, number][] = [
+    ['px', 'Posizione X', -40, 40, 0.02], ['py', 'Posizione Y (altezza)', -40, 40, 0.02], ['pz', 'Posizione Z', -40, 40, 0.02],
+    ['rx', 'Rotazione X (°)', -180, 180, 0.5], ['ry', 'Rotazione Y (°)', -180, 180, 0.5], ['rz', 'Rotazione Z (°)', -180, 180, 0.5],
+    ['sx', 'Scala X', 0.05, 8, 0.01], ['sy', 'Scala Y', 0.05, 8, 0.01], ['sz', 'Scala Z', 0.05, 8, 0.01],
+  ];
+  htf.innerHTML = HT.map(([k, l, a, b, st]) => row(l, `<input type="range" data-k="${k}" min="${a}" max="${b}" step="${st}"><input type="number" data-n="${k}" min="${a}" max="${b}" step="${st}">`)).join('');
+  q('#dz-hut-tf').querySelectorAll<HTMLInputElement>('input').forEach((inp2) => {
+    inp2.oninput = () => {
+      const k = inp2.dataset.k ?? inp2.dataset.n ?? '';
+      const v = parseFloat(inp2.value);
+      if (!k || !isFinite(v)) return;
+      tuneHut(k, v);
+      const uni = (q<HTMLInputElement>('#dz-hut-uni')).checked;
+      if (uni && (k === 'sx' || k === 'sy' || k === 'sz') && hutTune()?.kind === 'log') {
+        for (const ax of ['sx', 'sy', 'sz']) if (ax !== k) tuneHut(ax, Math.abs(v));
+      }
+      const shown = hutTune();
+      if (!shown) return;
+      const map: Record<string, number> = { px: shown.x, py: shown.y, pz: shown.z, rx: shown.rx, ry: shown.ry, rz: shown.rz, sx: shown.sx, sy: shown.sy, sz: shown.sz };
+      const keys = uni && shown.kind === 'log' && (k === 'sx' || k === 'sy' || k === 'sz') ? ['sx', 'sy', 'sz'] : [k];
+      for (const key of keys) {
+        q('#dz-hut-tf').querySelectorAll<HTMLInputElement>(`input[data-k="${key}"],input[data-n="${key}"]`).forEach((o) => {
+          if (o !== inp2) o.value = (Math.round(map[key] * 100) / 100).toString();
+        });
+      }
+      markDirty();
+    };
+  });
   // light
   const hour = q<HTMLInputElement>('#dz-hour');
   hour.oninput = () => { dbg.hour = parseFloat(hour.value); q('#dz-hourv').textContent = hhmm(dbg.hour); };
@@ -3034,6 +3282,45 @@ function buildUI() {
   bindRate('#dz-stemp', '#dz-stempn', 'temp');
   bindRate('#dz-sstam', '#dz-sstamn', 'stam');
   bindRate('#dz-shp', '#dz-shpn', 'hp');
+  q('#dz-hut-mv').onclick = () => { setMode('translate'); renderHutPanel(); };
+  q('#dz-hut-rot').onclick = () => { setMode('rotate'); renderHutPanel(); };
+  q('#dz-hut-sc').onclick = () => { setMode('scale'); renderHutPanel(); };
+  q('#dz-hutadd').onclick = () => {
+    const o = addHutSlot();
+    attachHut(o);
+    markDirty();
+    renderHutPanel();
+  };
+  q('#dz-hutdel').onclick = () => {
+    if (!removeHutSelection()) { status('Angoli e Zona Riparo restano. Puoi togliere uno slot o il banco.', true); return; }
+    attachHut(editObject());
+    markDirty();
+    renderHutPanel();
+  };
+  q('#dz-hutbench').onclick = () => {
+    const o = toggleHutBench();
+    attachHut(o);
+    markDirty();
+    renderHutPanel();
+  };
+  q<HTMLInputElement>('#dz-hstorm').onchange = () => { patchHutShelter({ storm: q<HTMLInputElement>('#dz-hstorm').checked }); markDirty(); renderHutPanel(); };
+  q<HTMLInputElement>('#dz-htemp-on').onchange = () => { patchHutShelter({ tempOn: q<HTMLInputElement>('#dz-htemp-on').checked }); markDirty(); renderHutPanel(); };
+  q<HTMLInputElement>('#dz-hstam-on').onchange = () => { patchHutShelter({ stamOn: q<HTMLInputElement>('#dz-hstam-on').checked }); markDirty(); renderHutPanel(); };
+  q<HTMLInputElement>('#dz-hhp-on').onchange = () => { patchHutShelter({ hpOn: q<HTMLInputElement>('#dz-hhp-on').checked }); markDirty(); renderHutPanel(); };
+  const bindHut = (rangeId: string, numId: string, key: 'temp' | 'stam' | 'hp') => {
+    const apply = (from: string, to: string) => {
+      const v = Math.max(-0.5, Math.min(0.5, parseFloat(q<HTMLInputElement>(from).value) || 0));
+      patchHutShelter({ [key]: v });
+      const other = q<HTMLInputElement>(to);
+      if (other) other.value = v.toFixed(2);
+      markDirty();
+    };
+    q<HTMLInputElement>(rangeId).oninput = () => apply(rangeId, numId);
+    q<HTMLInputElement>(numId).oninput = () => apply(numId, rangeId);
+  };
+  bindHut('#dz-htemp', '#dz-htempn', 'temp');
+  bindHut('#dz-hstam', '#dz-hstamn', 'stam');
+  bindHut('#dz-hhp', '#dz-hhpn', 'hp');
   // models
   const glb = q<HTMLInputElement>('#dz-glb');
   q('#dz-glbpick').onclick = () => glb.click();

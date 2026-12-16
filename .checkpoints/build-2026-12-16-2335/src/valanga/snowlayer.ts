@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { heightAt, snowThick, terrainMaterial, roadAt, liftAt, refreshTerrainThick } from './terrain';
+import { heightAt, snowThick, terrainMaterial, roadAt, liftAt, refreshTerrainThick, waterDepth } from './terrain';
 import { Tracks } from './fx';
 import { smooth } from './util';
 
@@ -26,7 +26,7 @@ export function makeSnowLayer(scene: THREE.Scene) {
   const mat = terrainMaterial(`
     vec2 tuv = position.xz / ${S.toFixed(1)} + 0.5;
     float tr = texture2D(uTrail, tuv).r * 1.35 - 0.35;
-    float th = aSnow.x * aSnow.y;
+    float th = aSnow.y < 0.0 ? 0.0 : aSnow.x * aSnow.y;
     // prints show even in ankle-deep snow: a step always sinks at least a few centimetres
     float pd = max(th, 0.065 * (1.0 - aSnow.z)) * 0.92; // on a road a step only presses the thin film
     float berm = max(-tr, 0.0);
@@ -35,6 +35,7 @@ export function makeSnowLayer(scene: THREE.Scene) {
     vTUV = tuv; vPD = min(pd, 0.3);
     // rock follows the ground under the blanket, not the side of a tall painted drift
     baseNY = aGroundNY;
+    if (aSnow.y < 0.0) digAmt = 4.0;
   `, 'uniform sampler2D uTrail; attribute vec3 aSnow; attribute float aGroundNY; varying vec2 vTUV; varying float vPD;', { uTrail: { value: tex }, uTexel: { value: 1 / N } },
   'uniform sampler2D uTrail; uniform float uTexel; varying vec2 vTUV; varying float vPD;',
   `{ // per-pixel slope of the dug snow: crisp boot prints, paw prints, ruts and berms
@@ -45,6 +46,7 @@ export function makeSnowLayer(scene: THREE.Scene) {
     nws = normalize(nws + vec3(gx * k, 0.0, gz * k));
   }`,
   `{ // pressed snow is compacted and sits in its own shade (reads in sun and under the trees alike); berms catch light
+    if (vDig > 2.5) discard;
     float trf = texture2D(uTrail, vTUV).r * 1.35 - 0.35;
     float dd = max(trf, 0.0) * vPD;
     vec3 shade = mix(vec3(0.84, 0.88, 0.95), vec3(0.52, 0.6, 0.76), smoothstep(0.02, 0.3, dd));
@@ -105,7 +107,7 @@ function recenter(cx: number, cz: number) {
   const p = geo.attributes.position as THREE.BufferAttribute, a = geo.attributes.aSnow as THREE.BufferAttribute;
   for (let i = 0; i < p.count; i++) {
     const lx = p.getX(i), lz = p.getZ(i), wx = lx + nx, wz = lz + nz;
-    const fade = smooth(S / 2, S / 2 - 8, Math.max(Math.abs(lx), Math.abs(lz)));
+    const fade = waterDepth(wx, wz) > 0.02 ? -1 : smooth(S / 2, S / 2 - 8, Math.max(Math.abs(lx), Math.abs(lz)));
     const th = snowThick(wx, wz);
     p.setY(i, heightAt(wx, wz) + 0.03 + th * fade);
     (geo.attributes.aLift as THREE.BufferAttribute).setX(i, liftAt(wx, wz));
@@ -170,8 +172,11 @@ export function refreshSnowArea(x0: number, z0: number, x1: number, z1: number, 
     const i = iy * stride + ix;
     const wx = p.getX(i) + origin.x, wz = p.getZ(i) + origin.y;
     if (wx < x0 - 0.4 || wx > x1 + 0.4 || wz < z0 - 0.4 || wz > z1 + 0.4) continue;
-    const th = snowThick(wx, wz), fade = a.getY(i);
-    a.setX(i, th); a.setZ(i, roadAt(wx, wz)[0]);
+    const th = snowThick(wx, wz);
+    let fade = a.getY(i);
+    if (fade < 0) fade = 1;
+    const wet = waterDepth(wx, wz) > 0.02;
+    a.setX(i, th); a.setZ(i, roadAt(wx, wz)[0]); a.setY(i, wet ? -1 : fade);
     p.setY(i, heightAt(wx, wz) + 0.03 + th * fade);
     if (ground) { lfa.setX(i, liftAt(wx, wz)); gny.setX(i, groundNY(wx, wz)); }
   }

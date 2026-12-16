@@ -330,11 +330,11 @@ const GradeShader = {
     uSharp: { value: 0 }, uFxaa: { value: 0 }, uGamma: { value: 1 }, uLift: { value: 0 }, uGain: { value: 1 },
     uHue: { value: 0 }, uVibrance: { value: 0 }, uFade: { value: 0 }, uSplit: { value: 0 },
     uShadCol: { value: new THREE.Color('#6e88a8') }, uHighCol: { value: new THREE.Color('#ffd2a8') },
-    uBars: { value: 0 }, uDither: { value: 0 },
+    uBars: { value: 0 }, uDither: { value: 0 }, uStorm: { value: 0 },
   },
   vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
   fragmentShader: `uniform sampler2D tDiffuse; uniform vec2 uRes; uniform float uTime, uTilt, uVig, uVigSoft, uCold, uFrost, uWet, uFlash, uWhite, uContrast, uSat;
-  uniform float uGrain, uGrainSize, uChroma, uDistort, uSharp, uFxaa, uGamma, uLift, uGain, uHue, uVibrance, uFade, uSplit, uBars, uDither;
+  uniform float uGrain, uGrainSize, uChroma, uDistort, uSharp, uFxaa, uGamma, uLift, uGain, uHue, uVibrance, uFade, uSplit, uBars, uDither, uStorm;
   uniform vec3 uShadCol, uHighCol; varying vec2 vUv;
   float hash(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
   vec3 sampleAt(vec2 uv){
@@ -385,6 +385,9 @@ const GradeShader = {
     vec2 d = uv - 0.5;
     float v = 1.0 - pow(max(dot(d, d), 0.0), max(uVigSoft, 0.15)) * uVig * 1.6;
     c *= clamp(v, 0.0, 1.0);
+    float stormR = length(d * vec2(1.12, 1.38));
+    float stormV = smoothstep(0.2, 0.58, stormR);
+    c = mix(c, vec3(0.0), stormV * uStorm);
     float fn = sin(uv.x * 41.0 + sin(uv.y * 29.0) * 2.0) * sin(uv.y * 37.0 + sin(uv.x * 23.0) * 2.0) * 0.5 + sin(uv.x * 97.0 + uv.y * 61.0) * 0.2;
     float fe = smoothstep(0.3, 0.8, length(d * vec2(1.0, 0.8)) + fn * 0.1);
     float wr = smoothstep(0.16, 0.72, length(d * vec2(1.12, 0.96)));

@@ -25,7 +25,8 @@ import { hookLog, unhookRope, rope, ropeKind } from './rope';
 import { props, takeProp, removeProp, placeKey, takenPlaces } from './custom';
 import { stampOval, trailAt, surfaceY, focusSnow, tossClumps } from './snowlayer';
 import { snowThick } from './terrain';
-import { buildBusy, updateBuild, buildPrimary, buildSecondary, startHutPlacing, hutFire } from './build';
+import { shackPlacing, updateShackPlace, refreshShackOffer, shackLine, shackUseR, updateShackCutaway, shackHeatKeep } from './shack';
+import { shelterKeepsFire } from './shelter';
 import { firePlacing, startFirePlacing, updateFirePlace } from './fireplace';
 import { pushOutOfWalls, deckAt, pushOutOfFills } from './rockwall';
 import { beginGateFrame, pushGateBody, holdGateBody } from './gate';
@@ -582,12 +583,7 @@ export function canCraft(r) {
 export function craft(r) {
 	if (!canCraft(r)) return false;
 	if (r.out && G.inv.freeSpot(r.out[0]) === null && !G.inv.items.some((i) => i.id === r.out[0] && i.n < ITEMS[i.id].stack)) {}
-	if (r.special === "hut") return startHutPlacing();
 	if (r.special === "firegame") {
-		if (blizzardLocksWeather()) {
-			notify("Non puoi accendere il falò durante la Bufera", "bad");
-			return false;
-		}
 		for (const k in r.needs) if (G.inv.count(k) < r.needs[k]) {
 			notify("Ti mancano i materiali.", "bad");
 			return false;
@@ -816,6 +812,7 @@ function findInteraction() {
 				giveItem("axe", 1);
 				setHeld("axe");
 				completeObjectiveHighlight("FIND_AXE");
+				sfx.introOut();
 			}
 		});
 		for (const pk of pickups) {
@@ -900,10 +897,6 @@ function findInteraction() {
 			});
 		}
 	}
-	if (!P.carrying) {
-		const ba = buildPrimary(score);
-		if (ba) best.push(ba);
-	}
 	for (const f of fires) {
 		const d = f.pos.distanceTo(p);
 		if (d < 2.6 && !P.carrying) {
@@ -922,7 +915,7 @@ function findInteraction() {
 				label: "Riaccendi il fuoco (rametto + pietra)",
 				d: score(f.pos.x, f.pos.z) + .3,
 				run: () => {
-					if (blizzardLocksWeather()) {
+					if (blizzardLocksWeather() && !shelterKeepsFire(f.pos.x, f.pos.y, f.pos.z)) {
 						notify("Non puoi accendere il falò durante la Bufera", "bad");
 						return;
 					}
@@ -1932,7 +1925,8 @@ export function updatePlayer(dt) {
 		P.wakeT -= dt;
 	}
 	camAxes();
-	const mv = moveAxes();
+	const mv = moveAxes(shackPlacing() ? { sideArrows: false } : undefined);
+	if (P.wakeT <= 0 && (inp.keys.has('KeyW') || inp.keys.has('KeyA') || inp.keys.has('KeyS') || inp.keys.has('KeyD') || inp.keys.has('ArrowUp') || inp.keys.has('ArrowDown') || inp.keys.has('ArrowLeft') || inp.keys.has('ArrowRight') || inp.joy.active)) sfx.introStep();
 	const uiBlock = G.uiOpen !== "";
 	// ---- driving ----
 	if (P.inCar) {
@@ -2020,10 +2014,9 @@ export function updatePlayer(dt) {
 		P.accel += ((P.speed - P.prevSpeed) / Math.max(dt, .001) - P.accel) * Math.min(1, dt * 6);
 		P.prevSpeed = P.speed;
 		if (sprint && P.speed > 3.5) {
-			st.stamina = Math.max(0, st.stamina - dt * (14 + Math.min(eff, .5) * 20));
+			st.stamina = Math.max(0, st.stamina - dt * sprintStamina(eff));
 			P.noise = 1;
-		}
-		if (P.speed > .4 && eff > .12) st.stamina = Math.max(0, st.stamina - dt * Math.min(eff, .45) * (P.carrying ? 22 : 14));
+		} else if (P.speed > .4 && eff > .12) st.stamina = Math.max(0, st.stamina - dt * Math.min(eff, .45) * (P.carrying ? 22 : 14));
 		let vx = Math.sin(P.heading) * P.speed, vz = Math.cos(P.heading) * P.speed;
 		if (P.lungeT > 0) {
 			P.lungeT = Math.max(0, P.lungeT - dt);
@@ -2244,7 +2237,15 @@ export function updatePlayer(dt) {
 	}
 	// ---- actions ----
 	P.prompt3 = "";
-	if (take("drop")) {
+	if (shackPlacing()) {
+		P.prompt = "";
+		P.prompt2 = updateShackPlace(dt);
+		take("torch");
+		take("axe");
+		take("rifle");
+		take("build");
+		take("attack");
+	} else if (take("drop")) {
 		const atBed = !P.inCar && !noteOpen() && distToBed(P.pos.x, P.pos.z) <= BED_REACH;
 		const armsFree = !heldCrate && !rope.on && !P.carrying;
 		if (atBed && car.crates.length && armsFree) unloadCrate();
@@ -2264,6 +2265,12 @@ export function updatePlayer(dt) {
 		take("attack");
 		take("unhook");
 		take("build");
+	} else if (shackPlacing()) {
+		if (take("unhook")) {
+			if (heldCrate) dropCrate();
+			else if (rope.on) unhookRope();
+			else if (P.carrying && !rope.on) dropLog();
+		}
 	} else if (firePlacing()) {
 		let click = null;
 		if (uiBlock) {
@@ -2287,23 +2294,12 @@ export function updatePlayer(dt) {
 		take("axe");
 		take("rifle");
 		take("build");
-	} else if (!uiBlock && buildBusy()) {
-		// choosing where a hut goes, or hammering it
-		const bp = updateBuild(dt, mv);
-		P.prompt = bp?.prompt ?? "";
-		P.prompt2 = bp?.prompt2 ?? "";
-		take("torch");
-		take("axe");
-		take("rifle");
-		take("build");
 	} else if (!uiBlock) {
-		updateBuild(dt, mv);
+		refreshShackOffer();
 		const act = findInteraction();
 		P.prompt = act ? act.label : "";
 		P.prompt2 = "";
-		const sec = buildSecondary();
-		if (sec && sec.label) P.prompt3 = sec.label;
-		if (take("build") && sec && sec.label && P.lock <= .05) sec.run();
+		take("build");
 		if (take("interact") && act && P.lock <= .05) act.run();
 		const leftNow = (inp.mouse.buttons & 1) !== 0;
 		if (leftNow && !P.leftWas && inp.mouse.right && !document.body.classList.contains("dbg-on")) press("attack");
@@ -2316,14 +2312,16 @@ export function updatePlayer(dt) {
 			else if (!P.inCar && !P.carrying) attack();
 			else if (P.carrying && !rope.on) dropLog();
 		}
-		if (take("rotate") && !P.inCar && !heldCrate && !rope.on && !P.carrying) {
-			let near = null, best = 2.4;
-			for (const c of containers) {
-				if (!c.loose || c.state !== "ground") continue;
-				const d = c.pos.distanceTo(P.pos);
-				if (d < best) { best = d; near = c; }
+		if (take("rotate") && !P.inCar && !heldCrate && !rope.on) {
+			if (!shackUseR() && !P.carrying) {
+				let near = null, best = 2.4;
+				for (const c of containers) {
+					if (!c.loose || c.state !== "ground") continue;
+					const d = c.pos.distanceTo(P.pos);
+					if (d < best) { best = d; near = c; }
+				}
+				if (near) carryCrate(near);
 			}
-			if (near) carryCrate(near);
 		}
 		if (take("attack") && !P.inCar) {
 			if (heldCrate) dropCrate();
@@ -2347,7 +2345,6 @@ export function updatePlayer(dt) {
 			for (const c of containers) if (c.loose && c.state === "ground" && c.pos.distanceTo(P.pos) < 2.4) near = true;
 			P.prompt2 = near ? `R: prendi la cassa in spalla · ${qHint}` : qHint;
 		} else if (qHint) P.prompt2 = qHint;
-		else if (sec?.hint) P.prompt2 = sec.hint;
 		else if (!rope.on && !P.carrying) {
 			let near = false;
 			for (const c of containers) if (c.loose && c.state === "ground" && c.pos.distanceTo(P.pos) < 2.4) near = true;
@@ -2355,6 +2352,8 @@ export function updatePlayer(dt) {
 		}
 		const ch = cookHint(P.pos.x, P.pos.z);
 		if (ch) P.prompt2 = ch;
+		const shLine = shackLine();
+		if (shLine) P.prompt2 = shLine;
 		if (!P.prompt2 && !P.inCar) {
 			// contextual chop hint
 			for (const c of query(P.pos.x, P.pos.z, 2.4, tmpCols)) if (c.kind === "c" && c.tag === "tree" && c.ref?.alive && G.held === "axe") {
@@ -2419,6 +2418,7 @@ export function updatePlayer(dt) {
 			}
 		}
 	}
+	updateShackCutaway();
 	if (!G.flags.foundCar && car.pos.distanceTo(P.pos) < 14) {
 		const phase = survivalPhase();
 		if (phase !== "FIND_AXE" && phase !== "INSPECT_VEHICLE") {
@@ -2454,6 +2454,13 @@ export function updatePlayer(dt) {
 	const night = G.hour > 20 || G.hour < 6;
 	setLights(P.inCar && car.running, night ? 1 : 0, G.weather.fog);
 	if (!P.inCar && climbMode() === "ground") bodyLayer(dt);
+}
+/** percent of the stamina bar spent per second while sprinting. eff is metres of snow ahead. */
+function sprintStamina(eff: number) {
+	if (eff <= 0.05) return 5;
+	if (eff <= 0.24) return 15;
+	if (eff <= 0.42) return 30;
+	return 40;
 }
 /** procedural weight on top of the clips: lean into acceleration and turns, slump and sway when exhausted */
 function bodyLayer(dt) {
@@ -2518,16 +2525,11 @@ function survival(dt, sprinting) {
 	G.nearFire = heat;
 	G.nearShelter = shelters.some((s) => s.pos.distanceTo(P.pos) < 3.4);
 	let shelter = G.insideB ? G.insideB.shelter : G.nearShelter ? .75 : 0;
-	// a hut of logs keeps out the wind; with a fire burning by it, it holds the warmth too
-	if (G.insideB?.name === "hut" && hutFire(G.insideB)) {
-		shelter = .82;
-		heat += .18;
-	}
 	if (P.inCar) shelter = .8;
 	const windChill = G.weather.wind * 9 * (1 - shelter);
 	let feel = G.outsideT - windChill + shelter * 7;
 	if (P.inCar && car.running) feel += 18;
-	const loss = .0042 * Math.max(0, 16 - feel) * (1 - insul);
+	const loss = .0042 * Math.max(0, 16 - feel) * (1 - insul) * shackHeatKeep();
 	let gain = heat * (1 + shelter * .6) + (G.torchLit ? .035 : 0) + (sprinting && P.speed > 3 ? .02 : 0);
 	if (st.warmth > 99 && gain > loss) gain = loss;
 	const gdt = gameDelta(dt);

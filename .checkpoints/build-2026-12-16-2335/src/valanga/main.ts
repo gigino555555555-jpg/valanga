@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { G, notify } from './state';
 import { loadGame } from './save';
-import { huts } from './build';
+import { initShack } from './shack';
 import { props, refreshCol } from './custom';
 import { resolve } from './collide';
 import { buildHeights, makeTerrain, makeRiver, sharedUniforms, POI, snowThick, setMapScale, heightAt, refreshTerrainThick, setIceEnvironment } from './terrain';
@@ -44,7 +44,7 @@ import { updateBars } from './bars';
 import { updateCook } from './cook';
 import { initInput, inp, escOwner } from './input';
 import { sfx } from './audio';
-import { makeSnowLayer, updateSnowLayer, trailAt } from './snowlayer';
+import { makeSnowLayer, updateSnowLayer, trailAt, focusSnow } from './snowlayer';
 
 function gameHost() {
   const el = document.getElementById('game');
@@ -138,22 +138,30 @@ async function boot() {
   await paint();
   buildHeights();
   await rag;
-  initSculptBoot();
+  setLoading(0.56);
+  await paint();
+  await initSculptBoot((f) => setLoading(0.56 + f * 0.04));
+  setLoading(0.61);
+  await paint();
   initRoadMask();
   initSnowPaint();
   scene.add(makeTerrain());
   scene.add(makeRiver());
+  setLoading(0.64);
+  await paint();
   initWalls(scene);
   initGates(scene);
   initShelters(scene);
+  initShack(scene);
   initCaves(scene);
   initWater(scene);
   initBlood(scene);
   makeSnowLayer(scene);
-  setLoading(0.58);
+  focusSnow(level.spawn?.x ?? POI.start.x, level.spawn?.z ?? POI.start.z);
+  setLoading(0.68);
   await paint();
   await loadProps();
-  setLoading(0.64);
+  setLoading(0.72);
   await paint();
   buildVegetation(scene);
   updateTreeLod();
@@ -201,6 +209,7 @@ async function boot() {
     if (cont) { camTarget.copy(P.pos); whiteT = 4; grade.uniforms.uWhite.value = 0; }
     started = true;
     sfx.start();
+    if (!resumed) sfx.armIntro();
     G.mode = 'play';
     grade.uniforms.uWhite.value = 1;
     tesana.gameplay.levelStart({ levelId: 'valle', levelIndex: 0 });
@@ -253,7 +262,7 @@ async function boot() {
   window.addEventListener('dead', () => showDeath());
   initMinimap();
   initEditor(scene, camera, renderer.domElement);
-  (window as any).__q = { G, P, car, buildings, snowThick, trailAt, trees, camera, layers, logs, spawnLog, heightAt, huts, pickups, props, resolve, refreshCol };
+  (window as any).__q = { G, P, car, buildings, snowThick, trailAt, trees, camera, layers, logs, spawnLog, heightAt, pickups, props, resolve, refreshCol };
 
   // camera rig. Gameplay zoom is locked: far outside, close inside an explorable building or a shelter that asks for it.
   let zoom = 18, zoomT = 18;
@@ -331,15 +340,18 @@ async function boot() {
     updateSnowLayer(dt, dbg.on ? dbg.target.x : P.pos.x, dbg.on ? dbg.target.z : P.pos.z, 0.004 + G.weather.snow * 0.02 + G.weather.wind * 0.006);
     // camera
     const closeCam = started && !dbg.on && (buildingZoom || shelterZoomNow());
-    const camZ = !started ? 30 : closeCam ? 10 : dbg.on ? zoom : 36;
+    const shot = level.cam;
+    const camZ = !started ? 30 : closeCam ? 10 : dbg.on ? zoom : shot.dist;
     zoom += (camZ - zoom) * Math.min(1, rdt * 2.5);
     const lead = P.inCar ? new THREE.Vector3(Math.sin(car.heading), 0, Math.cos(car.heading)).multiplyScalar(car.speed * 0.45) : new THREE.Vector3(Math.sin(P.heading), 0, Math.cos(P.heading)).multiplyScalar(P.speed * 0.35);
     const want = new THREE.Vector3().copy(P.pos).add(lead);
     want.y = P.pos.y + 1;
     if (!started) { const a = G.t * 0.05; const sx = level.spawn?.x ?? POI.start.x, sz = level.spawn?.z ?? POI.start.z; want.set(sx + Math.cos(a) * 6, P.pos.y + 1, sz - 10 + Math.sin(a) * 6); zoom = 30; }
     camTarget.lerp(want, Math.min(1, rdt * 4));
-    const pitch = THREE.MathUtils.degToRad(P.inCar ? 52 : 56), D = zoom;
-    camera.position.set(camTarget.x + Math.cos(pitch) * D * 0.7071, camTarget.y + Math.sin(pitch) * D, camTarget.z + Math.cos(pitch) * D * 0.7071);
+    const pitch = THREE.MathUtils.degToRad(started && !dbg.on ? shot.pitch : (P.inCar ? 52 : 56));
+    const yaw = started && !dbg.on ? THREE.MathUtils.degToRad(shot.yaw) : Math.PI / 4;
+    const D = zoom;
+    camera.position.set(camTarget.x + Math.cos(pitch) * D * Math.sin(yaw), camTarget.y + Math.sin(pitch) * D, camTarget.z + Math.cos(pitch) * D * Math.cos(yaw));
     if (G.shake > 0) { G.shake = Math.max(0, G.shake - rdt); camera.position.x += (Math.random() - 0.5) * G.shake * 0.6; camera.position.y += (Math.random() - 0.5) * G.shake * 0.6; }
     camera.lookAt(camTarget);
     if (G.wet > 0.04) {
@@ -362,8 +374,13 @@ async function boot() {
     snow.mat.uniforms.uFocus.value = camera.position.distanceTo(camTarget);
     snow.mat.uniforms.uScale.value = renderer.domElement.height * 0.9;
     snow.mat.uniforms.uCol.value.setScalar(0.55 + env.light * 0.45);
-    snow.mat.uniforms.uAlpha.value = 0.75;
-    snow.geo.setDrawRange(0, Math.floor((G.quality === 0 ? 4000 : snow.N) * Math.min(1, 0.04 + W.snow)));
+    const flake = W.kind === 'Sereno' ? 0
+      : W.kind === 'Nevicata leggera' ? 0.14 * Math.min(1, W.snow / 0.45)
+      : W.kind === 'Vento gelido' ? 0.46
+      : W.kind === 'Bufera di neve' ? Math.min(1, Math.max(W.snow, 0.35))
+      : Math.min(0.08, W.snow);
+    snow.mat.uniforms.uAlpha.value = W.kind === 'Bufera di neve' ? 0.92 : W.kind === 'Vento gelido' ? 0.78 : 0.62;
+    snow.geo.setDrawRange(0, Math.floor((G.quality === 0 ? 4000 : snow.N) * flake));
     G.tracks.real.value += dt;
     G.tracks.clock.value += dt * (0.25 + W.snow * 1.6 + W.wind * 0.9);
     const lit = new THREE.Color().copy(env.hemi.color).multiplyScalar(env.hemi.intensity * 0.8).lerp(new THREE.Color(1, 1, 1), 0.15);
@@ -374,6 +391,20 @@ async function boot() {
       const a = Math.random() * 6.28, rr = 4 + Math.random() * 18;
       const x = camTarget.x + Math.cos(a) * rr, z = camTarget.z + Math.sin(a) * rr;
       G.smoke.emit({ x, y: P.pos.y + 0.2, z, vx: G.windVec.x * 1.5, vy: 0.5, vz: G.windVec.z * 1.5, max: 2.5, s0: 0.5, s1: 3, r: 0.95, g: 0.97, b: 1, a: 0.22 * W.wind, drag: 0.2 });
+    }
+    if (W.kind === 'Bufera di neve') {
+      const n = Math.min(G.quality === 0 ? 4 : 8, Math.ceil(dt * (G.quality === 0 ? 14 : 32)));
+      for (let i = 0; i < n; i++) {
+        const a = Math.random() * 6.28, rr = 1.5 + Math.random() * 24;
+        const x = camTarget.x + Math.cos(a) * rr, z = camTarget.z + Math.sin(a) * rr;
+        const along = 0.7 + Math.random() * 0.55;
+        G.smoke.emit({
+          x, y: heightAt(x, z) + 0.08 + Math.random() * 0.35, z,
+          vx: G.windVec.x * along, vy: 0.04 + Math.random() * 0.12, vz: G.windVec.z * along,
+          max: 1.4 + Math.random() * 1.3, s0: 1.1 + Math.random() * 0.8, s1: 2.6 + Math.random() * 1.6,
+          r: 0.94, g: 0.97, b: 1, a: 0.22 + Math.random() * 0.16, drag: 0.12, grav: 0.22,
+        });
+      }
     }
     // chimney smoke at the cabin
     shafts.update(camTarget, env.sunDir, env.sunCol, env.shaftI, camera.position, G.t, env.interiorI);
@@ -391,6 +422,7 @@ async function boot() {
     gu.uContrast.value = env.contrast; gu.uSat.value = env.sat; gu.uCold.value = env.cold;
     gu.uTilt.value = G.quality === 0 ? 0 : post.tilt;
     gu.uVig.value = post.vig; gu.uVigSoft.value = post.vigSoft;
+    gu.uStorm.value = W.kind === 'Bufera di neve' ? Math.min(1, Math.max(0.35, W.snow)) : 0;
     gu.uGrain.value = post.grain; gu.uGrainSize.value = post.grainSize;
     gu.uChroma.value = post.chroma; gu.uDistort.value = post.distort;
     gu.uSharp.value = post.sharp; gu.uFxaa.value = post.fxaa;

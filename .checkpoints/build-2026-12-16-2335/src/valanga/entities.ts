@@ -154,8 +154,13 @@ export interface Log { obj: THREE.Mesh; pos: THREE.Vector3; state: 'ground' | 'c
 export const logs: Log[] = [];
 let logGeo: THREE.BufferGeometry, logMat: THREE.Material[];
 export function makeLogMesh() {
-  if (!logGeo && propModels.log) {
-    logGeo = propModels.log.geo; logMat = [propMat('log', 0, true)!];
+  const prop = propModels.log;
+  if (prop) {
+    const mat = propMat('log', 0, true);
+    if (mat && logGeo !== prop.geo) {
+      logGeo = prop.geo;
+      logMat = [mat];
+    }
   }
   if (!logGeo) {
     logGeo = new THREE.CylinderGeometry(0.2, 0.23, 2.4, 10);

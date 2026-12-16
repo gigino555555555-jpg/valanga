@@ -266,6 +266,7 @@ export function rebuildWater() {
     g.computeBoundingSphere();
     const m = new THREE.Mesh(g, mat);
     m.receiveShadow = true; m.renderOrder = 2;
+    m.frustumCulled = false;
     group.add(m);
   }
 }

@@ -408,7 +408,8 @@ export function refreshTerrainThick(x0 = -1e9, z0 = -1e9, x1 = 1e9, z1 = 1e9) {
   a.needsUpdate = true;
 }
 export function makeTerrain() {
-  const segs = Math.min(720, Math.round(400 * Math.sqrt(MAPK)));
+  // one vertex per height cell, capped, so a mountain sculpted in the editor is already the mesh — nothing refines it later
+  const segs = Math.max(2, Math.min(N - 1, 1024));
   const geo = new THREE.PlaneGeometry(WORLD * 2, WORLD * 2, segs, segs);
   geo.rotateX(-Math.PI / 2);
   const p = geo.attributes.position as THREE.BufferAttribute;

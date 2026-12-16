@@ -7,8 +7,8 @@ import { inp } from './input';
 import { heightAt, waterDepth } from './terrain';
 import { makeFireMesh } from './models';
 import { fires } from './entities';
-import { huts, hutDist } from './build';
 import { blizzardLocksWeather } from './blizzard';
+import { shelterKeepsFire } from './shelter';
 
 const MAX = 2.4;
 const MIN = 0.8;
@@ -112,7 +112,6 @@ function spotProblem(x: number, z: number) {
   if (!hasCost()) return 'Ti mancano i materiali.';
   if (P.inCar || G.insideB) return 'Il falò si accende solo all\'aperto.';
   if (waterDepth(x, z) > 0.08) return 'Non sull\'acqua.';
-  if (huts.some((h) => hutDist(h, x, z) < 0.7)) return 'Accendi il fuoco fuori dalla baracca, vicino all\'ingresso.';
   if (fires.some((f) => Math.hypot(f.pos.x - x, f.pos.z - z) < 1.25)) return 'C\'è già un falò qui.';
   return '';
 }
@@ -141,7 +140,8 @@ export function updateFirePlace(click: 'left' | 'right' | null) {
     return { prompt: '', prompt2: '' };
   }
   if (click === 'left') {
-    if (blizzardLocksWeather()) notify('Non puoi accendere il falò durante la Bufera', 'bad');
+    const y = heightAt(s.x, s.z);
+    if (blizzardLocksWeather() && !shelterKeepsFire(s.x, y, s.z)) notify('Non puoi accendere il falò durante la Bufera', 'bad');
     else if (why) notify(why, 'bad');
     else if (onLight) {
       const light = onLight;
