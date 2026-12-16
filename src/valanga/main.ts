@@ -44,7 +44,7 @@ import { updateBars } from './bars';
 import { updateCook } from './cook';
 import { initInput, inp, escOwner } from './input';
 import { sfx } from './audio';
-import { makeSnowLayer, updateSnowLayer, trailAt } from './snowlayer';
+import { makeSnowLayer, updateSnowLayer, trailAt, focusSnow } from './snowlayer';
 
 function gameHost() {
   const el = document.getElementById('game');
@@ -138,11 +138,17 @@ async function boot() {
   await paint();
   buildHeights();
   await rag;
-  initSculptBoot();
+  setLoading(0.56);
+  await paint();
+  await initSculptBoot((f) => setLoading(0.56 + f * 0.04));
+  setLoading(0.61);
+  await paint();
   initRoadMask();
   initSnowPaint();
   scene.add(makeTerrain());
   scene.add(makeRiver());
+  setLoading(0.64);
+  await paint();
   initWalls(scene);
   initGates(scene);
   initShelters(scene);
@@ -151,10 +157,11 @@ async function boot() {
   initWater(scene);
   initBlood(scene);
   makeSnowLayer(scene);
-  setLoading(0.58);
+  focusSnow(level.spawn?.x ?? POI.start.x, level.spawn?.z ?? POI.start.z);
+  setLoading(0.68);
   await paint();
   await loadProps();
-  setLoading(0.64);
+  setLoading(0.72);
   await paint();
   buildVegetation(scene);
   updateTreeLod();

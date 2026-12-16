@@ -120,13 +120,23 @@ export function computeWater() {
   recordPonds();
 }
 
-/** at boot, right after the heights */
-export function initSculptBoot() {
+/** at boot, right after the heights. Yields so the loading bar can paint while the strokes are replayed. */
+export async function initSculptBoot(onProgress?: (f: number) => void) {
   initSculpt();
   const { WORLD } = grid();
-  for (const st of level.sculpt) for (let k = 0; k < st.p.length; k += 2) dab(st, st.p[k], st.p[k + 1]);
-  if (level.sculpt.length) bake({ x0: -WORLD, z0: -WORLD, x1: WORLD, z1: WORLD });
+  const strokes = level.sculpt;
+  const n = Math.max(1, strokes.length);
+  for (let i = 0; i < strokes.length; i++) {
+    const st = strokes[i];
+    for (let k = 0; k < st.p.length; k += 2) dab(st, st.p[k], st.p[k + 1]);
+    if ((i & 3) === 3) {
+      onProgress?.(i / n);
+      await new Promise((r) => requestAnimationFrame(r));
+    }
+  }
+  if (strokes.length) bake({ x0: -WORLD, z0: -WORLD, x1: WORLD, z1: WORLD });
   computeWater();
+  onProgress?.(1);
 }
 
 // ---- keeping the world on the ground while sculpting
