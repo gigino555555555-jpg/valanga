@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import { G, notify } from './state';
 import { level, defaultHut, type HutBlueprint, type HutPose, type HutShelterLocal, type HutAnchor } from './leveldata';
 import { heightAt, waterDepth } from './terrain';
+import { surfaceY } from './snowlayer';
 import { logs, makeLogMesh, type Log } from './entities';
 import { addBox, type Box } from './collide';
 import { P } from './player';
@@ -100,8 +101,38 @@ function blocks(p: HutPose) {
   return p.y < WALL_Y;
 }
 
-function cloneMats(src: THREE.Material | THREE.Material[]) {
-  return (Array.isArray(src) ? src : [src]).map((m) => m.clone());
+function cloneLogMat(src: THREE.Material | THREE.Material[]): THREE.Material | THREE.Material[] {
+  const list = (Array.isArray(src) ? src : [src]).map((m) => {
+    const s = m as THREE.MeshStandardMaterial;
+    if (!s.isMeshStandardMaterial) {
+      const c = m.clone();
+      c.side = THREE.DoubleSide;
+      c.clippingPlanes = null;
+      return c;
+    }
+    // Fresh material sharing the chopped-log textures. clone() can keep a
+    // program that then draws nothing once it is stored as a one-element array.
+    const c = new THREE.MeshStandardMaterial({
+      map: s.map,
+      normalMap: s.normalMap,
+      roughnessMap: s.roughnessMap,
+      metalnessMap: s.metalnessMap,
+      aoMap: s.aoMap,
+      color: s.color ? s.color.clone() : new THREE.Color(0xffffff),
+      roughness: 1,
+      metalness: 0,
+      side: THREE.DoubleSide,
+      fog: true,
+    });
+    c.clippingPlanes = null;
+    c.transparent = false;
+    c.opacity = 1;
+    c.depthWrite = true;
+    return c;
+  });
+  // The chopped-tree GLB is one material and its geometry has no groups.
+  // An array of materials then draws nothing: the gizmo stays, the log does not.
+  return list.length === 1 ? list[0] : list;
 }
 function dropMats(mesh: THREE.Mesh) {
   const ms = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
@@ -115,9 +146,11 @@ function applyPose(obj: THREE.Object3D, p: HutPose) {
 }
 function freshLog() {
   const mesh = makeLogMesh();
-  mesh.material = cloneMats(mesh.material);
+  mesh.material = cloneLogMat(mesh.material);
   mesh.castShadow = true;
   mesh.receiveShadow = true;
+  mesh.frustumCulled = false;
+  mesh.visible = true;
   return mesh;
 }
 function ghostMat(strong: boolean) {
@@ -540,6 +573,7 @@ function boxVolume(key: string, pose: { x: number; y: number; z: number; rx: num
   if (!anchor) return;
   const g = new THREE.Group();
   g.userData.hutKey = key;
+  g.frustumCulled = false;
   g.position.set(pose.x, pose.y, pose.z);
   g.rotation.order = 'YXZ';
   g.rotation.set(pose.rx, pose.ry, pose.rz);
@@ -572,10 +606,15 @@ export function showHutEditor(x: number, z: number) {
   if (anchor.parent !== scene()) scene()!.add(anchor);
   editOn = true;
   anchor.visible = true;
-  anchor.position.set(x, heightAt(x, z), z);
+  anchor.position.set(x, surfaceY(x, z), z);
   anchor.rotation.set(0, 0, 0);
   anchor.scale.set(1, 1, 1);
   return rebuildEdit();
+}
+/** Keep the blueprint under the editor camera. World position is not saved. */
+export function placeHutPreview(x: number, z: number) {
+  if (!anchor || !editOn) return;
+  anchor.position.set(x, surfaceY(x, z), z);
 }
 export function hideHutEditor() {
   editOn = false;
@@ -699,4 +738,77 @@ export function toggleHutBench() {
 export function hutShelter() { return ensureHut().shelter; }
 export function patchHutShelter(p: Partial<HutShelterLocal>) {
   Object.assign(ensureHut().shelter, p);
+}
+
+export interface HutTune {
+  kind: 'log' | 'shelter' | 'bench';
+  x: number; y: number; z: number;
+  rx: number; ry: number; rz: number;
+  sx: number; sy: number; sz: number;
+}
+function deg(r: number) { return THREE.MathUtils.radToDeg(r); }
+function lim(v: number, a: number, b: number) { return Math.min(b, Math.max(a, v)); }
+function liveAt(key: string): THREE.Object3D | null {
+  if (!anchor) return null;
+  let found: THREE.Object3D | null = null;
+  anchor.traverse((o) => { if (!found && o.userData.hutKey === key) found = o; });
+  return found;
+}
+/** Local pose of the selected baracca piece, degrees for rotation. Shelter scale is width / height / depth. */
+export function hutTune(): HutTune | null {
+  if (!editOn) return null;
+  const bp = ensureHut();
+  if (editKey === 'shelter') {
+    const s = bp.shelter;
+    return { kind: 'shelter', x: s.x, y: s.y, z: s.z, rx: deg(s.rx || 0), ry: deg(s.yaw || 0), rz: deg(s.rz || 0), sx: s.w, sy: s.h, sz: s.d };
+  }
+  if (editKey === 'bench' && bp.bench) {
+    const b = bp.bench;
+    return { kind: 'bench', x: b.x, y: b.y, z: b.z, rx: 0, ry: deg(b.ry), rz: 0, sx: 1.2, sy: 0.85, sz: 0.6 };
+  }
+  const pose = poseOf(editKey);
+  if (!pose) return null;
+  return { kind: 'log', x: pose.x, y: pose.y, z: pose.z, rx: deg(pose.rx), ry: deg(pose.ry), rz: deg(pose.rz), sx: pose.sx, sy: pose.sy, sz: pose.sz };
+}
+/** Write one slider (px…sz) into the blueprint and the live gizmo object. Does not rebuild the preview. */
+export function tuneHut(k: string, v: number) {
+  if (!isFinite(v)) return;
+  const rad = (d: number) => THREE.MathUtils.degToRad(lim(d, -180, 180));
+  if (editKey === 'shelter') {
+    const s = ensureHut().shelter;
+    if (k === 'px') s.x = lim(v, -40, 40);
+    else if (k === 'py') s.y = lim(v, -40, 40);
+    else if (k === 'pz') s.z = lim(v, -40, 40);
+    else if (k === 'rx') s.rx = rad(v);
+    else if (k === 'ry') s.yaw = rad(v);
+    else if (k === 'rz') s.rz = rad(v);
+    else if (k === 'sx') s.w = lim(Math.abs(v), 0.4, 40);
+    else if (k === 'sy') s.h = lim(Math.abs(v), 0.4, 20);
+    else if (k === 'sz') s.d = lim(Math.abs(v), 0.4, 40);
+    else return;
+    const obj = liveAt('shelter');
+    if (!obj) return;
+    obj.position.set(s.x, s.y, s.z);
+    obj.rotation.order = 'YXZ';
+    obj.rotation.set(s.rx || 0, s.yaw || 0, s.rz || 0);
+    obj.scale.set(s.w, s.h, s.d);
+    obj.updateMatrix();
+    return;
+  }
+  const pose = poseOf(editKey);
+  if (!pose) return;
+  if (k === 'px') pose.x = lim(v, -40, 40);
+  else if (k === 'py') pose.y = lim(v, -40, 40);
+  else if (k === 'pz') pose.z = lim(v, -40, 40);
+  else if (k === 'rx') pose.rx = rad(v);
+  else if (k === 'ry') pose.ry = rad(v);
+  else if (k === 'rz') pose.rz = rad(v);
+  else if (k === 'sx') pose.sx = lim(Math.abs(v), 0.05, 8);
+  else if (k === 'sy') pose.sy = lim(Math.abs(v), 0.05, 8);
+  else if (k === 'sz') pose.sz = lim(Math.abs(v), 0.05, 8);
+  else return;
+  const obj = liveAt(editKey);
+  if (!obj) return;
+  applyPose(obj, pose);
+  obj.updateMatrix();
 }

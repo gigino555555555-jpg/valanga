@@ -11,7 +11,7 @@ import { repaintMinimap } from './minimap';
 import { addWall, removeWall, syncWall, wallAxes } from './rockwall';
 import { addGate, removeGate, syncGate, setGateEditor, gateObject } from './gate';
 import { addShelter, removeShelter, syncShelter, setShelterEditor, shelterObject } from './shelter';
-import { showHutEditor, hideHutEditor, applyHutGizmo, hutUnderRay, selectHut, hutRows, hutSelection, addHutSlot, removeHutSelection, toggleHutBench, hutShelter, patchHutShelter, editObject, hutEditorOn } from './shack';
+import { showHutEditor, hideHutEditor, applyHutGizmo, hutUnderRay, selectHut, hutRows, hutSelection, addHutSlot, removeHutSelection, toggleHutBench, hutShelter, patchHutShelter, editObject, hutEditorOn, hutTune, tuneHut, placeHutPreview } from './shack';
 import { beginSculpt, extendSculpt, endSculpt, undoSculpt, clearSculpt, SHAPES, onSculptChanged, brushOutline } from './terraform';
 import { beginCave, extendCave, endCave, undoCave, clearCaves, caveFace, caveCount } from './caves';
 import { beginSnow, extendSnow, endSnow, undoSnow, clearSnow, snowOutline, snowStrokeNow, SNOW_SHAPES } from './snowpaint';
@@ -789,7 +789,7 @@ export function initEditor(scene: THREE.Scene, cam: THREE.PerspectiveCamera, can
     const obj = tc.object;
     if (bedOn && bedGhost && obj === bedGhost) { onBedMoved(); return; }
     if (vehicleEditing && obj === car.obj) { onVehicleMoved(); return; }
-    if (applyHutGizmo(obj)) { markDirty(); return; }
+    if (applyHutGizmo(obj)) { markDirty(); fillHutTf(); return; }
     if (packGizmo && P.pack && obj === P.pack) { onPackMoved(); return; }
     const w = fitWeapon();
     // a crate (or anything else on the map) is the proxy. Never treat the player body as the weapon.
@@ -1300,6 +1300,7 @@ function select(it: Item | null) {
   (root.querySelector('#dz-selnote') as HTMLElement).textContent = it?.note ?? '';
   fillSel();
   fillRole();
+  if (it?.kind === 'shelter') (root.querySelector('#dz-sel') as HTMLElement | null)?.scrollIntoView({ block: 'nearest' });
   if (wallTool) renderWallList();
   if (deckTool) renderDeckList();
   renderWorldList();
@@ -1442,6 +1443,7 @@ function renderHutPanel() {
   show('#dz-htemp-row', !!sh.tempOn);
   show('#dz-hstam-row', !!sh.stamOn);
   show('#dz-hhp-row', !!sh.hpOn);
+  fillHutTf();
   const hasBench = hutRows().some((r) => r.key === 'bench');
   const benchBtn = root.querySelector('#dz-hutbench') as HTMLButtonElement | null;
   if (benchBtn) benchBtn.textContent = hasBench ? 'Rimuovi banco' : '+ Segnaposto banco';
@@ -1457,18 +1459,61 @@ function renderHutPanel() {
     renderHutPanel();
   }));
 }
+function fillHutTf() {
+  const box = root?.querySelector('#dz-hut-tf') as HTMLElement | null;
+  if (!box || !root) return;
+  const t = hutTune();
+  const show = !!t && (t.kind === 'log' || t.kind === 'shelter');
+  box.style.display = show ? '' : 'none';
+  if (!t || !show) return;
+  const cap = root.querySelector('#dz-hut-tfcap');
+  if (cap) {
+    const row = hutRows().find((r) => r.key === hutSelection());
+    cap.textContent = t.kind === 'shelter'
+      ? 'Zona Riparo della baracca — posizione, rotazione e dimensioni, in spazio locale. Non è la zona della mappa.'
+      : `${row?.label ?? 'Tronco'} — lo stesso tronco che esce dall'albero. Posizione, rotazione e scala in spazio locale.`;
+  }
+  const scaleName: Record<string, string> = t.kind === 'shelter'
+    ? { sx: 'Larghezza (m)', sy: 'Altezza (m)', sz: 'Profondità (m)' }
+    : { sx: 'Scala X', sy: 'Scala Y', sz: 'Scala Z' };
+  const uniRow = root.querySelector('#dz-hut-unirow') as HTMLElement | null;
+  if (uniRow) uniRow.style.display = t.kind === 'log' ? '' : 'none';
+  const vals: Record<string, number> = { px: t.x, py: t.y, pz: t.z, rx: t.rx, ry: t.ry, rz: t.rz, sx: t.sx, sy: t.sy, sz: t.sz };
+  box.querySelectorAll<HTMLInputElement>('input').forEach((i) => {
+    const k = i.dataset.k ?? i.dataset.n ?? '';
+    const lab = i.closest('label')?.querySelector('span');
+    if (lab && scaleName[k]) lab.textContent = scaleName[k];
+    if (k === 'sx' || k === 'sy' || k === 'sz') {
+      if (t.kind === 'shelter') {
+        i.min = '0.4';
+        i.max = k === 'sy' ? '20' : '40';
+      } else {
+        i.min = '0.05';
+        i.max = '8';
+      }
+    }
+    if (document.activeElement === i) return;
+    const n = vals[k];
+    if (n === undefined) return;
+    i.value = (Math.round(n * 100) / 100).toString();
+  });
+}
 function enterHutTab() {
   leavePackEdit();
   leaveRifleEdit();
   leaveVehicleEdit();
   tc.space = 'local';
+  dbg.dist = 8;
+  dbg.pitch = 0.78;
+  if (P?.obj) P.obj.visible = false;
   const obj = showHutEditor(dbg.target.x, dbg.target.z);
   attachHut(obj);
   renderHutPanel();
-  status('Baracca: 1 sposta, 2 ruota, 3 scala. Salva il mondo tiene il progetto.');
+  status('Baracca: 1 sposta, 2 ruota, 3 scala. Le barre valgono per il tronco scelto e per la Zona Riparo.');
 }
 function leaveHutTab() {
   hideHutEditor();
+  if (P?.obj) P.obj.visible = true;
   const obj = tc.object as THREE.Object3D | null;
   if (obj?.userData?.hutKey) tc.detach();
   tc.space = 'world';
@@ -1633,6 +1678,7 @@ export function updateEditor(dt: number) {
   if (keys.has('KeyE') && !mapPlace()) dbg.yaw -= dt * 1.4;
   dbg.target.y += (heightAt(dbg.target.x, dbg.target.z) + 1 - dbg.target.y) * Math.min(1, dt * 6);
   if (mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy') stepRifleEditor(dt);
+  if (mainTab === 'baracca' && !tc.dragging) placeHutPreview(dbg.target.x, dbg.target.z);
   const D = dbg.dist;
   camera.position.set(dbg.target.x + Math.cos(dbg.pitch) * D * Math.sin(dbg.yaw), dbg.target.y + Math.sin(dbg.pitch) * D, dbg.target.z + Math.cos(dbg.pitch) * D * Math.cos(dbg.yaw));
   camera.lookAt(dbg.target);
@@ -2281,10 +2327,16 @@ function buildUI() {
         <div id="dz-slist"></div>
       </section>
       <section data-p="baracca" style="display:none">
-        <div class="dz-help">Il progetto è in spazio locale, attorno a (0,0,0): in partita quel punto è dove il player fissa la zona. Slot 1 sono i 4 tronchi d'angolo. 1 sposta, 2 ruota, 3 scala. Si salva con Salva il mondo.</div>
+        <div class="dz-help">Il progetto è in spazio locale: in partita l'origine è dove fissi la zona. I tronchi sono gli stessi che escono dall'albero, quelli che trascini e carichi sul fuoristrada. Slot 1 sono i 4 tronchi d'angolo. Seleziona uno slot o la Zona Riparo: sotto compaiono le barre di posizione, rotazione e scala. Si salva con Salva il mondo.</div>
         <div class="dz-mode dz-btns"><button id="dz-hut-mv" class="on">Sposta (1)</button><button id="dz-hut-rot">Ruota (2)</button><button id="dz-hut-sc">Scala (3)</button></div>
         <div class="dz-btns"><button id="dz-hutadd" class="main">+ Aggiungi Slot Tronco</button><button id="dz-hutdel" class="warn">Rimuovi selezione</button><button id="dz-hutbench">+ Segnaposto banco</button></div>
-        <div class="dz-help">La Zona Riparo qui sotto vale solo per la baracca finita. Di default protegge dalla bufera e, in partita, la dispersione di calore scende al 35% rispetto all'aperto. Il banco è un segnaposto, non si usa ancora.</div>
+        <div id="dz-hut-tf" style="display:none;position:sticky;top:0;z-index:3;background:rgba(10,14,20,.97);padding:4px 0 6px;border-bottom:1px solid rgba(255,255,255,.14)">
+          <div class="dz-help" id="dz-hut-tfcap"></div>
+          <div id="dz-hut-tfrows"></div>
+          <label class="dz-row" id="dz-hut-unirow"><span>Scala uniforme</span><input type="checkbox" id="dz-hut-uni" checked></label>
+        </div>
+        <div id="dz-hutlist"></div>
+        <div class="dz-help">La Zona Riparo vale solo per la baracca finita. Di default protegge dalla bufera e, in partita, la dispersione di calore scende al 35% rispetto all'aperto. Il banco è un segnaposto, non si usa ancora.</div>
         <label class="dz-check"><input type="checkbox" id="dz-hstorm" checked> Protegge dalla Bufera</label>
         <label class="dz-check"><input type="checkbox" id="dz-htemp-on"> Modifica Temperatura Corporea</label>
         <label class="dz-row" id="dz-htemp-row" style="display:none"><span>variazione al secondo</span><input type="range" id="dz-htemp" min="-0.5" max="0.5" step="0.01" value="0"><input type="number" id="dz-htempn" min="-0.5" max="0.5" step="0.01" value="0"></label>
@@ -2292,7 +2344,6 @@ function buildUI() {
         <label class="dz-row" id="dz-hstam-row" style="display:none"><span>variazione al secondo</span><input type="range" id="dz-hstam" min="-0.5" max="0.5" step="0.01" value="0"><input type="number" id="dz-hstamn" min="-0.5" max="0.5" step="0.01" value="0"></label>
         <label class="dz-check"><input type="checkbox" id="dz-hhp-on"> Modifica Salute</label>
         <label class="dz-row" id="dz-hhp-row" style="display:none"><span>variazione al secondo</span><input type="range" id="dz-hhp" min="-0.5" max="0.5" step="0.01" value="0"><input type="number" id="dz-hhpn" min="-0.5" max="0.5" step="0.01" value="0"></label>
-        <div id="dz-hutlist"></div>
       </section>
       <section data-p="ents" style="display:none">
         <div class="dz-help">Ogni cosa compare al centro della visuale: poi la sposti, la giri e la scali col gizmo. Clic sul palo colorato o sul nome per sceglierla. I segni colorati si vedono solo nell'editor.</div>
@@ -2625,6 +2676,35 @@ function buildUI() {
     applyProxy();
   };
   tf.querySelectorAll<HTMLInputElement>('input').forEach((inp2) => { inp2.oninput = () => onTf(inp2.dataset.k ?? inp2.dataset.n ?? '', parseFloat(inp2.value)); });
+  const htf = q('#dz-hut-tfrows');
+  const HT: [string, string, number, number, number][] = [
+    ['px', 'Posizione X', -40, 40, 0.02], ['py', 'Posizione Y (altezza)', -40, 40, 0.02], ['pz', 'Posizione Z', -40, 40, 0.02],
+    ['rx', 'Rotazione X (°)', -180, 180, 0.5], ['ry', 'Rotazione Y (°)', -180, 180, 0.5], ['rz', 'Rotazione Z (°)', -180, 180, 0.5],
+    ['sx', 'Scala X', 0.05, 8, 0.01], ['sy', 'Scala Y', 0.05, 8, 0.01], ['sz', 'Scala Z', 0.05, 8, 0.01],
+  ];
+  htf.innerHTML = HT.map(([k, l, a, b, st]) => row(l, `<input type="range" data-k="${k}" min="${a}" max="${b}" step="${st}"><input type="number" data-n="${k}" min="${a}" max="${b}" step="${st}">`)).join('');
+  q('#dz-hut-tf').querySelectorAll<HTMLInputElement>('input').forEach((inp2) => {
+    inp2.oninput = () => {
+      const k = inp2.dataset.k ?? inp2.dataset.n ?? '';
+      const v = parseFloat(inp2.value);
+      if (!k || !isFinite(v)) return;
+      tuneHut(k, v);
+      const uni = (q<HTMLInputElement>('#dz-hut-uni')).checked;
+      if (uni && (k === 'sx' || k === 'sy' || k === 'sz') && hutTune()?.kind === 'log') {
+        for (const ax of ['sx', 'sy', 'sz']) if (ax !== k) tuneHut(ax, Math.abs(v));
+      }
+      const shown = hutTune();
+      if (!shown) return;
+      const map: Record<string, number> = { px: shown.x, py: shown.y, pz: shown.z, rx: shown.rx, ry: shown.ry, rz: shown.rz, sx: shown.sx, sy: shown.sy, sz: shown.sz };
+      const keys = uni && shown.kind === 'log' && (k === 'sx' || k === 'sy' || k === 'sz') ? ['sx', 'sy', 'sz'] : [k];
+      for (const key of keys) {
+        q('#dz-hut-tf').querySelectorAll<HTMLInputElement>(`input[data-k="${key}"],input[data-n="${key}"]`).forEach((o) => {
+          if (o !== inp2) o.value = (Math.round(map[key] * 100) / 100).toString();
+        });
+      }
+      markDirty();
+    };
+  });
   // light
   const hour = q<HTMLInputElement>('#dz-hour');
   hour.oninput = () => { dbg.hour = parseFloat(hour.value); q('#dz-hourv').textContent = hhmm(dbg.hour); };
