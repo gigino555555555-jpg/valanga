@@ -363,8 +363,13 @@ async function boot() {
     snow.mat.uniforms.uFocus.value = camera.position.distanceTo(camTarget);
     snow.mat.uniforms.uScale.value = renderer.domElement.height * 0.9;
     snow.mat.uniforms.uCol.value.setScalar(0.55 + env.light * 0.45);
-    snow.mat.uniforms.uAlpha.value = 0.75;
-    snow.geo.setDrawRange(0, Math.floor((G.quality === 0 ? 4000 : snow.N) * Math.min(1, 0.04 + W.snow)));
+    const flake = W.kind === 'Sereno' ? 0
+      : W.kind === 'Nevicata leggera' ? 0.14 * Math.min(1, W.snow / 0.45)
+      : W.kind === 'Vento gelido' ? 0.46
+      : W.kind === 'Bufera di neve' ? Math.min(1, Math.max(W.snow, 0.35))
+      : Math.min(0.08, W.snow);
+    snow.mat.uniforms.uAlpha.value = W.kind === 'Bufera di neve' ? 0.92 : W.kind === 'Vento gelido' ? 0.78 : 0.62;
+    snow.geo.setDrawRange(0, Math.floor((G.quality === 0 ? 4000 : snow.N) * flake));
     G.tracks.real.value += dt;
     G.tracks.clock.value += dt * (0.25 + W.snow * 1.6 + W.wind * 0.9);
     const lit = new THREE.Color().copy(env.hemi.color).multiplyScalar(env.hemi.intensity * 0.8).lerp(new THREE.Color(1, 1, 1), 0.15);
@@ -375,6 +380,20 @@ async function boot() {
       const a = Math.random() * 6.28, rr = 4 + Math.random() * 18;
       const x = camTarget.x + Math.cos(a) * rr, z = camTarget.z + Math.sin(a) * rr;
       G.smoke.emit({ x, y: P.pos.y + 0.2, z, vx: G.windVec.x * 1.5, vy: 0.5, vz: G.windVec.z * 1.5, max: 2.5, s0: 0.5, s1: 3, r: 0.95, g: 0.97, b: 1, a: 0.22 * W.wind, drag: 0.2 });
+    }
+    if (W.kind === 'Bufera di neve') {
+      const n = Math.min(G.quality === 0 ? 4 : 8, Math.ceil(dt * (G.quality === 0 ? 14 : 32)));
+      for (let i = 0; i < n; i++) {
+        const a = Math.random() * 6.28, rr = 1.5 + Math.random() * 24;
+        const x = camTarget.x + Math.cos(a) * rr, z = camTarget.z + Math.sin(a) * rr;
+        const along = 0.7 + Math.random() * 0.55;
+        G.smoke.emit({
+          x, y: heightAt(x, z) + 0.08 + Math.random() * 0.35, z,
+          vx: G.windVec.x * along, vy: 0.04 + Math.random() * 0.12, vz: G.windVec.z * along,
+          max: 1.4 + Math.random() * 1.3, s0: 1.1 + Math.random() * 0.8, s1: 2.6 + Math.random() * 1.6,
+          r: 0.94, g: 0.97, b: 1, a: 0.22 + Math.random() * 0.16, drag: 0.12, grav: 0.22,
+        });
+      }
     }
     // chimney smoke at the cabin
     shafts.update(camTarget, env.sunDir, env.sunCol, env.shaftI, camera.position, G.t, env.interiorI);
@@ -392,6 +411,7 @@ async function boot() {
     gu.uContrast.value = env.contrast; gu.uSat.value = env.sat; gu.uCold.value = env.cold;
     gu.uTilt.value = G.quality === 0 ? 0 : post.tilt;
     gu.uVig.value = post.vig; gu.uVigSoft.value = post.vigSoft;
+    gu.uStorm.value = W.kind === 'Bufera di neve' ? Math.min(1, Math.max(0.35, W.snow)) : 0;
     gu.uGrain.value = post.grain; gu.uGrainSize.value = post.grainSize;
     gu.uChroma.value = post.chroma; gu.uDistort.value = post.distort;
     gu.uSharp.value = post.sharp; gu.uFxaa.value = post.fxaa;

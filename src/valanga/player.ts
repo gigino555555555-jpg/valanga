@@ -2012,10 +2012,9 @@ export function updatePlayer(dt) {
 		P.accel += ((P.speed - P.prevSpeed) / Math.max(dt, .001) - P.accel) * Math.min(1, dt * 6);
 		P.prevSpeed = P.speed;
 		if (sprint && P.speed > 3.5) {
-			st.stamina = Math.max(0, st.stamina - dt * (14 + Math.min(eff, .5) * 20));
+			st.stamina = Math.max(0, st.stamina - dt * sprintStamina(eff));
 			P.noise = 1;
-		}
-		if (P.speed > .4 && eff > .12) st.stamina = Math.max(0, st.stamina - dt * Math.min(eff, .45) * (P.carrying ? 22 : 14));
+		} else if (P.speed > .4 && eff > .12) st.stamina = Math.max(0, st.stamina - dt * Math.min(eff, .45) * (P.carrying ? 22 : 14));
 		let vx = Math.sin(P.heading) * P.speed, vz = Math.cos(P.heading) * P.speed;
 		if (P.lungeT > 0) {
 			P.lungeT = Math.max(0, P.lungeT - dt);
@@ -2453,6 +2452,13 @@ export function updatePlayer(dt) {
 	const night = G.hour > 20 || G.hour < 6;
 	setLights(P.inCar && car.running, night ? 1 : 0, G.weather.fog);
 	if (!P.inCar && climbMode() === "ground") bodyLayer(dt);
+}
+/** percent of the stamina bar spent per second while sprinting. eff is metres of snow ahead. */
+function sprintStamina(eff: number) {
+	if (eff <= 0.05) return 5;
+	if (eff <= 0.24) return 15;
+	if (eff <= 0.42) return 30;
+	return 40;
 }
 /** procedural weight on top of the clips: lean into acceleration and turns, slump and sway when exhausted */
 function bodyLayer(dt) {

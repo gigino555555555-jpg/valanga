@@ -175,6 +175,7 @@ export function updateEnv(dt: number, center: THREE.Vector3) {
   const fc = env.fogCol.copy(L.fogCol).lerp(tmpC2.copy(STORM_NIGHT).lerp(FOG_STORM, dayness), W.snow * W.snow * 0.85);
   env.fog.color.copy(fc);
   env.fog.density = L.fogDen + W.fog * 0.017 + W.snow * 0.006;
+  if (W.kind === 'Nebbia fitta') env.fog.density *= 1.1;
   if (G.scene.background instanceof THREE.Color) G.scene.background.copy(fc);
   // god rays strongest when the sun is low and there is haze
   env.shaftI = L.shafts * dayness * (0.45 + W.fog * 0.6) * (1 - W.snow * 0.6);
