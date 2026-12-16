@@ -333,15 +333,18 @@ async function boot() {
     updateSnowLayer(dt, dbg.on ? dbg.target.x : P.pos.x, dbg.on ? dbg.target.z : P.pos.z, 0.004 + G.weather.snow * 0.02 + G.weather.wind * 0.006);
     // camera
     const closeCam = started && !dbg.on && (buildingZoom || shelterZoomNow());
-    const camZ = !started ? 30 : closeCam ? 10 : dbg.on ? zoom : 36;
+    const shot = level.cam;
+    const camZ = !started ? 30 : closeCam ? 10 : dbg.on ? zoom : shot.dist;
     zoom += (camZ - zoom) * Math.min(1, rdt * 2.5);
     const lead = P.inCar ? new THREE.Vector3(Math.sin(car.heading), 0, Math.cos(car.heading)).multiplyScalar(car.speed * 0.45) : new THREE.Vector3(Math.sin(P.heading), 0, Math.cos(P.heading)).multiplyScalar(P.speed * 0.35);
     const want = new THREE.Vector3().copy(P.pos).add(lead);
     want.y = P.pos.y + 1;
     if (!started) { const a = G.t * 0.05; const sx = level.spawn?.x ?? POI.start.x, sz = level.spawn?.z ?? POI.start.z; want.set(sx + Math.cos(a) * 6, P.pos.y + 1, sz - 10 + Math.sin(a) * 6); zoom = 30; }
     camTarget.lerp(want, Math.min(1, rdt * 4));
-    const pitch = THREE.MathUtils.degToRad(P.inCar ? 52 : 56), D = zoom;
-    camera.position.set(camTarget.x + Math.cos(pitch) * D * 0.7071, camTarget.y + Math.sin(pitch) * D, camTarget.z + Math.cos(pitch) * D * 0.7071);
+    const pitch = THREE.MathUtils.degToRad(started && !dbg.on ? shot.pitch : (P.inCar ? 52 : 56));
+    const yaw = started && !dbg.on ? THREE.MathUtils.degToRad(shot.yaw) : Math.PI / 4;
+    const D = zoom;
+    camera.position.set(camTarget.x + Math.cos(pitch) * D * Math.sin(yaw), camTarget.y + Math.sin(pitch) * D, camTarget.z + Math.cos(pitch) * D * Math.cos(yaw));
     if (G.shake > 0) { G.shake = Math.max(0, G.shake - rdt); camera.position.x += (Math.random() - 0.5) * G.shake * 0.6; camera.position.y += (Math.random() - 0.5) * G.shake * 0.6; }
     camera.lookAt(camTarget);
     if (G.wet > 0.04) {
