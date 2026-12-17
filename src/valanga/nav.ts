@@ -587,3 +587,141 @@ export function steerNav(kind: NavKind, ox: number, oz: number, nx: number, nz: 
   if (stepOk(kind, ox, oz, nx, nz, true)) return { x: nx, z: nz };
   return slideAlong(kind, ox, oz, step, true) ?? { x: ox, z: oz };
 }
+
+/** steps × cell size. 65535 means this cell cannot reach the player or a fire. */
+export const NAV_FAR = INF;
+
+/** true when any 0.5 m sample of the segment sits in a cell forbidden for this kind */
+export function navLineBlocked(kind: NavKind, x0: number, z0: number, x1: number, z1: number) {
+  if (nzCount === 0 || !flowBuilt) return false;
+  const bit = bitOf(kind);
+  const len = Math.hypot(x1 - x0, z1 - z0);
+  const n = Math.max(1, Math.ceil(len / 0.5));
+  for (let s = 0; s <= n; s++) {
+    const t = s / n;
+    if (mask[indexAt(x0 + (x1 - x0) * t, z0 + (z1 - z0) * t)] & bit) return true;
+  }
+  return false;
+}
+
+/** bilinear blend of the 8-direction field so the shore turn is not a hard 90° */
+function flowSample(kind: NavKind, x: number, z: number) {
+  if (nzCount === 0 || !flowBuilt) return { x: 0, z: 0, dist: INF };
+  const dist = kind === 'fauna' ? distF : distR;
+  const dirX = kind === 'fauna' ? dxF : dxR;
+  const dirZ = kind === 'fauna' ? dzF : dzR;
+  const cell = (WORLD * 2 || 1) / NAV;
+  const gx = (x + WORLD) / cell - 0.5;
+  const gz = (z + WORLD) / cell - 0.5;
+  const ix = Math.floor(gx), iz = Math.floor(gz);
+  const fx = gx - ix, fz = gz - iz;
+  const wts = [(1 - fx) * (1 - fz), fx * (1 - fz), (1 - fx) * fz, fx * fz];
+  const oxs = [0, 1, 0, 1];
+  const ozs = [0, 0, 1, 1];
+  let sx = 0, sz = 0, best = INF;
+  for (let k = 0; k < 4; k++) {
+    const w = wts[k];
+    if (w < 1e-6) continue;
+    const cx = ix + oxs[k], cz = iz + ozs[k];
+    if (cx < 0 || cz < 0 || cx >= NAV || cz >= NAV) continue;
+    const i = cz * NAV + cx;
+    const d = dist[i];
+    if (d < best) best = d;
+    if (d >= INF) continue;
+    const vx = dirX[i], vz = dirZ[i];
+    if (vx === 0 && vz === 0) continue;
+    sx += vx * w;
+    sz += vz * w;
+  }
+  if (best >= INF) return { x: 0, z: 0, dist: INF };
+  const len = Math.hypot(sx, sz);
+  if (len < 1e-5) return { x: 0, z: 0, dist: best };
+  return { x: sx / len, z: sz / len, dist: best };
+}
+
+export function navFlowAt(kind: NavKind, x: number, z: number) {
+  return flowSample(kind, x, z);
+}
+
+/**
+ * direct: the straight line stays out of forbidden cells.
+ * detour: follow the flow (x,z is a point 4 m along it).
+ * none: too far for the aggro gate, or no finite route under pathMax.
+ */
+export function navChase(
+  kind: NavKind, x: number, z: number, tx: number, tz: number,
+  opt?: { aggro?: number; pathMax?: number },
+) {
+  if (opt?.aggro != null && Math.hypot(tx - x, tz - z) > opt.aggro) return { mode: 'none' as const, x: tx, z: tz, dist: INF };
+  if (!navLineBlocked(kind, x, z, tx, tz)) return { mode: 'direct' as const, x: tx, z: tz, dist: 0 };
+  const flow = flowSample(kind, x, z);
+  const metres = flow.dist * ((WORLD * 2) / NAV);
+  if (flow.dist >= INF || (flow.x === 0 && flow.z === 0) || (opt?.pathMax != null && metres > opt.pathMax)) {
+    return { mode: 'none' as const, x: tx, z: tz, dist: flow.dist };
+  }
+  return { mode: 'detour' as const, x: x + flow.x * 4, z: z + flow.z * 4, dist: flow.dist };
+}
+
+/** F9 wolves: within aggro metres, and either a clear line or a walk of at most pathMax. */
+export function navMayChase(kind: NavKind, x: number, z: number, tx: number, tz: number, aggro = 14, pathMax = 28) {
+  if (Math.hypot(tx - x, tz - z) > aggro) return false;
+  return navChase(kind, x, z, tx, tz, { aggro, pathMax }).mode !== 'none';
+}
+
+/** tangent of a red edge that lowers the BFS distance. Never points back into the wall. */
+export function navShoreDir(kind: NavKind, x: number, z: number) {
+  if (nzCount === 0 || !flowBuilt) return null;
+  const bit = bitOf(kind);
+  const i = indexAt(x, z);
+  const dist = kind === 'fauna' ? distF : distR;
+  const d0 = dist[i];
+  if (d0 >= INF) return { x: 0, z: 0, dist: INF };
+  const ix = i % NAV, iz = (i / NAV) | 0;
+  let inx = 0, inz = 0, n = 0;
+  for (let k = 0; k < 4; k++) {
+    const jx = ix + D4[k][0], jz = iz + D4[k][1];
+    if (jx < 0 || jz < 0 || jx >= NAV || jz >= NAV) continue;
+    if ((mask[jz * NAV + jx] & bit) === 0) continue;
+    inx += D4[k][0];
+    inz += D4[k][1];
+    n++;
+  }
+  const step = 1.25;
+  const tryDir = (dx: number, dz: number) => {
+    const len = Math.hypot(dx, dz);
+    if (len < 1e-5) return null;
+    const sx = x + (dx / len) * step, sz = z + (dz / len) * step;
+    if (mask[indexAt(sx, sz)] & bit) return null;
+    const d1 = dist[indexAt(sx, sz)];
+    if (d1 >= d0 || d1 >= INF) return null;
+    return { x: dx / len, z: dz / len, dist: d1 };
+  };
+  if (n > 0) {
+    const a = tryDir(-inz, inx);
+    const b = tryDir(inz, -inx);
+    if (a && b) return a.dist <= b.dist ? a : b;
+    if (a) return a;
+    if (b) return b;
+  }
+  const flow = flowSample(kind, x, z);
+  if (flow.x === 0 && flow.z === 0) return null;
+  if (mask[indexAt(x + flow.x * step, z + flow.z * step)] & bit) return null;
+  return flow;
+}
+
+const redStuck = new WeakMap<object, { t: number; m: number }>();
+
+/** 0.4 s against a red edge with under 0.15 m of travel: slide, or give up when the field is infinite */
+export function navRedStuck(who: object, kind: NavKind, x: number, z: number, dt: number, moved: number, pressing: boolean) {
+  if (!pressing || nzCount === 0 || !flowBuilt) { redStuck.delete(who); return 'ok' as const; }
+  let s = redStuck.get(who);
+  if (!s) { s = { t: 0, m: 0 }; redStuck.set(who, s); }
+  s.t += dt;
+  s.m += moved;
+  if (s.m >= 0.15) { s.t = 0; s.m = 0; return 'ok' as const; }
+  if (s.t < 0.4) return 'ok' as const;
+  s.t = 0;
+  s.m = 0;
+  const dist = kind === 'fauna' ? distF : distR;
+  return dist[indexAt(x, z)] >= INF ? 'giveup' as const : 'slide' as const;
+}

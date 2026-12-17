@@ -340,6 +340,7 @@ function tickZone(L: Live, px: number, pz: number) {
       const t = kinds.length ? kinds[Math.floor(R() * kinds.length)] : 'rabbit';
       const a = spawnAnimal(t, pt.x, pt.z);
       a.tag = e.id; a.home.set(e.p[0], 0, e.p[2]);
+      if (t === 'wolf') a.zone = 1;
       s.unit = a;
     }
   }
@@ -349,7 +350,7 @@ function tickZone(L: Live, px: number, pz: number) {
 function spawnNear(what: string, n: number, cx: number, cz: number, px: number, pz: number) {
   const animal = what === 't:wolfpack' || what === 't:wolf' || what === 't:bear' || what === 't:boar' || what === 't:deer' || what === 't:rabbit';
   if (animal && faunaSuspended()) return;
-  if (what === 't:wolfpack') { for (let i = 0; i < Math.max(1, Math.round(n)); i++) spawnWolfPack(px, pz); return; }
+  if (what === 't:wolfpack') { for (let i = 0; i < Math.max(1, Math.round(n)); i++) spawnWolfPack(px, pz, null, true); return; }
   for (let i = 0; i < Math.max(1, Math.min(20, Math.round(n))); i++) {
     let pt: { x: number; z: number } | null = null;
     let rank = 0;
@@ -365,7 +366,7 @@ function spawnNear(what: string, n: number, cx: number, cz: number, px: number, 
     if (!pt) continue;
     const t = what.slice(2);
     if (t in WEAPON_NAMES) { const r = spawnRaider(pt.x, pt.z, { weapon: t as Weapon, ammo: 5, hostile: true }); r.state = 'chase'; r.timer = 20; }
-    else { const a = spawnAnimal(t as AType, pt.x, pt.z); if (t === 'wolf' || t === 'bear' || t === 'boar') { a.state = 'chase'; a.timer = 12; } }
+    else { const a = spawnAnimal(t as AType, pt.x, pt.z); if (t === 'wolf' || t === 'bear' || t === 'boar') { a.state = 'chase'; a.timer = 12; } if (t === 'wolf') a.zone = 1; }
   }
 }
 function fireTrigger(L: Live, px: number, pz: number) {
