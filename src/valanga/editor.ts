@@ -36,6 +36,7 @@ import { HOUSE_KINDS } from './houses';
 import { attachFoliageShadow } from './foliagewind';
 import { WEATHERS } from './env';
 import { mountNav, setNavEditor, refreshNavGround, paintNavDisc, commitNav, clearNavMask, prefillNavRed, navCounts } from './nav';
+import { agentSteer } from './steer';
 
 // ---------------------------------------------------------------- trees
 const _m = new THREE.Matrix4(), _p = new THREE.Vector3(), _q = new THREE.Quaternion(), _s = new THREE.Vector3(), _box = new THREE.Box3();
@@ -2984,6 +2985,7 @@ function buildUI() {
   // save
   const saveWorld = async () => {
     commitNav();
+    agentSteer.rebuild();
     commitPackFit();
     commitVehicle();
     rememberRifleGrip();

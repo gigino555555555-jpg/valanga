@@ -82,6 +82,19 @@ export function rampZone(x: number, z: number): 'road' | 'bank' | null {
 
 const _faceN = new THREE.Vector3();
 const _faceP = new THREE.Vector3();
+/** height of the walkable carriageway, or null off the road. Banks are not included. */
+export function rampCarriageY(x: number, z: number): number | null {
+  let y: number | null = null;
+  for (const r of level.ramps ?? []) {
+    const h = hitAt(r, x, z);
+    if (!h || h.kind !== 'road') continue;
+    const s = sample(r, x, z);
+    const roadY = r.ya + (r.yb - r.ya) * s.k;
+    if (y === null || roadY > y) y = roadY;
+  }
+  return y;
+}
+
 /** a blocked scarp, or a carriageway steeper than 38°. */
 export function rampClosed(x: number, z: number) {
   const zone = rampZone(x, z);

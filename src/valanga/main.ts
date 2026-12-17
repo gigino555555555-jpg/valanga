@@ -9,6 +9,7 @@ import { buildVegetation, buildStructures, buildings, trees, layers, updateTreeL
 import { initMinimap, updateMinimap } from './minimap';
 import { loadLevel, setBaked, level } from './leveldata';
 import { loadNav, tickNav } from './nav';
+import { agentSteer } from './steer';
 import { loadGear } from './gear';
 import { initProps, updateProps } from './custom';
 import { cutCam, buildingZoom } from './buildings';
@@ -215,6 +216,7 @@ async function boot() {
     G.mode = 'play';
     grade.uniforms.uWhite.value = 1;
     tesana.gameplay.levelStart({ levelId: 'valle', levelIndex: 0 });
+    agentSteer.rebuild();
   };
   setLoading(0.8);
   await loadAll((f) => setLoading(0.8 + f * 0.1));
@@ -222,6 +224,7 @@ async function boot() {
   populate();
   populateAnimals();
   initEnts(scene);
+  agentSteer.rebuild();
   treesInBox(null); // nothing stays in sculpted ponds or on raised rock
   refreshTerrainThick();
   makeCar(); setCarTrunk();

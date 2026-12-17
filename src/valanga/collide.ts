@@ -160,6 +160,18 @@ export function resolve(p: { x: number; z: number; y?: number }, r: number): boo
   }
   return hit;
 }
+/** every active collider once. Safe for a full obstacle rebuild. */
+export function forEachCol(fn: (c: Col) => void) {
+  const seen = new Set<Col>();
+  for (const list of grid.values()) {
+    for (const c of list) {
+      if (!c.active || seen.has(c)) continue;
+      seen.add(c);
+      fn(c);
+    }
+  }
+}
+
 /** segment blocked test (line of sight) against boxes only */
 export function blocked(ax: number, az: number, bx: number, bz: number) {
   const steps = Math.ceil(Math.hypot(bx - ax, bz - az) / 0.7);

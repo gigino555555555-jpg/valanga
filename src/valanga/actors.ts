@@ -1,13 +1,12 @@
 // @ts-nocheck
 import * as THREE from 'three';
 import { G, notify } from './state';
-import { heightAt, POI, PLAY, MAPK, normalAt, floorAt, snowThick, waterDepth } from './terrain';
-import { caveGround } from './caves';
-import { rampClosed } from './ramp';
-import { steerNav, navMaskOn, navSpawnRank, navOffCamera, navLineBlocked, navFlowAt, navChase, navMayChase, navShoreDir, navRedStuck, NAV_FAR } from './nav';
+import { heightAt, POI, PLAY, MAPK, normalAt, snowThick, waterDepth } from './terrain';
+import { navMaskOn, navSpawnRank, navOffCamera, navLineBlocked, navFlowAt, navChase, navMayChase, navShoreDir, navRedStuck, NAV_FAR } from './nav';
+import { agentSteer, settleAgentY, getWalkableSurfaceY } from './steer';
 import { applyFit, dominantClip, ENEMY_AXE_ANIMS, ENEMY_RIFLE_ANIMS } from './gear';
 import { spawnChar, gltfs, clips, Anim, findBone } from './models';
-import { resolve, blocked, query, moveCircle } from './collide';
+import { blocked, query, moveCircle } from './collide';
 import { bloodDrop, bloodPool } from './blood';
 import { angleDiff, clamp, mulberry32 } from './util';
 import { sfx } from './audio';
@@ -340,7 +339,7 @@ function wakeStorm(a) {
 	a.obj.visible = true;
 	a.pos.x = a.home.x;
 	a.pos.z = a.home.z;
-	a.pos.y = caveGround(a.pos.x, a.pos.z) ?? heightAt(a.pos.x, a.pos.z);
+	a.pos.y = getWalkableSurfaceY(a.pos.x, a.pos.z);
 	a.state = "idle";
 	a.timer = 2 + R() * 2;
 	a.speed = 0;
@@ -626,34 +625,20 @@ export function updateAnimals(dt, player) {
 		}
 		// run-over by the car
 		if (player.inCar && player.carSpeed > 6 && Math.hypot(player.carPos.x - a.pos.x, player.carPos.z - a.pos.z) < 2) damageAnimal(a, player.carSpeed * 8, player.carPos);
-		// steer
+		// steer — horizontal only; the shared controller owns Y and obstacle slide
 		const ddx = tx - a.pos.x, ddz = tz - a.pos.z;
 		if (want > 0 && Math.hypot(ddx, ddz) > .3) a.heading += angleDiff(a.heading, Math.atan2(ddx, ddz)) * Math.min(1, dt * (a.type === "rabbit" ? 8 : 4));
 		a.speed += (want - a.speed) * Math.min(1, dt * 3);
 		const px = a.pos.x, pz = a.pos.z;
-		a.pos.x += Math.sin(a.heading) * a.speed * dt;
-		a.pos.z += Math.cos(a.heading) * a.speed * dt;
-		const p = {
-			x: a.pos.x,
-			z: a.pos.z,
-			y: a.pos.y
-		};
-		if (resolve(p, .3 * c.scale)) {
-			a.heading += .6 * dt * 10 * (i % 2 ? 1 : -1);
-		}
-		if (rampClosed(p.x, p.z)) { p.x = px; p.z = pz; }
-		const rr = Math.hypot(p.x, p.z);
-		if (rr > PLAY) {
-			p.x *= PLAY / rr;
-			p.z *= PLAY / rr;
-			a.heading += Math.PI * dt;
-		}
-		{
-			const s = steerNav('fauna', px, pz, p.x, p.z);
-			p.x = s.x; p.z = s.z;
-		}
-		a.pos.x = p.x;
-		a.pos.z = p.z;
+		const radA = .3 * c.scale;
+		const stepped = agentSteer.step(a, {
+			kind: "fauna", heading: a.heading, wishSpeed: a.speed, dt, radius: radA, footOffset: 0,
+			pressing: want > .2, followFlow: navPress,
+		});
+		a.heading = stepped.heading;
+		if (Math.hypot(a.pos.x, a.pos.z) > PLAY - .05) a.heading += Math.PI * dt;
+		const travel = agentSteer.commit(a, "fauna", px, pz, dt, want > .2, radA);
+		if (travel.heading != null) a.heading = travel.heading;
 		const movedA = Math.hypot(a.pos.x - px, a.pos.z - pz);
 		const stuckA = navRedStuck(a, "fauna", a.pos.x, a.pos.z, dt, movedA, navPress && a.speed > 1);
 		if (stuckA === "giveup") {
@@ -671,24 +656,24 @@ export function updateAnimals(dt, player) {
 				}
 			}
 		}
-		const hop = a.type === "rabbit" && a.speed > .5 ? Math.abs(Math.sin(G.t * 12 + i)) * .25 : 0;
-		a.pos.y = (caveGround(a.pos.x, a.pos.z) ?? heightAt(a.pos.x, a.pos.z)) + hop;
+		const hop = a.type === "rabbit" && travel.actual > .5 ? Math.abs(Math.sin(G.t * 12 + i)) * .25 : 0;
+		settleAgentY(a.pos, dt, 0, hop, false);
 		if (storm && (offCamera(a) || dist > 96)) parkStorm(a);
 		a.obj.rotation.y = a.heading;
 		const n = normalAt(a.pos.x, a.pos.z);
-		a.obj.rotation.x = clamp(-(n.z * Math.cos(a.heading) + n.x * Math.sin(a.heading)) * .8, -.4, .4) * 0 + (a.type === "rabbit" && a.speed > .5 ? -Math.sin(G.t * 12 + i) * .2 : 0);
+		a.obj.rotation.x = clamp(-(n.z * Math.cos(a.heading) + n.x * Math.sin(a.heading)) * .8, -.4, .4) * 0 + (a.type === "rabbit" && travel.actual > .5 ? -Math.sin(G.t * 12 + i) * .2 : 0);
 		if (a.anim) {
-			if (a.speed > .15) {
-				const rate = a.speed / (c.base || 1);
+			if (!travel.idle && travel.actual > .15) {
+				const rate = travel.actual / (c.base || 1);
 				a.anim.play("Walk", .25, storm ? Math.min(2.4, Math.max(1.35, rate)) : Math.max(.6, rate));
 			} else a.anim.play("Idle", .3, 1);
 		}
 		// tracks
-		a.stepD += Math.hypot(a.pos.x - px, a.pos.z - pz);
+		a.stepD += movedA;
 		if (a.stepD > .7 * c.scale && dist < 50) {
 			a.stepD = 0;
 			stamp(a.pos.x, a.pos.z, .12 * c.scale + .05, .85);
-			if (a.speed > Math.max(1.8, (c.walk || 1) * 1.45) && snowThick(a.pos.x, a.pos.z) > .14) tossClumps(a.pos.x, a.pos.z, a.heading, 1, .65 + Math.min(.5, a.speed / 5), Math.random() < .5 ? 1 : -1);
+			if (travel.actual > Math.max(1.8, (c.walk || 1) * 1.45) && snowThick(a.pos.x, a.pos.z) > .14) tossClumps(a.pos.x, a.pos.z, a.heading, 1, .65 + Math.min(.5, travel.actual / 5), Math.random() < .5 ? 1 : -1);
 			if (dist < 30 && G.quality > 0) for (let i = 0; i < 2; i++) G.smoke.emit({
 				x: a.pos.x,
 				y: a.pos.y + .08,
@@ -1117,21 +1102,13 @@ export function updateRaiders(dt, player) {
 		if (r.hp < r.maxHp * .35) want *= .6;
 		r.speed += (want - r.speed) * Math.min(1, dt * 5);
 		const px = r.pos.x, pz = r.pos.z;
-		r.pos.x += Math.sin(r.heading) * r.speed * dt;
-		r.pos.z += Math.cos(r.heading) * r.speed * dt;
-		const p = {
-			x: r.pos.x,
-			z: r.pos.z,
-			y: r.pos.y
-		};
-		resolve(p, .35);
-		if (rampClosed(p.x, p.z)) { p.x = px; p.z = pz; }
-		{
-			const s = steerNav('raider', px, pz, p.x, p.z);
-			p.x = s.x; p.z = s.z;
-		}
-		r.pos.x = p.x;
-		r.pos.z = p.z;
+		const steppedR = agentSteer.step(r, {
+			kind: "raider", heading: r.heading, wishSpeed: r.speed, dt, radius: .35, footOffset: 0,
+			pressing: want > .2, followFlow: navPress,
+		});
+		if (want > .2) r.heading = steppedR.heading;
+		const travelR = agentSteer.commit(r, "raider", px, pz, dt, want > .2, .35);
+		if (travelR.heading != null) r.heading = travelR.heading;
 		const movedR = Math.hypot(r.pos.x - px, r.pos.z - pz);
 		const stuckR = navRedStuck(r, "raider", r.pos.x, r.pos.z, dt, movedR, navPress && r.speed > 1);
 		if (stuckR === "giveup") {
@@ -1150,15 +1127,16 @@ export function updateRaiders(dt, player) {
 				}
 			}
 		}
-		r.pos.y = Math.max(heightAt(p.x, p.z), floorAt(p.x, p.z));
+		settleAgentY(r.pos, dt, 0, 0, false);
 		r.obj.rotation.y = r.heading;
-		const aiming = gun && r.state === "chase" && r.speed < .3 && r.aim > -1.2;
-		r.anim.play(aiming && r.anim.acts.Aim ? "Aim" : r.speed > 2.5 ? "Jog" : r.speed > .3 ? "Walk" : "Idle", .2, r.speed > 2.5 ? r.speed / 3.6 : r.speed > .3 ? Math.max(.7, r.speed / 1.4) : 1);
-		r.stepD += Math.hypot(r.pos.x - px, r.pos.z - pz);
+		const aiming = gun && r.state === "chase" && travelR.actual < .3 && r.aim > -1.2;
+		const gait = travelR.idle || travelR.actual < .22 ? "Idle" : travelR.actual > 2.5 ? "Jog" : "Walk";
+		r.anim.play(aiming && r.anim.acts.Aim ? "Aim" : gait, .2, gait === "Jog" ? travelR.actual / 3.6 : gait === "Walk" ? Math.max(.7, travelR.actual / 1.4) : 1);
+		r.stepD += movedR;
 		if (r.stepD > .75) {
 			r.stepD = 0;
 			stamp(r.pos.x, r.pos.z, .3, .9);
-			if (r.speed > 2.2 && snowThick(r.pos.x, r.pos.z) > .14) tossClumps(r.pos.x, r.pos.z, r.heading, 1, .7, Math.random() < .5 ? 1 : -1);
+			if (travelR.actual > 2.2 && snowThick(r.pos.x, r.pos.z) > .14) tossClumps(r.pos.x, r.pos.z, r.heading, 1, .7, Math.random() < .5 ? 1 : -1);
 			G.tracks.add(r.pos.x, r.pos.z, r.heading, 0, .3, .42, .5);
 		}
 		if (R() < dt * .3) breath(r.pos.x + Math.sin(r.heading) * .25, r.pos.y + 1.65, r.pos.z + Math.cos(r.heading) * .25, r.heading);
