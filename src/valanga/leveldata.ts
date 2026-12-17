@@ -33,8 +33,8 @@ export interface ModelPlace {
   lootItems?: string[];
 }
 export const defaultOpts = (): ModelOpts => ({ height: 0, solid: true, pickable: false, container: false, loot: 'mix', physics: false, house: false, cut: 2.4, tree: false });
-/** a painted road: t 0 mud, 1 gravel, 2 asphalt; w width in metres; g grassy verges; p flat x,z pairs */
-export interface RoadStroke { t: number; w: number; g: boolean; p: number[] }
+/** a painted road: t 0 mud, 1 gravel, 2 asphalt; w width; g verges; sh brush shape; a visibility 0..1; p x,z pairs */
+export interface RoadStroke { t: number; w: number; g: boolean; p: number[]; sh?: number; a?: number }
 /** a horizontal cave stroke dug into an editor mountain. Each dab is 10 numbers: mouth x,y,z, inward ix,iz, outward nx,ny,nz, radius, depth */
 export interface CaveStroke { p: number[] }
 /** a sculpt stroke: s 0 round, 1 rocky, 2 square; r radius m; h height m (negative digs, water fills); a square angle; p dabs x,z */

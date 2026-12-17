@@ -2455,13 +2455,12 @@ export function updatePlayer(dt) {
 	setLights(P.inCar && car.running, night ? 1 : 0, G.weather.fog);
 	if (!P.inCar && climbMode() === "ground") bodyLayer(dt);
 }
-/** percent of the stamina bar spent per second while sprinting. eff is metres of snow ahead. */
+/** percent of the stamina bar spent per second while sprinting. Walking on 0–4 cm stays at 0. */
 function sprintStamina(eff: number) {
-	if (eff <= 0.04) return 1;
-	if (eff <= 0.05) return 2;
-	if (eff <= 0.24) return 5;
-	if (eff <= 0.42) return 20;
-	return 40;
+	if (eff <= 0.05) return 1;
+	if (eff <= 0.24) return 2;
+	if (eff <= 0.42) return 10;
+	return 20;
 }
 /** procedural weight on top of the clips: lean into acceleration and turns, slump and sway when exhausted */
 function bodyLayer(dt) {

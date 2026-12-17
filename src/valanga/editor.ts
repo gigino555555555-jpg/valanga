@@ -6,7 +6,7 @@ import { G, notify } from './state';
 import { heightAt, snowThick, placeGround } from './terrain';
 import { trees, treeAssets, Chunked, Tree, layers, stumpMesh, sites, syncSite, type MapSite } from './world';
 import { logs, Log, makeLogMesh, makeCrateVisual, applyCargoScale, containers, fires, followSite, dropSiteCrates, removeCrate, retireFire, crateTitle, spawnContainer, spawnFire, spawnLog, spawnPickup, pickups, removePickup, type Container, type Fire, type Pickup } from './entities';
-import { beginRoad, extendRoad, endRoad, eraseRoads, undoRoad, clearRoads, ROAD_TYPES, onRoadsChanged } from './roads';
+import { beginRoad, extendRoad, endRoad, eraseRoads, undoRoad, clearRoads, ROAD_TYPES, ROAD_SHAPES, roadOutline, onRoadsChanged } from './roads';
 import { repaintMinimap } from './minimap';
 import { addWall, removeWall, syncWall, wallAxes } from './rockwall';
 import { addGate, removeGate, syncGate, setGateEditor, gateObject } from './gate';
@@ -1007,15 +1007,15 @@ let bedKind: 'logs' | 'crates' = 'logs';
 let bedIndex = 0;
 const bedGhosts: THREE.Object3D[] = [];
 let bedGhost: THREE.Object3D | null = null;
-const road = { tool: 'draw' as 'draw' | 'erase', t: 1, w: 5, g: true };
+const road = { tool: 'draw' as 'draw' | 'erase', t: 1, w: 5, g: true, sh: 0, a: 1 };
 let cursor: THREE.LineLoop;
 const _ray = new THREE.Raycaster();
 /** where the mouse points on the ground (walks the ray over the height field) */
-function rayGround(cx: number, cy: number, top: (x: number, z: number) => number): THREE.Vector3 | null {
+function rayGround(cx: number, cy: number, top: (x: number, z: number) => number, stepMax = 6): THREE.Vector3 | null {
   const r = dom.getBoundingClientRect();
   _ray.setFromCamera(new THREE.Vector2(((cx - r.left) / r.width) * 2 - 1, -((cy - r.top) / r.height) * 2 + 1), camera);
   const o = _ray.ray.origin, d = _ray.ray.direction;
-  let prev = 0, step = 1.5;
+  let prev = 0, step = 0.8;
   for (let t = 0; t < 4000; t += step) {
     const x = o.x + d.x * t, y = o.y + d.y * t, z = o.z + d.z * t;
     if (y < top(x, z)) {
@@ -1023,13 +1023,13 @@ function rayGround(cx: number, cy: number, top: (x: number, z: number) => number
       for (let k = 0; k < 14; k++) { const m = (a + b) / 2; if (o.y + d.y * m < top(o.x + d.x * m, o.z + d.z * m)) b = m; else a = m; }
       return new THREE.Vector3(o.x + d.x * b, 0, o.z + d.z * b);
     }
-    prev = t; step = Math.min(6, 1.5 + t * 0.004);
+    prev = t; step = Math.min(stepMax, 0.8 + t * 0.002);
   }
   return null;
 }
 function groundAt(cx: number, cy: number) { return rayGround(cx, cy, heightAt); }
 /** aim at the snow you see, not at the ground buried under a tall pile */
-function snowAt(cx: number, cy: number) { return rayGround(cx, cy, (x, z) => heightAt(x, z) + snowThick(x, z)); }
+function snowAt(cx: number, cy: number) { return rayGround(cx, cy, (x, z) => heightAt(x, z) + snowThick(x, z), 1.25); }
 const roadMode = () => dbg.on && (mainTab === 'roads' || mainTab === 'sculpt' || mainTab === 'grass');
 const sculptMode = () => dbg.on && mainTab === 'sculpt';
 const grassMode = () => dbg.on && mainTab === 'grass';
@@ -1088,6 +1088,12 @@ function moveCursor(cx: number, cy: number, shift = false) {
     return;
   }
   const R = grassMode() ? gr.r : brushR();
+  if (mainTab === 'roads') {
+    roadOutline(road.sh, road.tool === 'erase' ? brushR() * 2 : road.w, dbg.yaw, g.x, g.z, pos.count, (i, x, z) => pos.setXYZ(i, x, heightAt(x, z) + 0.25, z));
+    pos.needsUpdate = true; cursor.geometry.computeBoundingSphere();
+    (cursor.material as THREE.LineBasicMaterial).color.set(road.tool === 'erase' ? 0xff6655 : 0xffd84a);
+    return;
+  }
   for (let i = 0; i < pos.count; i++) {
     const a = (i / pos.count) * Math.PI * 2, x = g.x + Math.cos(a) * R, z = g.z + Math.sin(a) * R;
     pos.setXYZ(i, x, heightAt(x, z) + 0.25, z);
@@ -1114,7 +1120,7 @@ function paintAt(cx: number, cy: number, first: boolean, shift = false) {
   }
   if (sculptMode()) { if (first) beginSculpt(sc.s, sc.r, sc.h, dbg.yaw, g.x, g.z); else extendSculpt(g.x, g.z); markDirty(); return; }
   if (road.tool === 'erase') { if (eraseRoads(g.x, g.z, brushR())) markDirty(); return; }
-  if (first) beginRoad(road.t, road.w, road.g, g.x, g.z); else extendRoad(g.x, g.z);
+  if (first) beginRoad(road.t, road.w, road.g, g.x, g.z, road.sh, road.a); else extendRoad(g.x, g.z);
   markDirty();
 }
 function onDown(e: PointerEvent) {
@@ -2295,10 +2301,12 @@ function buildUI() {
         <div class="dz-help">Clic e trascina sul terreno per disegnare · rotella per lo zoom · tasto destro per ruotare · tasto centrale o WASD per spostarti · Ctrl+Z annulla l'ultima strada</div>
         <div class="dz-btns dz-rtool"><button data-rt="draw" class="on">✏️ Disegna</button><button data-rt="erase">🧽 Gomma</button></div>
         <div class="dz-btns dz-rtype">${ROAD_TYPES.map((n, i) => `<button data-ty="${i}" class="${i === 1 ? 'on' : ''}">${n}</button>`).join('')}</div>
+        <div class="dz-btns dz-rshape">${ROAD_SHAPES.map((n, i) => `<button data-rsh="${i}" class="${i === 0 ? 'on' : ''}">${n}</button>`).join('')}</div>
         ${row('Larghezza (m)', '<input type="range" id="dz-rw" min="1.5" max="16" step="0.5" value="5"><em id="dz-rwv">5</em>')}
+        ${row('Visibilità', '<input type="range" id="dz-ra" min="0" max="1" step="0.01" value="1"><em id="dz-rav">Piena</em>')}
         <label class="dz-row"><span>Erba secca ai lati</span><input type="checkbox" id="dz-rg" checked></label>
         <div class="dz-btns"><button id="dz-rundo">↶ Annulla ultima</button><button id="dz-rclear" class="warn">Cancella tutte le strade</button></div>
-        <div class="dz-help">Sulla strada la neve alta sparisce e resta solo un velo sottile che non si riaccumula; ai lati cresce erba secca. Cespugli ed erba finiti sulla strada spariscono e tornano se la cancelli. Il terreno non si alza né si abbassa, quindi alberi, case e oggetti restano appoggiati.</div>
+        <div class="dz-help">Sulla strada la neve alta sparisce e resta solo un velo sottile che non si riaccumula; ai lati cresce erba secca. Le forme valgono per fango, ghiaia e asfalto. Visibilità va da appena visibile a piena. Cespugli ed erba finiti sulla strada spariscono e tornano se la cancelli. Il terreno non si alza né si abbassa.</div>
       </section>
       <section data-p="sculpt" style="display:none">
         <div class="dz-help">Clic e trascina sul terreno · tasto destro per ruotare · tasto centrale o WASD per spostarti · Ctrl+Z annulla l'ultimo tratto. Il pennello squadrato segue la direzione della visuale. Il Pennello Neve non muove il suolo: Shift, mentre lo trascini, toglie la neve.</div>
@@ -2324,7 +2332,7 @@ function buildUI() {
         ${row('Larghezza pennello', '<input type="range" id="dz-nw" min="0.01" max="10" step="0.1" value="2.5"><em id="dz-nwv">2.5</em>')}
         ${row('Altezza / Quantità neve', '<input type="range" id="dz-nh" min="0" max="1.5" step="0.05" value="0.45"><em id="dz-nhv">0.45</em>')}
         <div class="dz-btns"><button id="dz-nundo">↶ Annulla ultimo</button><button id="dz-nclear" class="warn">Cancella la neve dipinta</button></div>
-        <div class="dz-help">Aggiunge o toglie solo la neve, anche dove ora è nuda, erba o roccia. Il terreno sotto non si alza e non si abbassa. Shift mentre trascini toglie la neve. Sotto un velo di 3 cm la copertura sparisce e torna fuori il suolo. Player, animali, tronchi e il veicolo scavano questa neve come quella già sul terreno. L'anello mostra larghezza e forma. Si salva con Salva il mondo.</div>
+        <div class="dz-help">Aggiunge o toglie solo la neve, anche sulla montagna fatta col pennello, e anche dove ora è nuda, erba o roccia. L'altezza della montagna non cambia: la neve ci si appoggia sopra. Shift mentre trascini toglie la neve. Sotto un velo di 3 cm la copertura sparisce e torna fuori la roccia. Player, animali, tronchi e il veicolo scavano questa neve come quella già sul terreno. L'anello mostra larghezza e forma. Si salva con Salva il mondo.</div>
         </div>
         <div id="dz-wallbox" style="display:none">
         ${row('Larghezza (m)', '<input type="range" id="dz-ww" min="2" max="20" step="0.5" value="8"><em id="dz-wwv">8</em>')}
@@ -3200,6 +3208,9 @@ function buildUI() {
   const rw = q<HTMLInputElement>('#dz-rw');
   rw.oninput = () => { road.w = parseFloat(rw.value); q('#dz-rwv').textContent = rw.value; };
   q<HTMLInputElement>('#dz-rg').onchange = (e) => { road.g = (e.target as HTMLInputElement).checked; };
+  root.querySelectorAll<HTMLElement>('.dz-rshape button').forEach((b) => (b.onclick = () => { road.sh = +b.dataset.rsh!; root.querySelectorAll('.dz-rshape button').forEach((x) => x.classList.toggle('on', x === b)); }));
+  const ra = q<HTMLInputElement>('#dz-ra');
+  ra.oninput = () => { road.a = parseFloat(ra.value); q('#dz-rav').textContent = road.a >= 0.97 ? 'Piena' : road.a <= 0.04 ? 'Appena' : `${Math.round(road.a * 100)}%`; };
   q('#dz-rundo').onclick = () => { if (undoRoad()) markDirty(); };
   q('#dz-rclear').onclick = () => { if (confirm('Cancellare tutte le strade? Puoi sempre tornare a una versione salvata.') && clearRoads()) markDirty(); };
   // sculpt
