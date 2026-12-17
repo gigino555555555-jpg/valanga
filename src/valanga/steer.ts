@@ -11,6 +11,7 @@ import { forEachCol, type Col } from './collide';
 import { logs } from './entities';
 import { props } from './custom';
 import { navFlowAt, navLineBlocked, steerNav, NAV_FAR, type NavKind } from './nav';
+import { angleDiff } from './util';
 
 const REACH = 3.2;
 const SIDE_DEG = 80;
@@ -18,6 +19,14 @@ const SIDE_HOLD = 1.1;
 const STUCK_T = 0.35;
 const STUCK_M = 0.12;
 const CELL = 8;
+const FAN = [0, 28, -28, 58, -58];
+const SIDE_LOCK = 0.45;
+const HARD_BLOCK = 0.8;
+const DIR_RATE = 6;
+const MAX_TURN = 4.2;
+const MIN_YAW_MOVE = 0.03;
+const IDLE_SPEED = 0.12;
+const GAIT_HOLD = 0.25;
 
 export interface BridgeSpan {
   id: string;
@@ -41,6 +50,15 @@ interface Mem {
   winM: number;
   wishX: number;
   wishZ: number;
+  chosenSteerAngle: number;
+  steerSideLockTimer: number;
+  smX: number;
+  smZ: number;
+  yaw: number;
+  yawReady: boolean;
+  smSpeed: number;
+  latchedIdle: boolean;
+  gaitT: number;
 }
 
 const bridges: BridgeSpan[] = [];
@@ -56,7 +74,12 @@ const mem = new WeakMap<object, Mem>();
 function slot(who: object): Mem {
   let s = mem.get(who);
   if (!s) {
-    s = { side: 0, sideT: 0, winT: 0, winM: 0, wishX: 0, wishZ: 1 };
+    s = {
+      side: 0, sideT: 0, winT: 0, winM: 0, wishX: 0, wishZ: 1,
+      chosenSteerAngle: 0, steerSideLockTimer: 0,
+      smX: 0, smZ: 1, yaw: 0, yawReady: false,
+      smSpeed: 0, latchedIdle: true, gaitT: 0,
+    };
     mem.set(who, s);
   }
   return s;
@@ -145,13 +168,18 @@ function blockedPoint(kind: NavKind, x0: number, z0: number, px: number, pz: num
   return overlap(px, pz, pad) !== null;
 }
 
-function rayBlocked(kind: NavKind, x: number, z: number, dx: number, dz: number, reach: number, pad: number) {
+function rayClear(kind: NavKind, x: number, z: number, dx: number, dz: number, reach: number, pad: number) {
   const n = Math.max(1, Math.ceil(reach / 0.4));
+  const step = reach / n;
   for (let i = 1; i <= n; i++) {
-    const t = reach * i / n;
-    if (blockedPoint(kind, x, z, x + dx * t, z + dz * t, pad)) return true;
+    const t = step * i;
+    if (blockedPoint(kind, x, z, x + dx * t, z + dz * t, pad)) return step * (i - 1);
   }
-  return false;
+  return reach;
+}
+
+function rayBlocked(kind: NavKind, x: number, z: number, dx: number, dz: number, reach: number, pad: number) {
+  return rayClear(kind, x, z, dx, dz, reach, pad) < reach - 1e-3;
 }
 
 function rot(x: number, z: number, deg: number) {
@@ -166,36 +194,128 @@ function unit(x: number, z: number) {
   return { x: x / l, z: z / l };
 }
 
-/** first free whisker, closest to `ref`. A ± pair keeps the side with the shorter BFS. */
-function whisker(kind: NavKind, x: number, z: number, refX: number, refZ: number, pad: number) {
-  const pairs = [[0], [28, -28], [58, -58]];
-  for (const pair of pairs) {
-    const open: { x: number; z: number; d: number }[] = [];
-    for (const deg of pair) {
-      const u = unit(rot(refX, refZ, deg).x, rot(refX, refZ, deg).z);
-      if (rayBlocked(kind, x, z, u.x, u.z, REACH, pad)) continue;
-      const flow = navFlowAt(kind, x + u.x * 2, z + u.z * 2);
-      open.push({ x: u.x, z: u.z, d: flow.dist });
+function signDeg(deg: number) {
+  return deg > 1 ? 1 : deg < -1 ? -1 : 0;
+}
+
+/** signed degrees from ref to dir, matching rot() */
+function relDeg(refX: number, refZ: number, dx: number, dz: number) {
+  return Math.atan2(dx * refZ - dz * refX, refX * dx + refZ * dz) * 180 / Math.PI;
+}
+
+function remember(who: object, s: Mem) {
+  const e = who as { chosenSteerAngle?: number; steerSideLockTimer?: number };
+  e.chosenSteerAngle = s.chosenSteerAngle;
+  e.steerSideLockTimer = s.steerSideLockTimer;
+}
+
+/**
+ * Free whisker closest to the flow, with a continuity bonus on the previous
+ * angle and a 0.45 s ban on flipping left/right. A hard block under 0.8 m
+ * may flip immediately.
+ */
+function pickDir(who: object, s: Mem, kind: NavKind, x: number, z: number, refX: number, refZ: number, pad: number) {
+  const prev = s.chosenSteerAngle;
+  const prevSgn = signDeg(prev);
+  const prevU = unit(rot(refX, refZ, prev).x, rot(refX, refZ, prev).z);
+  const hard = rayClear(kind, x, z, prevU.x, prevU.z, HARD_BLOCK, pad) < HARD_BLOCK - 1e-4;
+  const locked = s.steerSideLockTimer > 0 && prevSgn !== 0 && !hard;
+  const box: { best: { x: number; z: number; deg: number; score: number; flow: number } | null } = { best: null };
+  const consider = (deg: number, allowFlip: boolean) => {
+    const sgn = signDeg(deg);
+    if (!allowFlip && locked && sgn !== 0 && sgn !== prevSgn) return;
+    const u = unit(rot(refX, refZ, deg).x, rot(refX, refZ, deg).z);
+    if (rayBlocked(kind, x, z, u.x, u.z, REACH, pad)) return;
+    const flow = navFlowAt(kind, x + u.x * 2, z + u.z * 2).dist;
+    let score = Math.abs(deg);
+    if (Math.abs(deg - prev) < 0.51) score -= 22;
+    else if (sgn !== 0 && sgn === prevSgn) score -= 10;
+    const cur = box.best;
+    if (!cur || score < cur.score - 1e-6 || (Math.abs(score - cur.score) <= 1e-6 && flow < cur.flow)) {
+      box.best = { x: u.x, z: u.z, deg, score, flow };
     }
-    if (!open.length) continue;
-    open.sort((a, b) => a.d - b.d);
-    return open[0];
+  };
+  for (const deg of FAN) consider(deg, false);
+  if (!box.best && !locked) for (const deg of FAN) consider(deg, true);
+  let dir = unit(refX, refZ);
+  let chosen = prev;
+  if (box.best) {
+    dir = { x: box.best.x, z: box.best.z };
+    chosen = box.best.deg;
+  } else {
+    const hit = overlap(x + refX * 0.8, z + refZ * 0.8, pad) ?? overlap(x, z, pad);
+    if (hit) {
+      const t1 = unit(-hit.nz, hit.nx);
+      const t2 = { x: -t1.x, z: -t1.z };
+      const score = (d: { x: number; z: number }) => {
+        if (rayBlocked(kind, x, z, d.x, d.z, 1.2, pad)) return 1e9;
+        const flow = navFlowAt(kind, x + d.x * 1.25, z + d.z * 1.25);
+        const bonus = signDeg(relDeg(refX, refZ, d.x, d.z)) === prevSgn ? 0.5 : 0;
+        return flow.dist - (d.x * refX + d.z * refZ) * 0.01 - bonus;
+      };
+      const a = score(t1), b = score(t2);
+      if (a < 1e8 || b < 1e8) {
+        let pick = a <= b ? t1 : t2;
+        if (locked) {
+          const keep = signDeg(relDeg(refX, refZ, t1.x, t1.z)) === prevSgn ? t1 : t2;
+          const other = keep === t1 ? t2 : t1;
+          pick = score(keep) < 1e8 ? keep : other;
+        }
+        dir = pick;
+        chosen = relDeg(refX, refZ, dir.x, dir.z);
+      }
+    } else {
+      const esc = rampZone(x, z) === 'bank' ? rampEscape(x, z) : null;
+      if (esc) {
+        dir = unit(esc.x, esc.z);
+        chosen = relDeg(refX, refZ, dir.x, dir.z);
+      }
+    }
+    if (locked && signDeg(chosen) !== 0 && signDeg(chosen) !== prevSgn) {
+      const u = unit(rot(refX, refZ, prevSgn * 58).x, rot(refX, refZ, prevSgn * 58).z);
+      dir = u;
+      chosen = prevSgn * 58;
+    }
   }
-  const hit = overlap(x + refX * 0.8, z + refZ * 0.8, pad) ?? overlap(x, z, pad);
-  if (hit) {
-    const t1 = unit(-hit.nz, hit.nx);
-    const t2 = { x: -t1.x, z: -t1.z };
-    const score = (d: { x: number; z: number }) => {
-      if (rayBlocked(kind, x, z, d.x, d.z, 1.2, pad)) return 1e9;
-      const flow = navFlowAt(kind, x + d.x * 1.25, z + d.z * 1.25);
-      return flow.dist - (d.x * refX + d.z * refZ) * 0.01;
-    };
-    const a = score(t1), b = score(t2);
-    if (a < 1e8 || b < 1e8) return a <= b ? t1 : t2;
-  }
-  const esc = rampZone(x, z) === 'bank' ? rampEscape(x, z) : null;
-  if (esc) return unit(esc.x, esc.z);
-  return unit(refX, refZ);
+  const nextSgn = signDeg(chosen);
+  if (nextSgn !== 0 && nextSgn !== prevSgn) s.steerSideLockTimer = SIDE_LOCK;
+  s.chosenSteerAngle = chosen;
+  remember(who, s);
+  return dir;
+}
+
+const IDLE_NAME = /idle|stand|breath/i;
+/** first clip whose name contains idle, stand or breath */
+export function matchIdleClip(names: Iterable<string> | null | undefined): string | null {
+  if (!names) return null;
+  for (const n of names) if (IDLE_NAME.test(n)) return n;
+  return null;
+}
+
+/** no idle clip in the glb: hold the current action on frame 0 instead of flickering the run */
+export function pinIdleFrame(action: { time: number; timeScale: number; setEffectiveTimeScale?: (n: number) => void } | null | undefined) {
+  if (!action) return;
+  action.time = 0;
+  action.timeScale = 0.08;
+  action.setEffectiveTimeScale?.(0.08);
+}
+
+function blendDir(s: Mem, x: number, z: number, dt: number) {
+  const k = 1 - Math.exp(-DIR_RATE * dt);
+  s.smX += (x - s.smX) * k;
+  s.smZ += (z - s.smZ) * k;
+  const u = unit(s.smX, s.smZ);
+  s.smX = u.x;
+  s.smZ = u.z;
+  return Math.atan2(u.x, u.z);
+}
+
+function limitYaw(cur: number, target: number, dt: number) {
+  const d = angleDiff(cur, target);
+  const max = MAX_TURN * dt;
+  if (d > max) return cur + max;
+  if (d < -max) return cur - max;
+  return cur + d;
 }
 
 function stampCol(c: Col) {
@@ -400,16 +520,16 @@ export class AgentSteeringController {
     const pad = opt.radius + 0.35;
     const stepLen = Math.max(0, opt.wishSpeed) * opt.dt;
     const ox = pos.x, oz = pos.z;
-    let face = opt.heading;
+    s.steerSideLockTimer = Math.max(0, s.steerSideLockTimer - opt.dt);
     if (stepLen > 1e-5) {
-      const dir = whisker(opt.kind, pos.x, pos.z, refX, refZ, pad);
+      const dir = pickDir(who, s, opt.kind, pos.x, pos.z, refX, refZ, pad);
       let nx = pos.x + dir.x * stepLen;
       let nz = pos.z + dir.z * stepLen;
       if (blockedPoint(opt.kind, pos.x, pos.z, nx, nz, pad)) {
-        const slide = unit(-dir.z, dir.x);
-        const alt = whisker(opt.kind, pos.x, pos.z, slide.x, slide.z, pad);
-        nx = pos.x + alt.x * stepLen;
-        nz = pos.z + alt.z * stepLen;
+        const sgn = signDeg(s.chosenSteerAngle) || 1;
+        const slide = sgn >= 0 ? unit(dir.z, -dir.x) : unit(-dir.z, dir.x);
+        nx = pos.x + slide.x * stepLen;
+        nz = pos.z + slide.z * stepLen;
         if (blockedPoint(opt.kind, pos.x, pos.z, nx, nz, pad)) { nx = pos.x; nz = pos.z; }
       }
       const nav = steerNav(opt.kind, pos.x, pos.z, nx, nz);
@@ -423,21 +543,34 @@ export class AgentSteeringController {
       if (rr > PLAY) { nx *= PLAY / rr; nz *= PLAY / rr; }
       pos.x = nx;
       pos.z = nz;
-      const mx = pos.x - ox, mz = pos.z - oz;
-      if (!opt.backpedal && mx * mx + mz * mz > 1e-8) face = Math.atan2(mx, mz);
     }
+    if (!s.yawReady) {
+      s.yaw = opt.heading;
+      s.smX = Math.sin(opt.heading);
+      s.smZ = Math.cos(opt.heading);
+      s.yawReady = true;
+    }
+    const movedLen = Math.hypot(pos.x - ox, pos.z - oz);
+    if (opt.backpedal || !opt.pressing) {
+      s.yaw = limitYaw(s.yaw, opt.heading, opt.dt);
+      blendDir(s, Math.sin(opt.heading), Math.cos(opt.heading), opt.dt);
+    } else if (movedLen >= MIN_YAW_MOVE) {
+      const inv = 1 / movedLen;
+      const face = blendDir(s, (pos.x - ox) * inv, (pos.z - oz) * inv, opt.dt);
+      s.yaw = limitYaw(s.yaw, face, opt.dt);
+    }
+    remember(who, s);
     settleY(pos, opt.dt, opt.footOffset, opt.extraY ?? 0, !!opt.airborne);
-    return { heading: face };
+    return { heading: s.yaw };
   }
 
   /**
    * Real travel over 0.35 s. Under 0.12 m, yaw ±80° toward the shorter BFS side
-   * and keep that side for 1.1 s. idle means the body did not actually move.
+   * and keep that side for 1.1 s. idle is latched for 0.25 s so the gait cannot flicker.
    */
   commit(who: object, kind: NavKind, ox: number, oz: number, dt: number, pressing: boolean, radius: number): { actual: number; idle: boolean; heading: number | null } {
     const pos = (who as { pos: { x: number; y: number; z: number } }).pos;
     const s = slot(who);
-    let heading: number | null = null;
     if (!pressing) {
       s.winT = 0; s.winM = 0;
     } else {
@@ -464,7 +597,6 @@ export class AgentSteeringController {
             const nav = steerNav(kind, pos.x, pos.z, nx, nz);
             if (rampZone(nav.x, nav.z) !== 'bank') {
               pos.x = nav.x; pos.z = nav.z;
-              heading = Math.atan2(u.x, u.z);
             }
           }
         }
@@ -473,8 +605,15 @@ export class AgentSteeringController {
       }
     }
     const moved = Math.hypot(pos.x - ox, pos.z - oz);
-    const actual = dt > 1e-4 ? moved / dt : 0;
-    return { actual, idle: pressing && actual < 0.22, heading };
+    const raw = dt > 1e-4 ? moved / dt : 0;
+    s.smSpeed += (raw - s.smSpeed) * (1 - Math.exp(-DIR_RATE * dt));
+    const wantIdle = s.smSpeed < IDLE_SPEED;
+    if (wantIdle === s.latchedIdle) s.gaitT = 0;
+    else {
+      s.gaitT += dt;
+      if (s.gaitT >= GAIT_HOLD) { s.latchedIdle = wantIdle; s.gaitT = 0; }
+    }
+    return { actual: s.smSpeed, idle: s.latchedIdle, heading: null };
   }
 }
 

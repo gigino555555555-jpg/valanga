@@ -4,7 +4,7 @@ import { G } from './state';
 import { gltfs } from './models';
 import { heightAt, normalAt, PLAY, snowThick } from './terrain';
 import { navLineBlocked, navFlowAt, navMayChase, navShoreDir, navRedStuck, NAV_FAR } from './nav';
-import { agentSteer, settleAgentY } from './steer';
+import { agentSteer, settleAgentY, matchIdleClip, pinIdleFrame } from './steer';
 import { addCircle, moveCircle } from './collide';
 import { angleDiff, clamp } from './util';
 import { sfx } from './audio';
@@ -634,6 +634,7 @@ export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: 
   const flying = a.state === 'leap' && (a.hop ?? 0) < LEAP_AIR_AT;
   const lift = a.state === 'leap' ? arc : a.state === 'jump' ? Math.sin(Math.min(1, (a.hop ?? 0) / 1.15) * Math.PI) * 0.9 : 0;
   let movedSpeed = 0;
+  let pinWolf = false;
   if (!scripted) {
     a.speed += (speed - a.speed) * (1 - Math.exp(-dt * (a.state === 'attack' ? 4.5 : 3.2)));
     const stepped = agentSteer.step(a, {
@@ -650,9 +651,13 @@ export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: 
     const rr = Math.hypot(a.pos.x, a.pos.z);
     if (rr > PLAY) { a.pos.x *= PLAY / rr; a.pos.z *= PLAY / rr; }
     const travel = agentSteer.commit(a, 'fauna', snowX, snowZ, dt, speed > 0.2, 0.45);
-    if (travel.heading != null && !backpedal) a.heading = travel.heading;
     movedSpeed = travel.actual;
-    if (travel.idle && STEER_CLIP.test(clip) && a.state !== 'jump') clip = 'wolf_idle1';
+    if (travel.idle && STEER_CLIP.test(clip) && a.state !== 'jump') {
+      const names = (gltfs.wolf?.animations ?? []).map((c) => c.name);
+      const idleName = matchIdleClip(names) ?? matchIdleClip(Object.keys(w.acts));
+      if (idleName && w.acts[idleName]) clip = idleName;
+      else pinWolf = true;
+    }
   } else a.speed = speed;
   const moved = Math.hypot(a.pos.x - snowX, a.pos.z - snowZ);
   const stuck = navRedStuck(a, 'fauna', a.pos.x, a.pos.z, dt, moved, flowOnly && speed > 1.2);
@@ -662,7 +667,6 @@ export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: 
     if (shore && shore.dist < NAV_FAR && (shore.x !== 0 || shore.z !== 0)) {
       const nx = a.pos.x + shore.x * 0.35, nz = a.pos.z + shore.z * 0.35;
       if (!navLineBlocked('fauna', a.pos.x, a.pos.z, nx, nz)) {
-        a.heading = Math.atan2(shore.x, shore.z);
         a.pos.x = nx; a.pos.z = nz;
       }
     }
@@ -674,7 +678,8 @@ export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: 
   a.obj.rotation.y = a.heading;
   a.obj.rotation.x = a.state === 'leap' || a.state === 'jump' ? 0 : clamp(-(n.z * Math.cos(a.heading) + n.x * Math.sin(a.heading)) * 0.6, -0.3, 0.3);
   w.play(clip, a.state === 'leap' ? 0.1 : FADE);
-  if (a.state !== 'leap') w.pace(scripted ? a.speed : movedSpeed);
+  if (pinWolf) pinIdleFrame(w.acts[w.cur]);
+  else if (a.state !== 'leap') w.pace(scripted ? a.speed : movedSpeed);
   else { const act = w.acts[w.cur]; if (act) act.setEffectiveTimeScale(1); }
   w.update(dt);
   a.obj.updateMatrixWorld(true);

@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { G, notify } from './state';
 import { heightAt, POI, PLAY, MAPK, normalAt, snowThick, waterDepth } from './terrain';
 import { navMaskOn, navSpawnRank, navOffCamera, navLineBlocked, navFlowAt, navChase, navMayChase, navShoreDir, navRedStuck, NAV_FAR } from './nav';
-import { agentSteer, settleAgentY, getWalkableSurfaceY } from './steer';
+import { agentSteer, settleAgentY, getWalkableSurfaceY, matchIdleClip, pinIdleFrame } from './steer';
 import { applyFit, dominantClip, ENEMY_AXE_ANIMS, ENEMY_RIFLE_ANIMS } from './gear';
 import { spawnChar, gltfs, clips, Anim, findBone } from './models';
 import { blocked, query, moveCircle } from './collide';
@@ -638,7 +638,6 @@ export function updateAnimals(dt, player) {
 		a.heading = stepped.heading;
 		if (Math.hypot(a.pos.x, a.pos.z) > PLAY - .05) a.heading += Math.PI * dt;
 		const travel = agentSteer.commit(a, "fauna", px, pz, dt, want > .2, radA);
-		if (travel.heading != null) a.heading = travel.heading;
 		const movedA = Math.hypot(a.pos.x - px, a.pos.z - pz);
 		const stuckA = navRedStuck(a, "fauna", a.pos.x, a.pos.z, dt, movedA, navPress && a.speed > 1);
 		if (stuckA === "giveup") {
@@ -650,7 +649,6 @@ export function updateAnimals(dt, player) {
 			if (shore && shore.dist < NAV_FAR && (shore.x || shore.z)) {
 				const nx = a.pos.x + shore.x * 0.35, nz = a.pos.z + shore.z * 0.35;
 				if (!navLineBlocked("fauna", a.pos.x, a.pos.z, nx, nz)) {
-					a.heading = Math.atan2(shore.x, shore.z);
 					a.pos.x = nx;
 					a.pos.z = nz;
 				}
@@ -663,10 +661,20 @@ export function updateAnimals(dt, player) {
 		const n = normalAt(a.pos.x, a.pos.z);
 		a.obj.rotation.x = clamp(-(n.z * Math.cos(a.heading) + n.x * Math.sin(a.heading)) * .8, -.4, .4) * 0 + (a.type === "rabbit" && travel.actual > .5 ? -Math.sin(G.t * 12 + i) * .2 : 0);
 		if (a.anim) {
-			if (!travel.idle && travel.actual > .15) {
+			if (!travel.idle) {
 				const rate = travel.actual / (c.base || 1);
-				a.anim.play("Walk", .25, storm ? Math.min(2.4, Math.max(1.35, rate)) : Math.max(.6, rate));
-			} else a.anim.play("Idle", .3, 1);
+				const speed = storm ? Math.min(2.4, Math.max(1.35, rate)) : Math.max(.6, rate);
+				a.anim.play("Walk", .25, speed);
+				const act = a.anim.acts.Walk;
+				if (act) act.timeScale = speed;
+			} else {
+				const fromGltf = matchIdleClip(gltfs[a.type]?.animations?.map((clip) => clip.name));
+				const idle = fromGltf && a.anim.acts[fromGltf] ? fromGltf : matchIdleClip(Object.keys(a.anim.acts));
+				if (idle && a.anim.acts[idle]) {
+					a.anim.play(idle, .3, 1);
+					a.anim.acts[idle].timeScale = 1;
+				} else pinIdleFrame(a.anim.acts[a.anim.base] || a.anim.acts.Walk);
+			}
 		}
 		// tracks
 		a.stepD += movedA;
@@ -1106,9 +1114,8 @@ export function updateRaiders(dt, player) {
 			kind: "raider", heading: r.heading, wishSpeed: r.speed, dt, radius: .35, footOffset: 0,
 			pressing: want > .2, followFlow: navPress,
 		});
-		if (want > .2) r.heading = steppedR.heading;
+		r.heading = steppedR.heading;
 		const travelR = agentSteer.commit(r, "raider", px, pz, dt, want > .2, .35);
-		if (travelR.heading != null) r.heading = travelR.heading;
 		const movedR = Math.hypot(r.pos.x - px, r.pos.z - pz);
 		const stuckR = navRedStuck(r, "raider", r.pos.x, r.pos.z, dt, movedR, navPress && r.speed > 1);
 		if (stuckR === "giveup") {
@@ -1121,7 +1128,6 @@ export function updateRaiders(dt, player) {
 			if (shore && shore.dist < NAV_FAR && (shore.x || shore.z)) {
 				const nx = r.pos.x + shore.x * 0.35, nz = r.pos.z + shore.z * 0.35;
 				if (!navLineBlocked("raider", r.pos.x, r.pos.z, nx, nz)) {
-					r.heading = Math.atan2(shore.x, shore.z);
 					r.pos.x = nx;
 					r.pos.z = nz;
 				}
@@ -1130,8 +1136,23 @@ export function updateRaiders(dt, player) {
 		settleAgentY(r.pos, dt, 0, 0, false);
 		r.obj.rotation.y = r.heading;
 		const aiming = gun && r.state === "chase" && travelR.actual < .3 && r.aim > -1.2;
-		const gait = travelR.idle || travelR.actual < .22 ? "Idle" : travelR.actual > 2.5 ? "Jog" : "Walk";
-		r.anim.play(aiming && r.anim.acts.Aim ? "Aim" : gait, .2, gait === "Jog" ? travelR.actual / 3.6 : gait === "Walk" ? Math.max(.7, travelR.actual / 1.4) : 1);
+		if (aiming && r.anim.acts.Aim) {
+			r.anim.play("Aim", .2, 1);
+			r.anim.acts.Aim.timeScale = 1;
+		} else if (travelR.idle) {
+			const fromGltf = matchIdleClip(gltfs.raider?.animations?.map((c) => c.name));
+			const idle = fromGltf && r.anim.acts[fromGltf] ? fromGltf : matchIdleClip(Object.keys(r.anim.acts));
+			if (idle && r.anim.acts[idle]) {
+				r.anim.play(idle, .2, 1);
+				r.anim.acts[idle].timeScale = 1;
+			} else pinIdleFrame(r.anim.acts[r.anim.base] || r.anim.acts.Walk || r.anim.acts.Jog);
+		} else {
+			const gait = travelR.actual > 2.5 ? "Jog" : "Walk";
+			const speed = gait === "Jog" ? travelR.actual / 3.6 : Math.max(.7, travelR.actual / 1.4);
+			r.anim.play(gait, .2, speed);
+			const act = r.anim.acts[gait];
+			if (act) act.timeScale = speed;
+		}
 		r.stepD += movedR;
 		if (r.stepD > .75) {
 			r.stepD = 0;
