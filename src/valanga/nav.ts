@@ -1,0 +1,589 @@
+// Shared 256×256 navigation mask. Empty mask: wolves, raiders and animals move exactly as before.
+import * as THREE from 'three';
+import { WORLD, heightAt, waterDepth, liftAt, terrainFaceAt } from './terrain';
+import { rampZone, RAMP_WALK_NY } from './ramp';
+import { level } from './leveldata';
+import { layers } from './world';
+import { wallAxes } from './rockwall';
+import { fires } from './entities';
+import { G } from './state';
+
+export const NAV = 256;
+const CELLS = NAV * NAV;
+const INF = 65535;
+
+/** 0 neutral, 1 green, 2 no fauna, 4 no raiders, 8 red. Brushes replace the cell. */
+const mask = new Uint8Array(CELLS);
+const distF = new Uint16Array(CELLS);
+const distR = new Uint16Array(CELLS);
+const dxF = new Int8Array(CELLS);
+const dzF = new Int8Array(CELLS);
+const dxR = new Int8Array(CELLS);
+const dzR = new Int8Array(CELLS);
+const patF = new Uint8Array(CELLS);
+const patR = new Uint8Array(CELLS);
+const seen = new Uint8Array(CELLS);
+const queue = new Int32Array(CELLS);
+
+const D4 = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
+const D8 = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]] as const;
+
+export type NavKind = 'fauna' | 'raider';
+
+let nzCount = 0;
+let greenCount = 0;
+let flowBuilt = false;
+let flowDirty = true;
+let acc = 0;
+let sig = -1;
+let qh = 0;
+let qt = 0;
+
+let mesh: THREE.Mesh | null = null;
+let geo: THREE.BufferGeometry | null = null;
+let tex: THREE.DataTexture | null = null;
+let texData: Uint8Array | null = null;
+
+const COL: Record<number, [number, number, number, number]> = {
+  0: [0, 0, 0, 0],
+  1: [52, 208, 86, 160],
+  2: [232, 164, 42, 165],
+  4: [64, 138, 232, 165],
+  8: [214, 48, 42, 170],
+};
+
+function bitOf(kind: NavKind) { return kind === 'fauna' ? (2 | 8) : (4 | 8); }
+function forbidden(kind: NavKind, v: number) { return (v & bitOf(kind)) !== 0; }
+
+function indexAt(x: number, z: number) {
+  const span = WORLD * 2 || 1;
+  let ix = Math.floor(((x + WORLD) / span) * NAV);
+  let iz = Math.floor(((z + WORLD) / span) * NAV);
+  if (ix < 0) ix = 0; else if (ix >= NAV) ix = NAV - 1;
+  if (iz < 0) iz = 0; else if (iz >= NAV) iz = NAV - 1;
+  return iz * NAV + ix;
+}
+
+export function navMaskOn() { return nzCount > 0; }
+
+export function navCounts() {
+  let g = 0, r = 0, f = 0, p = 0;
+  for (let i = 0; i < CELLS; i++) {
+    const v = mask[i];
+    if (v === 1) g++;
+    else if (v === 8) r++;
+    else if (v === 2) f++;
+    else if (v === 4) p++;
+  }
+  return { n: nzCount, g, r, f, p };
+}
+
+function recount() {
+  nzCount = 0; greenCount = 0;
+  for (let i = 0; i < CELLS; i++) {
+    if (mask[i]) nzCount++;
+    if (mask[i] & 1) greenCount++;
+  }
+}
+
+function writeCell(i: number, v: number) {
+  const val = v & 15;
+  if (mask[i] === val) return;
+  mask[i] = val;
+  if (!texData) return;
+  const c = COL[val] ?? COL[0];
+  const o = i * 4;
+  texData[o] = c[0]; texData[o + 1] = c[1]; texData[o + 2] = c[2]; texData[o + 3] = c[3];
+}
+
+function upload() {
+  if (!texData) return;
+  for (let i = 0; i < CELLS; i++) {
+    const c = COL[mask[i]] ?? COL[0];
+    const o = i * 4;
+    texData[o] = c[0]; texData[o + 1] = c[1]; texData[o + 2] = c[2]; texData[o + 3] = c[3];
+  }
+  if (tex) tex.needsUpdate = true;
+}
+
+function encode(): string {
+  if (nzCount === 0) return '';
+  const bytes: number[] = [];
+  let i = 0;
+  while (i < CELLS) {
+    const v = mask[i] & 15;
+    let c = 1;
+    const end = Math.min(CELLS, i + 65535);
+    while (i + c < end && (mask[i + c] & 15) === v) c++;
+    bytes.push((c >> 8) & 255, c & 255, v);
+    i += c;
+  }
+  const raw = new Uint8Array(bytes);
+  let s = '';
+  const CH = 8192;
+  for (let k = 0; k < raw.length; k += CH) {
+    const slice = raw.subarray(k, Math.min(raw.length, k + CH));
+    s += String.fromCharCode.apply(null, slice as unknown as number[]);
+  }
+  return btoa(s);
+}
+
+/** reload the mask from the world file. Does nothing visible until the editor opens. */
+export function loadNav(src: string | undefined | null) {
+  mask.fill(0);
+  if (src && src.length < 400000) {
+    try {
+      const bin = atob(src);
+      let o = 0;
+      for (let i = 0; i + 2 < bin.length && o < CELLS; i += 3) {
+        const c = ((bin.charCodeAt(i) & 255) << 8) | (bin.charCodeAt(i + 1) & 255);
+        const v = bin.charCodeAt(i + 2) & 15;
+        const n = Math.min(c, CELLS - o);
+        if (v) mask.fill(v, o, o + n);
+        o += n;
+      }
+    } catch { mask.fill(0); }
+  }
+  recount();
+  flowDirty = true;
+  flowBuilt = false;
+  upload();
+}
+
+export function commitNav() {
+  recount();
+  level.nav = encode();
+  flowDirty = true;
+  if (tex) tex.needsUpdate = true;
+}
+
+export function paintNavDisc(x: number, z: number, radius: number, value: number) {
+  const v = value & 15;
+  const cell = (WORLD * 2) / NAV;
+  const r = Math.max(0, radius);
+  const r2 = r * r;
+  writeCell(indexAt(x, z), v);
+  if (r > 0) {
+    const pad = r + cell;
+    const span = WORLD * 2;
+    let ix0 = Math.floor(((x - pad + WORLD) / span) * NAV);
+    let ix1 = Math.floor(((x + pad + WORLD) / span) * NAV);
+    let iz0 = Math.floor(((z - pad + WORLD) / span) * NAV);
+    let iz1 = Math.floor(((z + pad + WORLD) / span) * NAV);
+    if (ix0 < 0) ix0 = 0; if (iz0 < 0) iz0 = 0;
+    if (ix1 >= NAV) ix1 = NAV - 1; if (iz1 >= NAV) iz1 = NAV - 1;
+    for (let iz = iz0; iz <= iz1; iz++) {
+      const cz = -WORLD + (iz + 0.5) * cell;
+      const dz = cz - z;
+      for (let ix = ix0; ix <= ix1; ix++) {
+        const cx = -WORLD + (ix + 0.5) * cell;
+        const dx = cx - x;
+        if (dx * dx + dz * dz <= r2) writeCell(iz * NAV + ix, v);
+      }
+    }
+  }
+  if (tex) tex.needsUpdate = true;
+}
+
+export function clearNavMask() {
+  mask.fill(0);
+  nzCount = 0;
+  greenCount = 0;
+  level.nav = '';
+  flowDirty = true;
+  flowBuilt = false;
+  upload();
+}
+
+const _n = new THREE.Vector3();
+const _p = new THREE.Vector3();
+function autoRed(x: number, z: number) {
+  if (waterDepth(x, z) > 0.08) return true;
+  const zone = rampZone(x, z);
+  if (zone === 'bank') return true;
+  if (zone === 'road') {
+    if (!terrainFaceAt(x, z, _n, _p)) return false;
+    return _n.y < RAMP_WALK_NY;
+  }
+  if (liftAt(x, z) < 0.45) return false;
+  if (!terrainFaceAt(x, z, _n, _p)) return false;
+  return _n.y < 0.82;
+}
+
+function stampCircle(x: number, z: number, r: number) {
+  const cell = (WORLD * 2) / NAV;
+  const lim = r + 0.2;
+  const lim2 = lim * lim;
+  const span = WORLD * 2;
+  const pad = lim + cell;
+  let ix0 = Math.floor(((x - pad + WORLD) / span) * NAV);
+  let ix1 = Math.floor(((x + pad + WORLD) / span) * NAV);
+  let iz0 = Math.floor(((z - pad + WORLD) / span) * NAV);
+  let iz1 = Math.floor(((z + pad + WORLD) / span) * NAV);
+  if (ix0 < 0) ix0 = 0; if (iz0 < 0) iz0 = 0;
+  if (ix1 >= NAV) ix1 = NAV - 1; if (iz1 >= NAV) iz1 = NAV - 1;
+  writeCell(indexAt(x, z), 8);
+  for (let iz = iz0; iz <= iz1; iz++) {
+    const cz = -WORLD + (iz + 0.5) * cell;
+    for (let ix = ix0; ix <= ix1; ix++) {
+      const cx = -WORLD + (ix + 0.5) * cell;
+      const dx = cx - x, dz = cz - z;
+      if (dx * dx + dz * dz <= lim2) writeCell(iz * NAV + ix, 8);
+    }
+  }
+}
+
+/** water, unwalkable sculpt and ramp banks, F9 rocks and rock walls. Does not clear the rest. */
+export function prefillNavRed() {
+  const cell = (WORLD * 2) / NAV;
+  for (let iz = 0; iz < NAV; iz++) {
+    const z = -WORLD + (iz + 0.5) * cell;
+    for (let ix = 0; ix < NAV; ix++) {
+      const x = -WORLD + (ix + 0.5) * cell;
+      if (autoRed(x, z)) writeCell(iz * NAV + ix, 8);
+    }
+  }
+  for (const c of layers.rockCols) {
+    if (!c.active || c.r < 0.35) continue;
+    stampCircle(c.x, c.z, c.r);
+  }
+  for (const w of level.walls) {
+    if (w.deck) continue;
+    const a = wallAxes(w);
+    const reach = Math.hypot(w.w * 0.5, 0.8) + cell;
+    const span = WORLD * 2;
+    let ix0 = Math.floor(((w.x - reach + WORLD) / span) * NAV);
+    let ix1 = Math.floor(((w.x + reach + WORLD) / span) * NAV);
+    let iz0 = Math.floor(((w.z - reach + WORLD) / span) * NAV);
+    let iz1 = Math.floor(((w.z + reach + WORLD) / span) * NAV);
+    if (ix0 < 0) ix0 = 0; if (iz0 < 0) iz0 = 0;
+    if (ix1 >= NAV) ix1 = NAV - 1; if (iz1 >= NAV) iz1 = NAV - 1;
+    for (let iz = iz0; iz <= iz1; iz++) {
+      const z = -WORLD + (iz + 0.5) * cell;
+      for (let ix = ix0; ix <= ix1; ix++) {
+        const x = -WORLD + (ix + 0.5) * cell;
+        const dx = x - w.x, dz = z - w.z;
+        const lx = dx * a.rx + dz * a.rz;
+        const lz = dx * a.nx + dz * a.nz;
+        if (Math.abs(lx) <= w.w * 0.5 + cell * 0.25 && Math.abs(lz) <= 0.85) writeCell(iz * NAV + ix, 8);
+      }
+    }
+  }
+  commitNav();
+}
+
+export function mountNav(scene: THREE.Scene) {
+  if (mesh) return;
+  const span = WORLD * 2;
+  const g = new THREE.PlaneGeometry(span, span, NAV - 1, NAV - 1);
+  g.rotateX(-Math.PI / 2);
+  const uv = g.attributes.uv as THREE.BufferAttribute;
+  for (let i = 0; i < uv.count; i++) uv.setY(i, 1 - uv.getY(i));
+  texData = new Uint8Array(CELLS * 4);
+  tex = new THREE.DataTexture(texData, NAV, NAV, THREE.RGBAFormat);
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.generateMipmaps = false;
+  tex.flipY = false;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  const mat = new THREE.MeshBasicMaterial({
+    map: tex, transparent: true, depthWrite: false, toneMapped: false,
+    polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
+  });
+  mesh = new THREE.Mesh(g, mat);
+  mesh.name = 'nav-mask';
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 4;
+  mesh.visible = false;
+  mesh.userData.noAO = true;
+  mesh.raycast = () => { /* ground brush uses the height field, not this overlay */ };
+  geo = g;
+  scene.add(mesh);
+  upload();
+  refreshNavGround();
+}
+
+export function setNavEditor(on: boolean) {
+  if (!mesh) return;
+  mesh.visible = on;
+  if (on) refreshNavGround();
+}
+
+export function refreshNavGround() {
+  if (!geo) return;
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), z = pos.getZ(i);
+    pos.setY(i, heightAt(x, z) + 0.28);
+  }
+  pos.needsUpdate = true;
+  geo.computeBoundingSphere();
+}
+
+const _fr = new THREE.Frustum();
+const _fm = new THREE.Matrix4();
+const _fp = new THREE.Vector3();
+/** true when the point is outside the camera, or the camera is not ready yet */
+export function navOffCamera(x: number, z: number) {
+  const cam = G.camera;
+  if (!cam) return true;
+  _fm.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+  _fr.setFromProjectionMatrix(_fm);
+  _fp.set(x, heightAt(x, z) + 0.9, z);
+  return !_fr.containsPoint(_fp);
+}
+
+/** 0 reject, 1 allowed but not preferred, 2 take it. Mask off always returns 2. */
+export function navSpawnRank(kind: NavKind, x: number, z: number): 0 | 1 | 2 {
+  if (nzCount === 0) return 2;
+  const i = indexAt(x, z);
+  if (forbidden(kind, mask[i])) return 0;
+  const dist = kind === 'fauna' ? distF : distR;
+  if (flowBuilt && dist[i] >= INF) return 0;
+  if (greenCount > 0) return (mask[i] & 1) ? 2 : 1;
+  return 2;
+}
+
+function enq(i: number) { queue[qt++] = i; }
+
+function floodForbid(start: number, bit: number, into: number[]) {
+  const stack = [start];
+  seen[start] = 1;
+  into.push(start);
+  while (stack.length) {
+    const c = stack.pop() as number;
+    const ix = c % NAV, iz = (c / NAV) | 0;
+    for (let k = 0; k < 4; k++) {
+      const jx = ix + D4[k][0], jz = iz + D4[k][1];
+      if (jx < 0 || jz < 0 || jx >= NAV || jz >= NAV) continue;
+      const n = jz * NAV + jx;
+      if (seen[n] || (mask[n] & bit) === 0) continue;
+      seen[n] = 1;
+      into.push(n);
+      stack.push(n);
+    }
+  }
+}
+
+function buildKind(kind: NavKind, goals: number[]) {
+  const bit = bitOf(kind);
+  const dist = kind === 'fauna' ? distF : distR;
+  const dirX = kind === 'fauna' ? dxF : dxR;
+  const dirZ = kind === 'fauna' ? dzF : dzR;
+  const pat = kind === 'fauna' ? patF : patR;
+  dist.fill(INF);
+  dirX.fill(0); dirZ.fill(0); pat.fill(0);
+  qh = 0; qt = 0;
+  seen.fill(0);
+  const comp: number[] = [];
+  for (const g of goals) {
+    if ((mask[g] & bit) === 0) {
+      if (dist[g] === INF) { dist[g] = 0; enq(g); }
+      continue;
+    }
+    if (seen[g]) continue;
+    comp.length = 0;
+    floodForbid(g, bit, comp);
+    const greens: number[] = [];
+    const anys: number[] = [];
+    for (let ci = 0; ci < comp.length; ci++) {
+      const c = comp[ci];
+      const ix = c % NAV, iz = (c / NAV) | 0;
+      for (let k = 0; k < 4; k++) {
+        const jx = ix + D4[k][0], jz = iz + D4[k][1];
+        if (jx < 0 || jz < 0 || jx >= NAV || jz >= NAV) continue;
+        const n = jz * NAV + jx;
+        if (mask[n] & bit) continue;
+        if (mask[n] & 1) greens.push(n); else anys.push(n);
+      }
+    }
+    const use = greens.length ? greens : anys;
+    for (let u = 0; u < use.length; u++) {
+      const m = use[u];
+      if (dist[m] === 0 && !pat[m]) continue;
+      if (dist[m] === INF) { dist[m] = 0; pat[m] = 1; enq(m); }
+    }
+  }
+  while (qh < qt) {
+    const c = queue[qh++];
+    const ix = c % NAV, iz = (c / NAV) | 0;
+    for (let k = 0; k < 8; k++) {
+      const ox = D8[k][0], oz = D8[k][1];
+      const jx = ix + ox, jz = iz + oz;
+      if (jx < 0 || jz < 0 || jx >= NAV || jz >= NAV) continue;
+      if (ox !== 0 && oz !== 0) {
+        const a = iz * NAV + jx, b = jz * NAV + ix;
+        if ((mask[a] & bit) && (mask[b] & bit)) continue;
+      }
+      const n = jz * NAV + jx;
+      if (mask[n] & bit) continue;
+      if (dist[n] !== INF) continue;
+      dist[n] = dist[c] + 1;
+      dirX[n] = Math.sign(ix - jx);
+      dirZ[n] = Math.sign(iz - jz);
+      enq(n);
+    }
+  }
+  for (let iz = 0; iz < NAV; iz++) {
+    for (let ix = 0; ix < NAV; ix++) {
+      const i = iz * NAV + ix;
+      if (!pat[i]) continue;
+      let inx = 0, inz = 0;
+      for (let k = 0; k < 4; k++) {
+        const jx = ix + D4[k][0], jz = iz + D4[k][1];
+        if (jx < 0 || jz < 0 || jx >= NAV || jz >= NAV) continue;
+        if (mask[jz * NAV + jx] & bit) { inx += D4[k][0]; inz += D4[k][1]; }
+      }
+      let sx = Math.sign(-inz), sz = Math.sign(inx);
+      if (sx === 0 && sz === 0) { sx = 1; sz = 0; }
+      const jx = ix + sx, jz = iz + sz;
+      const ok = jx >= 0 && jz >= 0 && jx < NAV && jz < NAV && (mask[jz * NAV + jx] & bit) === 0;
+      if (!ok) { sx = -sx || 1; sz = -sz; }
+      dirX[i] = sx; dirZ[i] = sz;
+    }
+  }
+  qh = 0; qt = 0;
+  seen.fill(0);
+  for (let i = 0; i < CELLS; i++) {
+    if (seen[i] || (mask[i] & bit) === 0) continue;
+    comp.length = 0;
+    floodForbid(i, bit, comp);
+    let greens = 0;
+    const borders: number[] = [];
+    for (let ci = 0; ci < comp.length; ci++) {
+      const c = comp[ci];
+      const ix = c % NAV, iz = (c / NAV) | 0;
+      for (let k = 0; k < 4; k++) {
+        const jx = ix + D4[k][0], jz = iz + D4[k][1];
+        if (jx < 0 || jz < 0 || jx >= NAV || jz >= NAV) continue;
+        const n = jz * NAV + jx;
+        if (mask[n] & bit) continue;
+        const g = (mask[n] & 1) !== 0;
+        if (g) greens++;
+        borders.push(c, D4[k][0], D4[k][1], g ? 1 : 0);
+      }
+    }
+    for (let b = 0; b < borders.length; b += 4) {
+      const c = borders[b], ox = borders[b + 1], oz = borders[b + 2], g = borders[b + 3];
+      if (greens > 0 && !g) continue;
+      if (dist[c] !== INF) continue;
+      dist[c] = 1;
+      dirX[c] = Math.sign(ox) || (ox !== 0 ? 1 : 0);
+      dirZ[c] = Math.sign(oz) || (oz !== 0 ? 1 : 0);
+      enq(c);
+    }
+  }
+  while (qh < qt) {
+    const c = queue[qh++];
+    const ix = c % NAV, iz = (c / NAV) | 0;
+    for (let k = 0; k < 4; k++) {
+      const jx = ix + D4[k][0], jz = iz + D4[k][1];
+      if (jx < 0 || jz < 0 || jx >= NAV || jz >= NAV) continue;
+      const n = jz * NAV + jx;
+      if ((mask[n] & bit) === 0) continue;
+      if (dist[n] !== INF) continue;
+      dist[n] = dist[c] + 1;
+      dirX[n] = Math.sign(ix - jx);
+      dirZ[n] = Math.sign(iz - jz);
+      enq(n);
+    }
+  }
+}
+
+function rebuild(px: number, pz: number, fx: number | null, fz: number | null) {
+  const goals = [indexAt(px, pz)];
+  if (fx != null && fz != null) {
+    const f = indexAt(fx, fz);
+    if (f !== goals[0]) goals.push(f);
+  }
+  buildKind('fauna', goals);
+  buildKind('raider', goals);
+}
+
+/** player or the nearest lit fire changed cell, the mask changed, or 0.25s elapsed */
+export function tickNav(dt: number, px: number, pz: number) {
+  if (nzCount === 0) { flowBuilt = false; return; }
+  acc += dt;
+  let fx: number | null = null, fz: number | null = null, best = 1e18;
+  for (let i = 0; i < fires.length; i++) {
+    const f = fires[i];
+    if (f.fuel <= 0) continue;
+    const d = (f.pos.x - px) * (f.pos.x - px) + (f.pos.z - pz) * (f.pos.z - pz);
+    if (d < best) { best = d; fx = f.pos.x; fz = f.pos.z; }
+  }
+  const pc = indexAt(px, pz);
+  const fc = fx == null ? -1 : indexAt(fx, fz as number);
+  const s = pc + (fc + 1) * CELLS;
+  if (flowBuilt && !flowDirty && s === sig && acc < 0.25) return;
+  acc = 0; sig = s; flowDirty = false;
+  rebuild(px, pz, fx, fz);
+  flowBuilt = true;
+}
+
+function stepOk(kind: NavKind, ox: number, oz: number, nx: number, nz: number, inside: boolean) {
+  const bit = bitOf(kind);
+  if (!inside) {
+    for (let s = 1; s <= 3; s++) {
+      const t = s / 3;
+      if (mask[indexAt(ox + (nx - ox) * t, oz + (nz - oz) * t)] & bit) return false;
+    }
+    return true;
+  }
+  const dist = kind === 'fauna' ? distF : distR;
+  const d0 = dist[indexAt(ox, oz)];
+  for (let s = 1; s <= 3; s++) {
+    const t = s / 3;
+    const j = indexAt(ox + (nx - ox) * t, oz + (nz - oz) * t);
+    if ((mask[j] & bit) && dist[j] > d0) return false;
+  }
+  const j1 = indexAt(nx, nz);
+  if ((mask[j1] & bit) === 0) return true;
+  return dist[j1] < d0 && dist[j1] < INF;
+}
+
+function slideAlong(kind: NavKind, ox: number, oz: number, step: number, inside: boolean) {
+  const i = indexAt(ox, oz);
+  const dist = kind === 'fauna' ? distF : distR;
+  const dirX = kind === 'fauna' ? dxF : dxR;
+  const dirZ = kind === 'fauna' ? dzF : dzR;
+  const d0 = dist[i];
+  const vx = dirX[i], vz = dirZ[i];
+  const len = Math.hypot(vx, vz);
+  if (len > 0.01) {
+    const sx = ox + (vx / len) * step, sz = oz + (vz / len) * step;
+    if (stepOk(kind, ox, oz, sx, sz, inside)) return { x: sx, z: sz };
+  }
+  if (inside) return null;
+  let best: { x: number; z: number } | null = null;
+  let bd = d0;
+  for (let k = 0; k < 8; k++) {
+    const oxd = D8[k][0], ozd = D8[k][1];
+    const l = Math.hypot(oxd, ozd);
+    const sx = ox + (oxd / l) * step, sz = oz + (ozd / l) * step;
+    if (!stepOk(kind, ox, oz, sx, sz, false)) continue;
+    const d1 = dist[indexAt(sx, sz)];
+    if (d1 < bd) { bd = d1; best = { x: sx, z: sz }; }
+  }
+  return best;
+}
+
+/**
+ * Keep the step when it stays legal. A step into a forbidden cell slides along the flow
+ * instead of crossing. An entity already inside may only move toward a lower distance or out.
+ */
+export function steerNav(kind: NavKind, ox: number, oz: number, nx: number, nz: number) {
+  if (nzCount === 0 || !flowBuilt) return { x: nx, z: nz };
+  const step = Math.hypot(nx - ox, nz - oz);
+  if (step < 1e-5) return { x: nx, z: nz };
+  const bit = bitOf(kind);
+  const i0 = indexAt(ox, oz);
+  const inside = (mask[i0] & bit) !== 0;
+  if (!inside) {
+    if (stepOk(kind, ox, oz, nx, nz, false)) return { x: nx, z: nz };
+    return slideAlong(kind, ox, oz, step, false) ?? { x: ox, z: oz };
+  }
+  if (stepOk(kind, ox, oz, nx, nz, true)) return { x: nx, z: nz };
+  return slideAlong(kind, ox, oz, step, true) ?? { x: ox, z: oz };
+}

@@ -35,6 +35,7 @@ import { addEnt, removeEnt, rebuildEnt, moveEnt, liveOf, showHelpers, KIND_NAMES
 import { HOUSE_KINDS } from './houses';
 import { attachFoliageShadow } from './foliagewind';
 import { WEATHERS } from './env';
+import { mountNav, setNavEditor, refreshNavGround, paintNavDisc, commitNav, clearNavMask, prefillNavRed, navCounts } from './nav';
 
 // ---------------------------------------------------------------- trees
 const _m = new THREE.Matrix4(), _p = new THREE.Vector3(), _q = new THREE.Quaternion(), _s = new THREE.Vector3(), _box = new THREE.Box3();
@@ -809,7 +810,8 @@ export function initEditor(scene: THREE.Scene, cam: THREE.PerspectiveCamera, can
   rampGuide = new THREE.Line(lg, new THREE.LineBasicMaterial({ color: 0xe7f6c8, depthTest: false, transparent: true, fog: false }));
   rampGuide.visible = false; rampGuide.renderOrder = 11; rampGuide.frustumCulled = false; scene.add(rampGuide);
   onRoadsChanged(() => repaintMinimap());
-  onSculptChanged(() => repaintMinimap());
+  onSculptChanged(() => { repaintMinimap(); refreshNavGround(); });
+  mountNav(scene);
   buildUI();
   window.addEventListener('keydown', onKey, true);
   window.addEventListener('keyup', (e) => keys.delete(e.code));
@@ -836,6 +838,7 @@ export function toggle(force?: boolean) {
   dbg.on = on;
   setGateEditor(on);
   setShelterEditor(on);
+  setNavEditor(on);
   showHelpers(on);
   document.body.classList.toggle('dbg-on', on);
   root.style.display = on ? 'flex' : 'none';
@@ -1000,7 +1003,7 @@ function onKey(e: KeyboardEvent) {
   if (mainTab === 'baracca' && (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3')) renderHutPanel();
   keys.add(e.code);
 }
-let down: { x: number; y: number; b: number; moved: boolean; gizmo: boolean; paint?: boolean; ramp?: boolean } | null = null;
+let down: { x: number; y: number; b: number; moved: boolean; gizmo: boolean; paint?: boolean; ramp?: boolean; nav?: boolean } | null = null;
 // ---- road brush
 let mainTab = 'map';
 let packGizmo = false;
@@ -1052,10 +1055,35 @@ let snowTool = false;
 let rampTool = false;
 let rampA: { x: number; z: number } | null = null;
 const rp = { w: 4.5, bank: 4, snap: true };
+const nv = { v: 1, r: 4 };
 function brushR() { return road.tool === 'erase' ? Math.max(2, road.w * 0.6) : road.w / 2; }
+function refreshNavStat() {
+  const el = root?.querySelector('#dz-nvstat');
+  if (!el) return;
+  const c = navCounts();
+  el.textContent = c.n
+    ? `Celle dipinte: ${c.n} · verde ${c.g} · rosso ${c.r} · no fauna ${c.f} · no predoni ${c.p}`
+    : 'Maschera vuota: lupi, predoni e animali si muovono come prima.';
+}
 function moveCursor(cx: number, cy: number, shift = false) {
   if (!cursor) return;
   if (rampGuide) rampGuide.visible = false;
+  if (mainTab === 'nav') {
+    const g = groundAt(cx, cy);
+    cursor.visible = !!g;
+    if (!g) return;
+    const pos = cursor.geometry.attributes.position as THREE.BufferAttribute;
+    const R = Math.max(0.5, nv.r);
+    const col = nv.v === 1 ? 0x34d056 : nv.v === 8 ? 0xd6302a : nv.v === 2 ? 0xe8a42a : nv.v === 4 ? 0x408ae8 : 0xffffff;
+    for (let i = 0; i < pos.count; i++) {
+      const a = (i / pos.count) * Math.PI * 2;
+      const x = g.x + Math.cos(a) * R, z = g.z + Math.sin(a) * R;
+      pos.setXYZ(i, x, heightAt(x, z) + 0.32, z);
+    }
+    pos.needsUpdate = true; cursor.geometry.computeBoundingSphere();
+    (cursor.material as THREE.LineBasicMaterial).color.set(col);
+    return;
+  }
   if (sculptMode() && (wallTool || deckTool)) { cursor.visible = false; return; }
   const g = (sculptMode() && snowTool) ? snowAt(cx, cy) : (roadMode() ? groundAt(cx, cy) : null);
   cursor.visible = !!g;
@@ -1180,6 +1208,12 @@ function paintAt(cx: number, cy: number, first: boolean, shift = false) {
 }
 function onDown(e: PointerEvent) {
   if (!dbg.on) return;
+  if (mainTab === 'nav' && e.button === 0) {
+    down = { x: e.clientX, y: e.clientY, b: 0, moved: true, gizmo: false, paint: true, nav: true };
+    const g = groundAt(e.clientX, e.clientY);
+    if (g) paintNavDisc(g.x, g.z, nv.r, nv.v);
+    return;
+  }
   if (roadMode() && !(sculptMode() && (wallTool || deckTool)) && !(sculptMode() && rampTool && !caveTool) && e.button === 0 && (!e.shiftKey || (sculptMode() && snowTool))) {
     down = { x: e.clientX, y: e.clientY, b: 0, moved: true, gizmo: false, paint: true };
     paintAt(e.clientX, e.clientY, true, e.shiftKey);
@@ -1196,7 +1230,14 @@ function onDown(e: PointerEvent) {
 function onMove(e: PointerEvent) {
   if (dbg.on && e.target === dom) moveCursor(e.clientX, e.clientY, e.shiftKey);
   if (!dbg.on || !down || down.gizmo) return;
-  if (down.paint) { paintAt(e.clientX, e.clientY, false, e.shiftKey); return; }
+  if (down.paint) {
+    if (down.nav) {
+      const g = groundAt(e.clientX, e.clientY);
+      if (g) paintNavDisc(g.x, g.z, nv.r, nv.v);
+      return;
+    }
+    paintAt(e.clientX, e.clientY, false, e.shiftKey); return;
+  }
   if (down.ramp) return;
   const dx = e.clientX - down.x, dy = e.clientY - down.y;
   if (!down.moved && Math.hypot(dx, dy) < 4) return;
@@ -1235,7 +1276,15 @@ function onUp(e: PointerEvent) {
     moveCursor(e.clientX, e.clientY);
     return;
   }
-  if (d.paint) { if (sculptMode() && snowTool) endSnow(); else if (sculptMode() && caveTool) endCave(); else if (sculptMode()) endSculpt(); else if (grassMode()) endGrass(); else if (road.tool === 'draw') endRoad(); return; }
+  if (d.paint) {
+    if (d.nav) { commitNav(); refreshNavStat(); markDirty(); return; }
+    if (sculptMode() && snowTool) endSnow();
+    else if (sculptMode() && caveTool) endCave();
+    else if (sculptMode()) endSculpt();
+    else if (grassMode()) endGrass();
+    else if (road.tool === 'draw') endRoad();
+    return;
+  }
   if (d.b === 2 && !d.moved && sculptMode() && rampTool && !caveTool && rampA) {
     rampA = null;
     if (rampGuide) rampGuide.visible = false;
@@ -2373,7 +2422,7 @@ function buildUI() {
   const pk = (label: string, id: string, a: number, b: number, st: number) => row(label, `<input type="range" id="${id}r" min="${a}" max="${b}" step="${st}"><input type="number" id="${id}" step="${st}">`);
   root = $(`<div class="dz" style="display:none">
     <div class="dz-head"><b>DEBUG · EDITOR</b><span id="dz-status"></span><button id="dz-exit" title="Esci (F9)">✕</button></div>
-    <div class="dz-tabs"><button data-t="vehicle" class="dz-tab-car">Veicolo</button><button data-t="map" class="on">Mappa</button><button data-t="models">Modelli</button><button data-t="buildings">Edifici</button><button data-t="roads">Strade</button><button data-t="sculpt">Terreno</button><button data-t="grass">Erba</button><button data-t="gates">Pareti invisibili</button><button data-t="shelter">Zona Riparo</button><button data-t="baracca">Baracca</button><button data-t="ents">Entità</button><button data-t="pack">Zaino</button><button data-t="rifle">Fucile</button><button data-t="bow">Arco</button><button data-t="axe">Ascia</button><button data-t="enemy">Nemici</button><button data-t="light">Luce</button><button data-t="camera">Camera</button><button data-t="fx">EFFETTI</button><button data-t="save">Salva</button></div>
+    <div class="dz-tabs"><button data-t="vehicle" class="dz-tab-car">Veicolo</button><button data-t="map" class="on">Mappa</button><button data-t="models">Modelli</button><button data-t="buildings">Edifici</button><button data-t="roads">Strade</button><button data-t="sculpt">Terreno</button><button data-t="grass">Erba</button><button data-t="nav">Navigazione AI</button><button data-t="gates">Pareti invisibili</button><button data-t="shelter">Zona Riparo</button><button data-t="baracca">Baracca</button><button data-t="ents">Entità</button><button data-t="pack">Zaino</button><button data-t="rifle">Fucile</button><button data-t="bow">Arco</button><button data-t="axe">Ascia</button><button data-t="enemy">Nemici</button><button data-t="light">Luce</button><button data-t="camera">Camera</button><button data-t="fx">EFFETTI</button><button data-t="save">Salva</button></div>
     <div class="dz-body">
       <section data-p="map">
         <div class="dz-help">Trascina per muoverti · tasto destro (o Shift) per ruotare la visuale · rotella per lo zoom · WASD/frecce per scorrere · Q per girare · E posizione · R rotazione · Ctrl+C copia · Ctrl+V incolla · clic su qualsiasi elemento per sceglierlo</div>
@@ -2473,6 +2522,14 @@ function buildUI() {
         ${row('Scala', '<input type="range" id="dz-gs" min="0.35" max="2.2" step="0.05" value="1"><em id="dz-gsv">1</em>')}
         <div class="dz-btns"><button id="dz-gundo">↶ Annulla ultimo</button><button id="dz-gclear" class="warn">Cancella tutta l'erba</button></div>
         <div class="dz-help">Intensità alta: i ciuffi escono uno attaccato all'altro. Intensità bassa: restano più distanti. La scala cambia quanto è grande ogni ciuffo. Si piegano col vento come l'erba della valle. Si salva insieme al mondo.</div>
+      </section>
+      <section data-p="nav" style="display:none">
+        <div class="dz-help">Clic e trascina sul terreno. La maschera si vede solo con l'editor aperto e sparisce in partita. Vale per lupi, animali e predoni, anche quelli già in scena. Probabilità di incontro, Giorno 0, durata dell'assedio e fuga dalla bufera non cambiano. Salva il mondo la tiene, anche su GitHub.</div>
+        <div class="dz-btns dz-nvtool"><button data-nv="1" class="on">Verde (Tutti)</button><button data-nv="8">Rosso (Tutti)</button><button data-nv="2">Solo No Lupi/Animali</button><button data-nv="4">Solo No Predoni</button><button data-nv="0">Gomma</button></div>
+        ${row('Raggio pennello (m)', '<input type="range" id="dz-nvr" min="0.5" max="15" step="0.1" value="4"><em id="dz-nvrv">4</em>')}
+        <div class="dz-btns"><button id="dz-nvfill">Pre-compila rosso automatico</button><button id="dz-nvclear" class="warn">Svuota maschera</button></div>
+        <div class="dz-help" id="dz-nvstat"></div>
+        <div class="dz-help">Verde: tutti ci passano e, se c'è del verde, gli spawn lo preferiscono. Rosso: vietato a tutti. Solo No Lupi/Animali: i predoni passano. Solo No Predoni: lupi e animali passano. Gomma torna neutro. Il rosso automatico segna acqua, montagne non valicabili (scarpate delle rampe sì, carreggiata no) e le rocce dell'editor. Se il player o il falò stanno nel rosso, lupi e predoni si fermano alle imboccature libere e le pattugliano, senza saltare dentro né teletrasportarsi.</div>
       </section>
       <section data-p="gates" style="display:none">
         <div class="dz-help">Clic sul terreno per piazzare. 1 sposta, 2 ruota, 3 scala larghezza, altezza e spessore. In partita la parete non si vede: player e veicolo si fermano sulla faccia.</div>
@@ -2628,7 +2685,7 @@ function buildUI() {
         <div class="dz-btns"><button id="dz-save" class="main">💾 Salva il mondo</button></div>
         <div class="dz-help">Salva luci, effetti, l'inquadratura della camera, terreno, grotte, pareti rocciose, pareti invisibili, zone riparo, strade, erba, alberi, case, tende, casse, falò, modelli, la partenza del giocatore, l'aggancio dello zaino, gli agganci del fucile, la posizione del veicolo, i posti sul cassone e tutto quello che hai spostato, ruotato, scalato o eliminato. Quel salvataggio è il mondo con cui parte ogni partita nuova, anche dopo aver chiuso la pagina, e viene caricato sul repository GitHub valanga.</div>
         <div class="dz-btns"><button id="dz-export" class="main">⬇ Esporta la mappa</button><button id="dz-import">⬆ Importa file</button><button id="dz-build">Ricarica l'ultimo salvataggio</button></div>
-        <div class="dz-help">Esporta scarica <b>edits.json</b>: neve, montagne, grotte, acqua, strade, erba, pareti, pareti invisibili, zone riparo, alberi, case, oggetti messi e oggetti tolti. Sostituisci <b>public/assets/level/edits.json</b> nella copia locale e caricalo su GitHub.</div>
+        <div class="dz-help">Esporta scarica <b>edits.json</b>: neve, montagne, grotte, acqua, strade, erba, navigazione AI, pareti, pareti invisibili, zone riparo, alberi, case, oggetti messi e oggetti tolti. Sostituisci <b>public/assets/level/edits.json</b> nella copia locale e caricalo su GitHub.</div>
         <input type="file" id="dz-file" accept=".json,application/json" style="display:none">
         <div id="dz-vers"></div>
       </section>
@@ -2692,9 +2749,10 @@ function buildUI() {
       leavePackEdit();
       leaveRifleEdit();
       leaveVehicleEdit();
-      if (mainTab === 'roads' || mainTab === 'sculpt' || mainTab === 'grass' || mainTab === 'light' || mainTab === 'fx' || mainTab === 'save' || mainTab === 'camera') select(null);
+      if (mainTab === 'roads' || mainTab === 'sculpt' || mainTab === 'grass' || mainTab === 'nav' || mainTab === 'light' || mainTab === 'fx' || mainTab === 'save' || mainTab === 'camera') select(null);
     }
-    if (mainTab !== 'roads' && mainTab !== 'sculpt' && mainTab !== 'grass' && cursor) cursor.visible = false;
+    if (mainTab !== 'roads' && mainTab !== 'sculpt' && mainTab !== 'grass' && mainTab !== 'nav' && cursor) cursor.visible = false;
+    if (mainTab === 'nav') refreshNavStat();
   }));
   // map
   q('#dz-addp').onclick = () => placeNew('pine');
@@ -2925,6 +2983,7 @@ function buildUI() {
   refreshFx();
   // save
   const saveWorld = async () => {
+    commitNav();
     commitPackFit();
     commitVehicle();
     rememberRifleGrip();
@@ -3257,6 +3316,7 @@ function buildUI() {
   const MAP_FILE = 'edits.json';
   const mapJson = () => {
     endSnow(); endSculpt(); endGrass(); endRoad();
+    commitNav();
     if (sel) sel.record();
     commitPackFit();
     commitVehicle();
@@ -3273,6 +3333,7 @@ function buildUI() {
       `tolti dal mondo ${data.fixtures.filter((f) => f.del).length + data.sites.filter((s) => s.del).length}`,
       `pareti ${data.walls.length}`,
       `grotte ${data.caves?.length ?? 0}`,
+      `navigazione ${data.nav ? 'sì' : 'no'}`,
       `pareti invisibili ${data.gates?.length ?? 0}`,
       `zone riparo ${data.shelters?.length ?? 0}`,
       `oggetti ${data.models.placed.length + data.ents.length}`,
@@ -3374,6 +3435,27 @@ function buildUI() {
   gsI.oninput = () => { gr.sc = parseFloat(gsI.value); q('#dz-gsv').textContent = gsI.value; };
   q('#dz-gundo').onclick = () => { if (undoGrass()) markDirty(); };
   q('#dz-gclear').onclick = () => { if (confirm('Cancellare tutta l\'erba dipinta? Puoi sempre tornare a una versione salvata.') && clearGrass()) markDirty(); };
+  root.querySelectorAll<HTMLElement>('.dz-nvtool button').forEach((b) => (b.onclick = () => {
+    nv.v = +(b.dataset.nv ?? 1);
+    root.querySelectorAll('.dz-nvtool button').forEach((x) => x.classList.toggle('on', x === b));
+  }));
+  const nvr = q<HTMLInputElement>('#dz-nvr');
+  nvr.oninput = () => { nv.r = Math.min(15, Math.max(0.5, parseFloat(nvr.value) || 4)); q('#dz-nvrv').textContent = String(Math.round(nv.r * 10) / 10); };
+  q('#dz-nvfill').onclick = () => {
+    status('Segno acqua, montagne e rocce…');
+    prefillNavRed();
+    refreshNavStat();
+    markDirty();
+    status('Rosso automatico pronto. Dipingi il verde sulle vie, poi Salva il mondo.');
+  };
+  q('#dz-nvclear').onclick = () => {
+    if (!confirm('Svuotare tutta la maschera di navigazione?')) return;
+    clearNavMask();
+    refreshNavStat();
+    markDirty();
+    status('Maschera svuotata.');
+  };
+  refreshNavStat();
   const gwI = q<HTMLInputElement>('#dz-gw'), ghI = q<HTMLInputElement>('#dz-gh'), gtI = q<HTMLInputElement>('#dz-gthick');
   gwI.oninput = () => { gateSz.w = parseFloat(gwI.value); q('#dz-gwv').textContent = gwI.value; };
   ghI.oninput = () => { gateSz.h = parseFloat(ghI.value); q('#dz-ghv').textContent = ghI.value; };

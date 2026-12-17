@@ -5,6 +5,7 @@ import { gltfs } from './models';
 import { heightAt, normalAt, PLAY, snowThick } from './terrain';
 import { caveGround } from './caves';
 import { rampClosed } from './ramp';
+import { steerNav } from './nav';
 import { addCircle, moveCircle, resolve, query, type Col } from './collide';
 import { angleDiff, clamp } from './util';
 import { sfx } from './audio';
@@ -690,6 +691,10 @@ export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: 
   if (!flying && rampClosed(p.x, p.z)) { p.x = snowX; p.z = snowZ; }
   const rr = Math.hypot(p.x, p.z);
   if (rr > PLAY) { p.x *= PLAY / rr; p.z *= PLAY / rr; }
+  if (!flying) {
+    const s = steerNav('fauna', snowX, snowZ, p.x, p.z);
+    p.x = s.x; p.z = s.z;
+  }
   a.pos.x = p.x; a.pos.z = p.z;
   if (a.col) { a.col.active = true; moveCircle(a.col, a.pos.x, a.pos.z); }
   const lift = a.state === 'leap' ? arc : a.state === 'jump' ? Math.sin(Math.min(1, (a.hop ?? 0) / 1.15) * Math.PI) * 0.9 : 0;

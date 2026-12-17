@@ -16,6 +16,7 @@ import { refreshSnowArea } from './snowlayer';
 import { ITEMS } from './items';
 import { WEATHERS } from './env';
 import { faunaSuspended } from './blizzard';
+import { navMaskOn, navSpawnRank, navOffCamera } from './nav';
 
 export const KIND_NAMES: Record<EntKind, string> = { enemy: 'Nemico', ezone: 'Zona nemici', azone: 'Zona animali', trigger: 'Trigger', house: 'Casa', object: 'Oggetto' };
 export const WEAPON_NAMES: Record<string, string> = { rifle: 'Fucile', axe: 'Ascia', club: 'Mazza', none: 'Disarmato' };
@@ -291,14 +292,19 @@ function freeSpot(x: number, z: number) {
   }
   return true;
 }
-function zonePoint(e: EntPlace, px: number, pz: number, minD: number) {
+function zonePoint(e: EntPlace, px: number, pz: number, minD: number, kind: 'fauna' | 'raider') {
   const rad = Math.max(1, e.s[0]);
+  let mid: { x: number; z: number } | null = null;
   for (let k = 0; k < 10; k++) {
     const a = R() * 6.28, d = Math.sqrt(R()) * rad, x = e.p[0] + Math.cos(a) * d, z = e.p[2] + Math.sin(a) * d;
     if (Math.hypot(x - px, z - pz) < minD || !freeSpot(x, z)) continue;
-    return { x, z };
+    if (!navMaskOn()) return { x, z };
+    if (!navOffCamera(x, z)) continue;
+    const rank = navSpawnRank(kind, x, z);
+    if (rank === 2) return { x, z };
+    if (rank === 1 && !mid) mid = { x, z };
   }
-  return null;
+  return mid;
 }
 function pickWeapon(w: string): Weapon {
   if (w !== 'mix') return w as Weapon;
@@ -324,7 +330,7 @@ function tickZone(L: Live, px: number, pz: number) {
     }
     if (!L.on || !win || !dueReady(s.due)) continue;
     if (e.k === 'azone' && faunaSuspended()) continue;
-    const pt = zonePoint(e, px, pz, 35); if (!pt) continue;
+    const pt = zonePoint(e, px, pz, 35, e.k === 'ezone' ? 'raider' : 'fauna'); if (!pt) continue;
     if (e.k === 'ezone') {
       const r = spawnRaider(pt.x, pt.z, raiderOpts(o, pickWeapon(String(o.weapon))));
       r.tag = e.id; r.home.set(e.p[0] + (pt.x - e.p[0]) * 0.5, 0, e.p[2] + (pt.z - e.p[2]) * 0.5); r.roam = Math.min(15, Math.max(3, e.s[0] * 0.4));
@@ -346,9 +352,15 @@ function spawnNear(what: string, n: number, cx: number, cz: number, px: number, 
   if (what === 't:wolfpack') { for (let i = 0; i < Math.max(1, Math.round(n)); i++) spawnWolfPack(px, pz); return; }
   for (let i = 0; i < Math.max(1, Math.min(20, Math.round(n))); i++) {
     let pt: { x: number; z: number } | null = null;
-    for (let k = 0; k < 12 && !pt; k++) {
+    let rank = 0;
+    const kind = animal ? 'fauna' as const : 'raider' as const;
+    for (let k = 0; k < 12; k++) {
       const a = R() * 6.28, d = 20 + R() * 12, x = cx + Math.cos(a) * d, z = cz + Math.sin(a) * d;
-      if (Math.hypot(x - px, z - pz) > 16 && freeSpot(x, z)) pt = { x, z };
+      if (Math.hypot(x - px, z - pz) <= 16 || !freeSpot(x, z)) continue;
+      if (!navMaskOn()) { pt = { x, z }; break; }
+      if (!navOffCamera(x, z)) continue;
+      const r = navSpawnRank(kind, x, z);
+      if (r > rank) { pt = { x, z }; rank = r; if (r === 2) break; }
     }
     if (!pt) continue;
     const t = what.slice(2);

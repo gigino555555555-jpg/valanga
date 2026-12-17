@@ -8,6 +8,7 @@ import { buildHeights, makeTerrain, makeRiver, sharedUniforms, POI, snowThick, s
 import { buildVegetation, buildStructures, buildings, trees, layers, updateTreeLod } from './world';
 import { initMinimap, updateMinimap } from './minimap';
 import { loadLevel, setBaked, level } from './leveldata';
+import { loadNav, tickNav } from './nav';
 import { loadGear } from './gear';
 import { initProps, updateProps } from './custom';
 import { cutCam, buildingZoom } from './buildings';
@@ -70,6 +71,7 @@ async function boot() {
   const host = gameHost();
   await waitSize(host);
   const lv = await loadLevel(); setBaked(lv.baked);
+  loadNav(level.nav);
   if (typeof level.hour === 'number' && isFinite(level.hour)) G.hour = level.hour;
   if (level.weather) {
     const w = level.weather;
@@ -316,6 +318,7 @@ async function boot() {
     if (!playing && renderer.domElement) renderer.domElement.style.cursor = '';
     cutCam.copy(camera.position);
     if (playing) {
+      tickNav(dt, P.pos.x, P.pos.z);
       updatePlayer(dt);
       updateAnimals(dt, { pos: P.pos, heading: P.heading, hurt, noise: P.noise, torch: G.torchLit, inCar: P.inCar, carPos: car.pos, carSpeed: Math.abs(car.speed) });
       updateRaiders(dt, { pos: P.pos, hurt, wound, inCar: P.inCar, speed: P.speed });

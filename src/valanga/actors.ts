@@ -4,6 +4,7 @@ import { G, notify } from './state';
 import { heightAt, POI, PLAY, MAPK, normalAt, floorAt, snowThick, waterDepth } from './terrain';
 import { caveGround } from './caves';
 import { rampClosed } from './ramp';
+import { steerNav, navMaskOn, navSpawnRank, navOffCamera } from './nav';
 import { applyFit, dominantClip, ENEMY_AXE_ANIMS, ENEMY_RIFLE_ANIMS } from './gear';
 import { spawnChar, gltfs, clips, Anim, findBone } from './models';
 import { resolve, blocked, query, moveCircle } from './collide';
@@ -140,12 +141,25 @@ export function removeAnimal(a) {
 }
 export function populateAnimals() {
 	const rnd = (r) => {
+		if (!navMaskOn()) {
+			for (;;) {
+				const x = (R() * 2 - 1) * r, z = (R() * 2 - 1) * r;
+				if (Math.hypot(x, z) < r && Math.hypot(x - POI.start.x, z - POI.start.z) > 40) return { x, z };
+			}
+		}
+		let mid = null;
+		for (let t = 0; t < 64; t++) {
+			const x = (R() * 2 - 1) * r, z = (R() * 2 - 1) * r;
+			if (Math.hypot(x, z) >= r || Math.hypot(x - POI.start.x, z - POI.start.z) <= 40) continue;
+			const rank = navSpawnRank('fauna', x, z);
+			if (!rank) continue;
+			if (rank === 2 && navOffCamera(x, z)) return { x, z };
+			if (!mid) mid = { x, z };
+		}
+		if (mid) return mid;
 		for (;;) {
 			const x = (R() * 2 - 1) * r, z = (R() * 2 - 1) * r;
-			if (Math.hypot(x, z) < r && Math.hypot(x - POI.start.x, z - POI.start.z) > 40) return {
-				x,
-				z
-			};
+			if (Math.hypot(x, z) < r && Math.hypot(x - POI.start.x, z - POI.start.z) > 40) return { x, z };
 		}
 	};
 	for (let i = 0; i < Math.round(16 * Math.min(MAPK, 2)); i++) {
@@ -256,14 +270,18 @@ function offScreen(x, z, cx, cz) {
 	return !_fr.containsPoint(_fp);
 }
 function hiddenSpot(cx, cz) {
+	let mid = null;
 	for (let i = 0; i < 36; i++) {
 		const ang = R() * Math.PI * 2;
 		const dist = 26 + R() * 10;
 		const x = cx + Math.cos(ang) * dist, z = cz + Math.sin(ang) * dist;
 		if (spawnBlocked(x, z) || !offScreen(x, z, cx, cz)) continue;
-		return { x, z };
+		if (!navMaskOn()) return { x, z };
+		const rank = navSpawnRank('fauna', x, z);
+		if (rank === 2) return { x, z };
+		if (rank === 1 && !mid) mid = { x, z };
 	}
-	return null;
+	return mid;
 }
 export function spawnWolfPack(px, pz, toward = null) {
 	const aim = toward && isFinite(toward.x) && isFinite(toward.z) ? toward : { x: px, z: pz };
@@ -276,7 +294,7 @@ export function spawnWolfPack(px, pz, toward = null) {
 	for (let i = 0; i < 3; i++) {
 		const side = (i - 1) * 2.1;
 		let x = spot.x + rx * side, z = spot.z + rz * side;
-		if (spawnBlocked(x, z) || !offScreen(x, z, aim.x, aim.z)) { x = spot.x; z = spot.z; }
+		if (spawnBlocked(x, z) || !offScreen(x, z, aim.x, aim.z) || (navMaskOn() && !navSpawnRank('fauna', x, z))) { x = spot.x; z = spot.z; }
 		const w = spawnAnimal("wolf", x, z);
 		w.pack = id;
 		w.state = "approach";
@@ -595,6 +613,10 @@ export function updateAnimals(dt, player) {
 			p.x *= PLAY / rr;
 			p.z *= PLAY / rr;
 			a.heading += Math.PI * dt;
+		}
+		{
+			const s = steerNav('fauna', px, pz, p.x, p.z);
+			p.x = s.x; p.z = s.z;
 		}
 		a.pos.x = p.x;
 		a.pos.z = p.z;
@@ -1037,6 +1059,10 @@ export function updateRaiders(dt, player) {
 		};
 		resolve(p, .35);
 		if (rampClosed(p.x, p.z)) { p.x = px; p.z = pz; }
+		{
+			const s = steerNav('raider', px, pz, p.x, p.z);
+			p.x = s.x; p.z = s.z;
+		}
 		r.pos.x = p.x;
 		r.pos.z = p.z;
 		r.pos.y = Math.max(heightAt(p.x, p.z), floorAt(p.x, p.z));
