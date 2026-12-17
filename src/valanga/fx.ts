@@ -6,6 +6,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
+import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { softDot, smokeTex, canvasTex } from './materials';
 import { heightAt, normalAt } from './terrain';
 
@@ -410,30 +411,210 @@ const GradeShader = {
 };
 
 const AO_LS = 'valanga-ao';
-export type AoLevel = 'off' | 'light' | 'medium';
+const RES_LS = 'valanga-res';
+export type AoLevel = 'off' | 'light' | 'medium' | 'high';
+export type ResLevel = 'native' | 'quality' | 'balanced' | 'performance';
+const RES_SCALE: Record<ResLevel, number> = { native: 1, quality: 0.85, balanced: 0.75, performance: 0.65 };
 let gtaoPass: GTAOPass | null = null;
+let composerRef: EffectComposer | null = null;
+let bloomRef: UnrealBloomPass | null = null;
+let fsrRef: FsrPass | null = null;
+let view = { w: 1, h: 1, pr: 1 };
 
 export function readAo(): AoLevel {
   try {
     const v = localStorage.getItem(AO_LS);
-    if (v === 'off' || v === 'light' || v === 'medium') return v;
+    if (v === 'off' || v === 'light' || v === 'medium' || v === 'high') return v;
   } catch { /* private mode */ }
   return 'medium';
 }
+export function readRes(): ResLevel {
+  try {
+    const v = localStorage.getItem(RES_LS);
+    if (v === 'native' || v === 'quality' || v === 'balanced' || v === 'performance') return v;
+  } catch { /* private mode */ }
+  return 'balanced';
+}
+function scaleOf(level: ResLevel) { return RES_SCALE[level]; }
 
-/** Spenta / Leggera / Media. The snow-tuned radius stays; only blend and samples change. */
+/** Spenta / Leggera / Media / Alta. Radius stays snow-tuned except on Alta. */
 export function applyAo(level: AoLevel, persist = true) {
   if (persist) { try { localStorage.setItem(AO_LS, level); } catch { /* quota */ } }
   if (!gtaoPass) return;
   if (level === 'off') { gtaoPass.enabled = false; return; }
   gtaoPass.enabled = true;
+  const snow = { radius: 0.42, distanceExponent: 1.8, thickness: 1, scale: 1 };
   if (level === 'light') {
     gtaoPass.blendIntensity = 0.4;
-    gtaoPass.updateGtaoMaterial({ samples: 8 });
+    gtaoPass.updateGtaoMaterial({ ...snow, samples: 8 });
+  } else if (level === 'high') {
+    gtaoPass.blendIntensity = 0.8;
+    gtaoPass.updateGtaoMaterial({ radius: 0.48, distanceExponent: 1.9, thickness: 1, scale: 1, samples: 20 });
   } else {
     gtaoPass.blendIntensity = 0.62;
-    gtaoPass.updateGtaoMaterial({ samples: 12 });
+    gtaoPass.updateGtaoMaterial({ ...snow, samples: 12 });
   }
+}
+export function applyRes(level: ResLevel, persist = true) {
+  if (persist) { try { localStorage.setItem(RES_LS, level); } catch { /* quota */ } }
+  layoutPost(view.w, view.h, view.pr);
+}
+
+const fsQuad = new FullScreenQuad();
+const rtOpts = { type: THREE.HalfFloatType, depthBuffer: false, stencilBuffer: false, colorSpace: THREE.NoColorSpace };
+const PASSTHROUGH_VERT = `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+const EASU_FRAG = `uniform sampler2D tDiffuse; uniform vec2 uSrcSize; uniform vec2 uDstSize; varying vec2 vUv;
+float luma(vec3 c){ return dot(c, vec3(0.299, 0.587, 0.114)); }
+float lanczos(float x){
+  x = abs(x);
+  if (x < 0.0001) return 1.0;
+  if (x >= 2.0) return 0.0;
+  float p = 3.14159265 * x;
+  return sin(p) / p * sin(p * 0.5) / (p * 0.5);
+}
+vec3 tapAt(vec2 center){
+  vec2 uv = clamp(center / uSrcSize, 0.5 / uSrcSize, 1.0 - 0.5 / uSrcSize);
+  return texture2D(tDiffuse, uv).rgb;
+}
+void accum(inout vec3 acc, inout float wsum, vec3 c, vec2 tap, vec2 p, vec2 edge, vec2 dir, float alongR, float acrossR){
+  vec2 d = tap - p;
+  float w = clamp(lanczos(dot(d, edge) / alongR) * lanczos(dot(d, dir) / acrossR), -0.08, 1.0);
+  acc += c * w; wsum += w;
+}
+void main(){
+  vec2 p = vUv * uSrcSize;
+  vec2 o = floor(p) - vec2(1.0);
+  vec3 t0 = tapAt(o + vec2(0.5, 0.5));
+  vec3 t1 = tapAt(o + vec2(1.5, 0.5));
+  vec3 t2 = tapAt(o + vec2(2.5, 0.5));
+  vec3 t3 = tapAt(o + vec2(3.5, 0.5));
+  vec3 t4 = tapAt(o + vec2(0.5, 1.5));
+  vec3 t5 = tapAt(o + vec2(1.5, 1.5));
+  vec3 t6 = tapAt(o + vec2(2.5, 1.5));
+  vec3 t7 = tapAt(o + vec2(3.5, 1.5));
+  vec3 t8 = tapAt(o + vec2(0.5, 2.5));
+  vec3 t9 = tapAt(o + vec2(1.5, 2.5));
+  vec3 t10 = tapAt(o + vec2(2.5, 2.5));
+  vec3 t11 = tapAt(o + vec2(3.5, 2.5));
+  float l5 = luma(t5), l6 = luma(t6), l9 = luma(t9), l10 = luma(t10);
+  vec2 g = vec2((l6 + l10) - (l5 + l9), (l9 + l10) - (l5 + l6));
+  float gl = length(g);
+  vec2 dir = gl > 0.0001 ? g / gl : vec2(1.0, 0.0);
+  vec2 edge = vec2(-dir.y, dir.x);
+  float stretch = clamp(gl * 6.0, 0.0, 1.0);
+  float alongR = mix(1.05, 1.55, stretch);
+  float acrossR = mix(1.05, 0.62, stretch);
+  vec3 acc = vec3(0.0); float wsum = 0.0;
+  accum(acc, wsum, t0, o + vec2(0.5, 0.5), p, edge, dir, alongR, acrossR);
+  accum(acc, wsum, t1, o + vec2(1.5, 0.5), p, edge, dir, alongR, acrossR);
+  accum(acc, wsum, t2, o + vec2(2.5, 0.5), p, edge, dir, alongR, acrossR);
+  accum(acc, wsum, t3, o + vec2(3.5, 0.5), p, edge, dir, alongR, acrossR);
+  accum(acc, wsum, t4, o + vec2(0.5, 1.5), p, edge, dir, alongR, acrossR);
+  accum(acc, wsum, t5, o + vec2(1.5, 1.5), p, edge, dir, alongR, acrossR);
+  accum(acc, wsum, t6, o + vec2(2.5, 1.5), p, edge, dir, alongR, acrossR);
+  accum(acc, wsum, t7, o + vec2(3.5, 1.5), p, edge, dir, alongR, acrossR);
+  accum(acc, wsum, t8, o + vec2(0.5, 2.5), p, edge, dir, alongR, acrossR);
+  accum(acc, wsum, t9, o + vec2(1.5, 2.5), p, edge, dir, alongR, acrossR);
+  accum(acc, wsum, t10, o + vec2(2.5, 2.5), p, edge, dir, alongR, acrossR);
+  accum(acc, wsum, t11, o + vec2(3.5, 2.5), p, edge, dir, alongR, acrossR);
+  vec3 col = acc / max(wsum, 0.0001);
+  vec3 lo = min(min(t5, t6), min(t9, t10));
+  vec3 hi = max(max(t5, t6), max(t9, t10));
+  gl_FragColor = vec4(clamp(col, lo, hi), 1.0);
+}`;
+const RCAS_FRAG = `uniform sampler2D tDiffuse; uniform vec2 uTexel; uniform float uSharp; varying vec2 vUv;
+void main(){
+  vec3 a = texture2D(tDiffuse, vUv + vec2(0.0, -uTexel.y)).rgb;
+  vec3 b = texture2D(tDiffuse, vUv + vec2(-uTexel.x, 0.0)).rgb;
+  vec3 c = texture2D(tDiffuse, vUv).rgb;
+  vec3 d = texture2D(tDiffuse, vUv + vec2(uTexel.x, 0.0)).rgb;
+  vec3 e = texture2D(tDiffuse, vUv + vec2(0.0, uTexel.y)).rgb;
+  vec3 mn = min(c, min(min(a, b), min(d, e)));
+  vec3 mx = max(c, max(max(a, b), max(d, e)));
+  vec3 blur = (a + b + d + e) * 0.25;
+  gl_FragColor = vec4(clamp(c + (c - blur) * uSharp, mn, mx), 1.0);
+}`;
+
+function makeMat(fragment: string, uniforms: Record<string, THREE.IUniform>) {
+  return new THREE.ShaderMaterial({
+    uniforms, vertexShader: PASSTHROUGH_VERT, fragmentShader: fragment,
+    depthTest: false, depthWrite: false,
+  });
+}
+function drawMat(renderer: THREE.WebGLRenderer, mat: THREE.ShaderMaterial, target: THREE.WebGLRenderTarget | null) {
+  const prev = renderer.autoClear;
+  renderer.autoClear = false;
+  renderer.setRenderTarget(target);
+  if (target) renderer.clear(true, false, false);
+  fsQuad.material = mat;
+  fsQuad.render(renderer);
+  renderer.autoClear = prev;
+}
+
+class FsrPass extends Pass {
+  sw = 1; sh = 1; nw = 1; nh = 1; scale = 1;
+  bloom: UnrealBloomPass | null = null;
+  easuTarget = new THREE.WebGLRenderTarget(1, 1, rtOpts);
+  rcasTarget = new THREE.WebGLRenderTarget(1, 1, rtOpts);
+  outTarget = new THREE.WebGLRenderTarget(1, 1, rtOpts);
+  easu = makeMat(EASU_FRAG, {
+    tDiffuse: { value: null },
+    uSrcSize: { value: new THREE.Vector2(1, 1) },
+    uDstSize: { value: new THREE.Vector2(1, 1) },
+  });
+  rcas = makeMat(RCAS_FRAG, {
+    tDiffuse: { value: null },
+    uTexel: { value: new THREE.Vector2(1, 1) },
+    uSharp: { value: 0.16 },
+  });
+  color: THREE.Texture | null = null;
+  constructor() { super(); this.needsSwap = false; this.clear = false; }
+  setView(sw: number, sh: number, nw: number, nh: number, scale: number) {
+    this.sw = sw; this.sh = sh; this.nw = nw; this.nh = nh; this.scale = scale;
+    this.easuTarget.setSize(nw, nh);
+    this.rcasTarget.setSize(nw, nh);
+    this.outTarget.setSize(nw, nh);
+  }
+  render(renderer: THREE.WebGLRenderer, write: THREE.WebGLRenderTarget, read: THREE.WebGLRenderTarget, dt?: number, mask?: boolean) {
+    if (this.bloom && this.bloom.enabled) {
+      this.bloom.renderToScreen = false;
+      this.bloom.render(renderer, write, read, dt ?? 0, !!mask);
+    }
+    const src = read.texture;
+    const native = this.scale >= 0.999;
+    if (native) {
+      this.rcas.uniforms.tDiffuse.value = src;
+      this.rcas.uniforms.uTexel.value.set(1 / this.nw, 1 / this.nh);
+      this.rcas.uniforms.uSharp.value = 0.16;
+      drawMat(renderer, this.rcas, this.rcasTarget);
+    } else {
+      this.easu.uniforms.tDiffuse.value = src;
+      this.easu.uniforms.uSrcSize.value.set(this.sw, this.sh);
+      this.easu.uniforms.uDstSize.value.set(this.nw, this.nh);
+      drawMat(renderer, this.easu, this.easuTarget);
+      this.rcas.uniforms.tDiffuse.value = this.easuTarget.texture;
+      this.rcas.uniforms.uTexel.value.set(1 / this.nw, 1 / this.nh);
+      this.rcas.uniforms.uSharp.value = 0.32;
+      drawMat(renderer, this.rcas, this.rcasTarget);
+    }
+    this.color = this.rcasTarget.texture;
+  }
+}
+
+/** Scaled scene buffers, native canvas. Call on resize and when the upscale option changes. */
+export function layoutPost(cssW: number, cssH: number, pr: number) {
+  view = { w: Math.max(1, cssW), h: Math.max(1, cssH), pr: Math.max(0.1, pr) };
+  const nw = Math.max(1, Math.round(view.w * view.pr));
+  const nh = Math.max(1, Math.round(view.h * view.pr));
+  const scale = scaleOf(readRes());
+  const sw = Math.max(1, Math.round(nw * scale));
+  const sh = Math.max(1, Math.round(nh * scale));
+  if (composerRef) {
+    composerRef.setPixelRatio(1);
+    composerRef.setSize(sw, sh);
+  }
+  fsrRef?.setView(sw, sh, nw, nh, scale);
+  if (bloomRef) bloomRef.setSize(sw, sh);
 }
 
 function skipAo(object: THREE.Object3D) {
@@ -468,13 +649,34 @@ export function makeComposer(renderer: THREE.WebGLRenderer, scene: THREE.Scene, 
   composer.addPass(gtao);
   gtaoPass = gtao;
   applyAo(readAo(), false);
-  const bloom = new UnrealBloomPass(new THREE.Vector2(512, 512), 0.45, 0.55, 2.2);
-  composer.addPass(bloom);
-  // SMAA reads linear color, so it stays before OutputPass.
   composer.addPass(new SMAAPass());
-  composer.addPass(new OutputPass());
+  const fsr = new FsrPass();
+  const bloom = new UnrealBloomPass(new THREE.Vector2(512, 512), 0.45, 0.55, 2.2);
+  fsr.bloom = bloom;
+  composer.addPass(fsr);
+  const output = new OutputPass();
+  composer.addPass(output);
   const grade = new ShaderPass(GradeShader);
   composer.addPass(grade);
+  const origOut = output.render.bind(output);
+  output.render = function (renderer, writeBuffer, readBuffer, deltaTime, maskActive) {
+    const read = fsr.color ? { texture: fsr.color } as typeof readBuffer : readBuffer;
+    const toScreen = this.renderToScreen;
+    this.renderToScreen = false;
+    origOut(renderer, fsr.outTarget, read, deltaTime, maskActive);
+    this.renderToScreen = toScreen;
+  };
+  const origGrade = grade.render.bind(grade);
+  grade.render = function (renderer, writeBuffer, readBuffer, deltaTime, maskActive) {
+    const read = { texture: fsr.outTarget.texture } as typeof readBuffer;
+    origGrade(renderer, writeBuffer, read, deltaTime, maskActive);
+  };
+  composerRef = composer;
+  bloomRef = bloom;
+  fsrRef = fsr;
+  const sz = new THREE.Vector2();
+  renderer.getSize(sz);
+  layoutPost(sz.x, sz.y, renderer.getPixelRatio());
   return { composer, bloom, grade, gtao };
 }
 export { softDot };

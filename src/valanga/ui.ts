@@ -9,7 +9,7 @@ import { sfx } from './audio';
 import type { Container } from './entities';
 import { shackPlacing, cancelShackPlace, insideFinishedShack } from './shack';
 import { saveGame, saveInfo } from './save';
-import { applyAo, readAo, type AoLevel } from './fx';
+import { applyAo, applyRes, readAo, readRes, type AoLevel, type ResLevel } from './fx';
 import { cookView } from './cook';
 import { itemIcon, slotIcon } from './icons';
 import * as THREE from 'three';
@@ -578,6 +578,41 @@ export function uiKeys() {
 }
 
 // ---------------- pause menu (Esc): save the game ----------------
+const AO_CHOICES: [AoLevel, string][] = [['off', 'Spenta'], ['light', 'Leggera'], ['medium', 'Media'], ['high', 'Alta']];
+const RES_CHOICES: [ResLevel, string][] = [['native', 'Nativo (100%)'], ['quality', 'Qualità (85%)'], ['balanced', 'Bilanciato (75%)'], ['performance', 'Prestazioni (65%)']];
+function optionChoices(group: 'ao' | 'res', items: [string, string][], pause: boolean) {
+  const btn = pause ? ' class="btn"' : '';
+  return `<div class="opt-k">${group === 'res' ? 'Risoluzione 3D (Upscaling)' : 'Occlusione ambientale (AO)'}</div><div class="opt-choices${pause ? '' : ' menu-col'}" data-opt="${group}">${items.map(([v, n]) => `<button type="button"${btn} data-v="${v}">${n}</button>`).join('')}</div>`;
+}
+function optionsHtml(pause: boolean) {
+  return `${optionChoices('res', RES_CHOICES, pause)}${optionChoices('ao', AO_CHOICES, pause)}`;
+}
+function markOption(b: HTMLButtonElement, on: boolean) {
+  b.classList.toggle('on', on);
+}
+function bindOptions(root: ParentNode, sound: boolean) {
+  const paint = () => {
+    const ao = readAo(), res = readRes();
+    root.querySelectorAll<HTMLButtonElement>('[data-opt="ao"] button').forEach((b) => markOption(b, b.dataset.v === ao));
+    root.querySelectorAll<HTMLButtonElement>('[data-opt="res"] button').forEach((b) => markOption(b, b.dataset.v === res));
+  };
+  paint();
+  root.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest('button');
+    const group = b?.parentElement?.getAttribute('data-opt');
+    const v = b?.dataset.v;
+    if (!group || !v) return;
+    if (group === 'ao' && (v === 'off' || v === 'light' || v === 'medium' || v === 'high')) {
+      if (sound) sfx.click();
+      applyAo(v);
+      paint();
+    } else if (group === 'res' && (v === 'native' || v === 'quality' || v === 'balanced' || v === 'performance')) {
+      if (sound) sfx.click();
+      applyRes(v);
+      paint();
+    }
+  });
+}
 const when = (h: number, d: number) => `giorno ${d}, ore ${hh(h)}`;
 function savedLine() {
   const i = saveInfo();
@@ -594,14 +629,7 @@ export function openPause() {
     <div style="display:flex;flex-direction:column;gap:10px;margin:14px 0">
       <button class="btn big" id="pz-go">Riprendi</button>
       <button class="btn big" id="pz-save">💾 Salva partita</button>
-      <div style="text-align:left">
-        <div style="font-size:12px;letter-spacing:.04em;opacity:.8;margin:2px 0 6px">Occlusione ambientale (AO)</div>
-        <div id="pz-ao" style="display:flex;gap:6px">
-          <button class="btn" type="button" data-ao="off" style="flex:1">Spenta</button>
-          <button class="btn" type="button" data-ao="light" style="flex:1">Leggera</button>
-          <button class="btn" type="button" data-ao="medium" style="flex:1">Media</button>
-        </div>
-      </div>
+      <div style="text-align:left">${optionsHtml(true)}</div>
       <button class="btn" id="pz-menu">Torna al menu iniziale</button>
     </div>
     <div id="pz-info" style="font-size:12px;opacity:.85;min-height:32px;line-height:1.5">${savedLine()}</div></div></div>`);
@@ -614,23 +642,7 @@ export function openPause() {
     if (saveGame()) { info.innerHTML = `<b style="color:#9c6">Partita salvata ✓</b><br>${savedLine()}`; sfx.pick(); }
     else info.innerHTML = '<b style="color:#e66">Non riesco a salvare in questo browser.</b>';
   });
-  const aoBox = panel.querySelector('#pz-ao') as HTMLElement;
-  const paintAo = (level: AoLevel) => {
-    aoBox.querySelectorAll<HTMLButtonElement>('button').forEach((b) => {
-      const on = b.dataset.ao === level;
-      b.style.outline = on ? '1px solid #e7c27a' : '';
-      b.style.opacity = on ? '1' : '.72';
-    });
-  };
-  paintAo(readAo());
-  aoBox.addEventListener('click', (e) => {
-    const b = (e.target as HTMLElement).closest('button');
-    const level = b?.dataset.ao;
-    if (level !== 'off' && level !== 'light' && level !== 'medium') return;
-    sfx.click();
-    applyAo(level);
-    paintAo(level);
-  });
+  bindOptions(panel, true);
   const menuB = panel.querySelector('#pz-menu') as HTMLButtonElement;
   let sure = false;
   menuB.addEventListener('click', () => {
@@ -743,6 +755,7 @@ export function showMainMenu(onStart: (cont: boolean) => void) {
       <div class="menu-col">
         <button type="button" id="m-new">NUOVA PARTITA</button>
         <button type="button" id="m-load" ${saved ? '' : 'disabled'}>CARICA PARTITA</button>
+        <button type="button" id="m-opt">OPZIONI</button>
         <button type="button" id="m-quit">ESCI DAL GIOCO</button>
       </div>
     </div>
@@ -759,6 +772,13 @@ export function showMainMenu(onStart: (cont: boolean) => void) {
   t.querySelector('#m-new')!.addEventListener('click', () => begin(false));
   const loadBtn = t.querySelector('#m-load') as HTMLButtonElement;
   if (!loadBtn.disabled) loadBtn.addEventListener('click', () => begin(true));
+  t.querySelector('#m-opt')!.addEventListener('click', () => {
+    if (t.querySelector('#opt-panel')) return;
+    const panel = $(`<div id="opt-panel" class="opt-panel"><div class="opt-card"><h2>OPZIONI</h2>${optionsHtml(false)}<div class="menu-col" style="margin-top:14px"><button type="button" id="opt-close">Chiudi</button></div></div></div>`);
+    t.appendChild(panel);
+    bindOptions(panel, false);
+    panel.querySelector('#opt-close')!.addEventListener('click', () => panel.remove());
+  });
   t.querySelector('#m-quit')!.addEventListener('click', () => {
     window.close();
     setTimeout(() => {

@@ -24,7 +24,7 @@ import { initShelters, updateShelters, shelterZoomNow } from './shelter';
 import { updateBlizzard, resetBlizzard, blizzardLocksWeather } from './blizzard';
 import { initCaves } from './caves';
 import { initEditor, updateEditor, dbg, initTreeEdit, applyLevelTrees, setCamTargetRef, restoreCopiedSites } from './editor';
-import { Particles, Tracks, Shafts, FogBanks, LightPool, makeSnowfall, makeComposer } from './fx';
+import { Particles, Tracks, Shafts, FogBanks, LightPool, makeSnowfall, makeComposer, layoutPost } from './fx';
 import { softDot, smokeTex } from './materials';
 import { patchFog, makeLights, updateEnv, env, bindSkyBake } from './env';
 import { bootRagdoll } from './ragdoll';
@@ -190,7 +190,7 @@ async function boot() {
     lamp.position.copy(off ?? l.clone().sub(b.group.position));
     b.group.add(lamp);
   }
-  const { composer, bloom, grade, gtao } = makeComposer(renderer, scene, camera);
+  const { composer, bloom, grade } = makeComposer(renderer, scene, camera);
   buildHUD();
   initInput(renderer.domElement);
   escOwner.busy = () => dbg.on || !!document.querySelector('.bigmap.on');
@@ -279,12 +279,10 @@ async function boot() {
     if (w < 2 || h < 2) return;
     const pr = pixelRatio1080(w, h);
     renderer.setPixelRatio(pr);
-    composer.setPixelRatio(pr);
-    renderer.setSize(w, h); composer.setSize(w, h);
-    gtao.setSize(Math.max(1, Math.round(w * pr)), Math.max(1, Math.round(h * pr)));
+    renderer.setSize(w, h);
+    layoutPost(w, h, pr);
     camera.aspect = w / h; camera.updateProjectionMatrix();
     grade.uniforms.uRes.value.set(w, h);
-    bloom.resolution.set(w / 2, h / 2);
   };
   new ResizeObserver(resize).observe(host);
   resize();
