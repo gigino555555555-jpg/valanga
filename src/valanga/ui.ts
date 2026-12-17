@@ -9,6 +9,7 @@ import { sfx } from './audio';
 import type { Container } from './entities';
 import { shackPlacing, cancelShackPlace, insideFinishedShack } from './shack';
 import { saveGame, saveInfo } from './save';
+import { applyAo, readAo, type AoLevel } from './fx';
 import { cookView } from './cook';
 import { itemIcon, slotIcon } from './icons';
 import * as THREE from 'three';
@@ -593,6 +594,14 @@ export function openPause() {
     <div style="display:flex;flex-direction:column;gap:10px;margin:14px 0">
       <button class="btn big" id="pz-go">Riprendi</button>
       <button class="btn big" id="pz-save">💾 Salva partita</button>
+      <div style="text-align:left">
+        <div style="font-size:12px;letter-spacing:.04em;opacity:.8;margin:2px 0 6px">Occlusione ambientale (AO)</div>
+        <div id="pz-ao" style="display:flex;gap:6px">
+          <button class="btn" type="button" data-ao="off" style="flex:1">Spenta</button>
+          <button class="btn" type="button" data-ao="light" style="flex:1">Leggera</button>
+          <button class="btn" type="button" data-ao="medium" style="flex:1">Media</button>
+        </div>
+      </div>
       <button class="btn" id="pz-menu">Torna al menu iniziale</button>
     </div>
     <div id="pz-info" style="font-size:12px;opacity:.85;min-height:32px;line-height:1.5">${savedLine()}</div></div></div>`);
@@ -604,6 +613,23 @@ export function openPause() {
     if (P.dead) { info.textContent = 'Non puoi salvare adesso.'; return; }
     if (saveGame()) { info.innerHTML = `<b style="color:#9c6">Partita salvata ✓</b><br>${savedLine()}`; sfx.pick(); }
     else info.innerHTML = '<b style="color:#e66">Non riesco a salvare in questo browser.</b>';
+  });
+  const aoBox = panel.querySelector('#pz-ao') as HTMLElement;
+  const paintAo = (level: AoLevel) => {
+    aoBox.querySelectorAll<HTMLButtonElement>('button').forEach((b) => {
+      const on = b.dataset.ao === level;
+      b.style.outline = on ? '1px solid #e7c27a' : '';
+      b.style.opacity = on ? '1' : '.72';
+    });
+  };
+  paintAo(readAo());
+  aoBox.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest('button');
+    const level = b?.dataset.ao;
+    if (level !== 'off' && level !== 'light' && level !== 'medium') return;
+    sfx.click();
+    applyAo(level);
+    paintAo(level);
   });
   const menuB = panel.querySelector('#pz-menu') as HTMLButtonElement;
   let sure = false;

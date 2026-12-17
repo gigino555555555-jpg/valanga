@@ -190,7 +190,7 @@ async function boot() {
     lamp.position.copy(off ?? l.clone().sub(b.group.position));
     b.group.add(lamp);
   }
-  const { composer, bloom, grade } = makeComposer(renderer, scene, camera);
+  const { composer, bloom, grade, gtao } = makeComposer(renderer, scene, camera);
   buildHUD();
   initInput(renderer.domElement);
   escOwner.busy = () => dbg.on || !!document.querySelector('.bigmap.on');
@@ -281,6 +281,7 @@ async function boot() {
     renderer.setPixelRatio(pr);
     composer.setPixelRatio(pr);
     renderer.setSize(w, h); composer.setSize(w, h);
+    gtao.setSize(Math.max(1, Math.round(w * pr)), Math.max(1, Math.round(h * pr)));
     camera.aspect = w / h; camera.updateProjectionMatrix();
     grade.uniforms.uRes.value.set(w, h);
     bloom.resolution.set(w / 2, h / 2);

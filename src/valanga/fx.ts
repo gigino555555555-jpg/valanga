@@ -5,6 +5,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
+import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { softDot, smokeTex, canvasTex } from './materials';
 import { heightAt, normalAt } from './terrain';
 
@@ -35,6 +36,7 @@ export class Particles {
     this.mesh.frustumCulled = false;
     this.mesh.count = 0;
     this.mesh.renderOrder = additive ? 5 : 4;
+    this.mesh.userData.noAO = true;
     scene.add(this.mesh);
   }
   emit(o: Partial<P> & { x: number; y: number; z: number }) {
@@ -96,6 +98,7 @@ export function makeSnowfall(scene: THREE.Scene) {
   const pts = new THREE.Points(g, mat);
   pts.frustumCulled = false;
   pts.renderOrder = 6;
+  pts.userData.noAO = true;
   scene.add(pts);
   return { pts, mat, geo: g, N };
 }
@@ -194,6 +197,7 @@ export class Shafts {
     const mat = shaftMat();
     const mesh = new THREE.Mesh(g, mat);
     mesh.frustumCulled = false; mesh.renderOrder = 7; mesh.matrixAutoUpdate = false;
+    mesh.userData.noAO = true;
     this.scene.add(mesh);
     this.list.push({ mesh, base: base.clone(), w, L, fixed, normal, mat, k: 0.5 + Math.random() * 0.5 });
   }
@@ -244,6 +248,7 @@ export class FogBanks {
     this.mesh = new THREE.InstancedMesh(g, mat, n);
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 3;
+    this.mesh.userData.noAO = true;
     scene.add(this.mesh);
     for (let i = 0; i < n; i++) this.items.push({ x: 0, z: 0, y: -999, s: 10, a: 0, r: Math.random() });
   }
@@ -403,9 +408,66 @@ const GradeShader = {
     gl_FragColor = vec4(max(c, 0.0), 1.0);
   }`,
 };
+
+const AO_LS = 'valanga-ao';
+export type AoLevel = 'off' | 'light' | 'medium';
+let gtaoPass: GTAOPass | null = null;
+
+export function readAo(): AoLevel {
+  try {
+    const v = localStorage.getItem(AO_LS);
+    if (v === 'off' || v === 'light' || v === 'medium') return v;
+  } catch { /* private mode */ }
+  return 'medium';
+}
+
+/** Spenta / Leggera / Media. The snow-tuned radius stays; only blend and samples change. */
+export function applyAo(level: AoLevel, persist = true) {
+  if (persist) { try { localStorage.setItem(AO_LS, level); } catch { /* quota */ } }
+  if (!gtaoPass) return;
+  if (level === 'off') { gtaoPass.enabled = false; return; }
+  gtaoPass.enabled = true;
+  if (level === 'light') {
+    gtaoPass.blendIntensity = 0.4;
+    gtaoPass.updateGtaoMaterial({ samples: 8 });
+  } else {
+    gtaoPass.blendIntensity = 0.62;
+    gtaoPass.updateGtaoMaterial({ samples: 12 });
+  }
+}
+
+function skipAo(object: THREE.Object3D) {
+  const u = object.userData;
+  if (u?.noAO || u?.objOutline || u?.xray || object.name === 'obj-outline') return true;
+  const o = object as THREE.Object3D & { isPoints?: boolean; isLine?: boolean; isLine2?: boolean; isSprite?: boolean; material?: THREE.Material | THREE.Material[] };
+  if (o.isPoints || o.isLine || o.isLine2 || o.isSprite) return true;
+  const mat = o.material;
+  if (!mat) return false;
+  const list = Array.isArray(mat) ? mat : [mat];
+  return list.some((m) => !!m && m.transparent && m.depthWrite === false);
+}
+
 export function makeComposer(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera) {
+  const draw = new THREE.Vector2();
+  renderer.getDrawingBufferSize(draw);
   const composer = new EffectComposer(renderer);
   composer.addPass(new RenderPass(scene, camera));
+  const gtao = new GTAOPass(scene, camera, Math.max(1, Math.round(draw.x)), Math.max(1, Math.round(draw.y)));
+  gtao.output = GTAOPass.OUTPUT.Default;
+  gtao.updateGtaoMaterial({ radius: 0.42, distanceExponent: 1.8, thickness: 1, scale: 1, samples: 12 });
+  gtao.blendIntensity = 0.55;
+  const pass = gtao as GTAOPass & { _visibilityCache: THREE.Object3D[]; _overrideVisibility: () => void };
+  pass._overrideVisibility = function () {
+    const cache = this._visibilityCache;
+    this.scene.traverse((object) => {
+      if (!object.visible || !skipAo(object)) return;
+      object.visible = false;
+      cache.push(object);
+    });
+  };
+  composer.addPass(gtao);
+  gtaoPass = gtao;
+  applyAo(readAo(), false);
   const bloom = new UnrealBloomPass(new THREE.Vector2(512, 512), 0.45, 0.55, 2.2);
   composer.addPass(bloom);
   // SMAA reads linear color, so it stays before OutputPass.
@@ -413,6 +475,6 @@ export function makeComposer(renderer: THREE.WebGLRenderer, scene: THREE.Scene, 
   composer.addPass(new OutputPass());
   const grade = new ShaderPass(GradeShader);
   composer.addPass(grade);
-  return { composer, bloom, grade };
+  return { composer, bloom, grade, gtao };
 }
 export { softDot };
