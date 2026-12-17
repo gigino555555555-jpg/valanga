@@ -11,10 +11,12 @@ import { softDot, smokeTex, canvasTex } from './materials';
 import { heightAt, normalAt } from './terrain';
 
 // ---------------- particle pools ----------------
-interface P { x: number; y: number; z: number; vx: number; vy: number; vz: number; life: number; max: number; s0: number; s1: number; a: number; r: number; g: number; b: number; drag: number; grav: number; rot: number }
+interface P { x: number; y: number; z: number; vx: number; vy: number; vz: number; life: number; max: number; s0: number; s1: number; a: number; r: number; g: number; b: number; drag: number; grav: number; rot: number; mist?: boolean }
 export class Particles {
   mesh: THREE.InstancedMesh; ps: P[] = []; max: number;
   aCol: THREE.InstancedBufferAttribute; aDat: THREE.InstancedBufferAttribute;
+  /** multiplies particles marked mist, so ground vapour can fade with the blizzard */
+  mistGain = 1;
   constructor(scene: THREE.Scene, max: number, additive: boolean, map: THREE.Texture, public lit = 1) {
     this.max = max;
     const g = new THREE.PlaneGeometry(1, 1);
@@ -44,6 +46,13 @@ export class Particles {
     if (this.ps.length >= this.max) this.ps.shift();
     this.ps.push({ vx: 0, vy: 0, vz: 0, life: 0, max: 1, s0: 0.3, s1: 0.6, a: 1, r: 1, g: 1, b: 1, drag: 0.5, grav: 0, rot: Math.random() * 6.28, ...o });
   }
+  /** ground vapour does not exist inside a shelter volume */
+  cullMist(inside: (x: number, y: number, z: number) => boolean) {
+    for (let i = this.ps.length - 1; i >= 0; i--) {
+      const p = this.ps[i];
+      if (p.mist && inside(p.x, p.y, p.z)) this.ps.splice(i, 1);
+    }
+  }
   update(dt: number, wind: THREE.Vector3) {
     const m = this.mesh, arr = m.instanceMatrix.array as Float32Array;
     let n = 0;
@@ -59,8 +68,9 @@ export class Particles {
       const t = p.life / p.max;
       const s = p.s0 + (p.s1 - p.s0) * t;
       const fade = Math.min(1, t * 6) * (1 - t);
+      const alpha = p.mist ? p.a * this.mistGain : p.a;
       arr[n * 16] = s; arr[n * 16 + 1] = p.rot + t * 0.8;
-      this.aCol.setXYZW(n, p.r, p.g, p.b, p.a * fade);
+      this.aCol.setXYZW(n, p.r, p.g, p.b, alpha * fade);
       this.aDat.setXYZW(n, p.x, p.y, p.z, this.lit);
       n++;
     }

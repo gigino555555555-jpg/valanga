@@ -1,6 +1,6 @@
 // Procedural Web Audio: wind, fire, footsteps, chops, animals, rifle, engine.
 export class Sfx {
-  ctx: AudioContext | null = null; master!: GainNode; windG!: GainNode; stormG!: GainNode; engG!: GainNode; engO!: OscillatorNode; engF!: BiquadFilterNode;
+  ctx: AudioContext | null = null; master!: GainNode; windG!: GainNode; stormG!: GainNode; stormF!: BiquadFilterNode; engG!: GainNode; engO!: OscillatorNode; engF!: BiquadFilterNode;
   fireG!: GainNode; rev!: ConvolverNode; noiseBuf!: AudioBuffer;
   private clips = new Map<string, AudioBuffer>();
   private beds = false;
@@ -25,7 +25,8 @@ export class Sfx {
     this.rev.buffer = ir;
     const rg = C.createGain(); rg.gain.value = 0.35; this.rev.connect(rg); rg.connect(this.master);
     this.windG = C.createGain(); this.windG.gain.value = 0; this.windG.connect(this.master);
-    this.stormG = C.createGain(); this.stormG.gain.value = 0; this.stormG.connect(this.master);
+    this.stormF = C.createBiquadFilter(); this.stormF.type = 'lowpass'; this.stormF.frequency.value = 18000; this.stormF.Q.value = 0.7;
+    this.stormG = C.createGain(); this.stormG.gain.value = 0; this.stormG.connect(this.stormF); this.stormF.connect(this.master);
     void this.loadClips();
     // fire crackle bed
     const fn = C.createBufferSource(); fn.buffer = this.noiseBuf; fn.loop = true; fn.playbackRate.value = 0.6;
@@ -119,12 +120,14 @@ export class Sfx {
     s.connect(g); g.connect(this.master);
     s.start(t);
   }
-  setAmb(_wind: number, inside: boolean, fire: number, engine: number, speed: number, storm = false) {
+  setAmb(_wind: number, inside: boolean, fire: number, engine: number, speed: number, stormBed = 0, muffled = false) {
     if (!this.ctx) return;
     const t = this.t();
     const duck = inside ? 0.35 : 1;
+    const hush = muffled ? 0.5 : 1;
     this.windG.gain.setTargetAtTime(0.4 * duck, t, 0.5);
-    this.stormG.gain.setTargetAtTime(storm ? 0.35 * duck : 0, t, 0.8);
+    this.stormG.gain.setTargetAtTime(Math.max(0, stormBed) * 0.35 * hush * (inside ? 0.55 : 1), t, 0.65);
+    this.stormF.frequency.setTargetAtTime(muffled ? 620 : inside ? 2400 : 18000, t, 0.7);
     this.fireG.gain.setTargetAtTime(fire * 0.18, t, 0.2);
     this.engG.gain.setTargetAtTime(engine * 0.12, t, 0.1);
     this.engO.frequency.setTargetAtTime(38 + speed * 4.5, t, 0.1);
