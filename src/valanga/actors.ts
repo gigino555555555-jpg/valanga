@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { G, notify } from './state';
 import { heightAt, POI, PLAY, MAPK, normalAt, floorAt, snowThick, waterDepth } from './terrain';
 import { caveGround } from './caves';
+import { rampClosed } from './ramp';
 import { applyFit, dominantClip, ENEMY_AXE_ANIMS, ENEMY_RIFLE_ANIMS } from './gear';
 import { spawnChar, gltfs, clips, Anim, findBone } from './models';
 import { resolve, blocked, query, moveCircle } from './collide';
@@ -588,6 +589,7 @@ export function updateAnimals(dt, player) {
 		if (resolve(p, .3 * c.scale)) {
 			a.heading += .6 * dt * 10 * (i % 2 ? 1 : -1);
 		}
+		if (rampClosed(p.x, p.z)) { p.x = px; p.z = pz; }
 		const rr = Math.hypot(p.x, p.z);
 		if (rr > PLAY) {
 			p.x *= PLAY / rr;
@@ -1034,6 +1036,7 @@ export function updateRaiders(dt, player) {
 			y: r.pos.y
 		};
 		resolve(p, .35);
+		if (rampClosed(p.x, p.z)) { p.x = px; p.z = pz; }
 		r.pos.x = p.x;
 		r.pos.z = p.z;
 		r.pos.y = Math.max(heightAt(p.x, p.z), floorAt(p.x, p.z));

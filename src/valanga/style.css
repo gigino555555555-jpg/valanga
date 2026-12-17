@@ -120,6 +120,8 @@ body.dbg-on #ui{display:none}
 .dz-tabs button.dz-tab-car.on{background:#5c4a22;border-color:#ffe7a8;color:#fff6d8}
 .dz-body{flex:1;overflow:auto;padding:8px 10px 12px}
 .dz-help{opacity:.65;font-size:11px;margin:6px 0}
+#dz-rampwarn:empty{display:none}
+#dz-rampwarn{color:#ff8a3d;opacity:1}
 .dz-btns{display:flex;flex-wrap:wrap;gap:4px;margin:6px 0}
 .dz-row{display:grid;grid-template-columns:118px 1fr 62px;align-items:center;gap:6px;margin:3px 0}
 .dz-row span{opacity:.85}.dz-row em{font-style:normal;opacity:.8}

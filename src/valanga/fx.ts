@@ -625,7 +625,25 @@ function skipAo(object: THREE.Object3D) {
   const mat = o.material;
   if (!mat) return false;
   const list = Array.isArray(mat) ? mat : [mat];
-  return list.some((m) => !!m && m.transparent && m.depthWrite === false);
+  // alpha-cutout cards (pine, poplar and bush leaves, dry grass) must not enter the
+  // normal/depth buffer: MeshNormalMaterial would draw them as solid rectangles.
+  return list.some((m) => !!m && (m.alphaTest > 0 || (m.transparent && m.depthWrite === false)));
+}
+
+/** AO darkens RGB only. Alpha stays 1 so SMAA and the upscale never see a hole. */
+function lockAoAlpha(gtao: GTAOPass) {
+  const blend = gtao.blendMaterial;
+  blend.fragmentShader = `
+    uniform float intensity;
+    uniform sampler2D tDiffuse;
+    varying vec2 vUv;
+    void main() {
+      vec4 texel = texture2D(tDiffuse, vUv);
+      gl_FragColor = vec4(mix(vec3(1.0), texel.rgb, intensity), 1.0);
+    }`;
+  blend.blendSrcAlpha = THREE.OneFactor;
+  blend.blendDstAlpha = THREE.ZeroFactor;
+  blend.needsUpdate = true;
 }
 
 export function makeComposer(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera) {
@@ -637,7 +655,9 @@ export function makeComposer(renderer: THREE.WebGLRenderer, scene: THREE.Scene, 
   gtao.output = GTAOPass.OUTPUT.Default;
   gtao.updateGtaoMaterial({ radius: 0.42, distanceExponent: 1.8, thickness: 1, scale: 1, samples: 12 });
   gtao.blendIntensity = 0.55;
+  lockAoAlpha(gtao);
   const pass = gtao as GTAOPass & { _visibilityCache: THREE.Object3D[]; _overrideVisibility: () => void };
+  // Hidden only while the normal/depth buffer is drawn. GTAOPass restores them before the AO is composited.
   pass._overrideVisibility = function () {
     const cache = this._visibilityCache;
     this.scene.traverse((object) => {

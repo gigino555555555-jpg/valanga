@@ -12,6 +12,7 @@ import { ripple, splash, getWaveHeightAt } from './water';
 import { cargoScale } from './leveldata';
 import { inp } from './input';
 import { sfx } from './audio';
+import { rampClosed } from './ramp';
 
 const SEG = 0.34;
 const MIN_L = 3.3;
@@ -254,8 +255,13 @@ function simulate(dt: number, reel: boolean) {
         } else if (!aPin && bPin && budget > 0 && d - rest > 0.06) {
           const step = Math.min((d - rest) * 0.5, budget);
           const lp = cargoPos();
-          lp.x -= (dx / d) * step; lp.z -= (dz / d) * step;
-          budget -= step;
+          const nx = lp.x - (dx / d) * step, nz = lp.z - (dz / d) * step;
+          if (rampClosed(nx, nz)) {
+            budget = 0;
+          } else {
+            lp.x = nx; lp.z = nz;
+            budget -= step;
+          }
           a.x += dx * corr * 0.25; a.z += dz * corr * 0.25;
           pin(nodes[last], hookAt(hooked!));
         }

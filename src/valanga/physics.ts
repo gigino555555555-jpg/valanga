@@ -11,6 +11,7 @@ import { G } from './state';
 import { cargoScale } from './leveldata';
 import { sfx } from './audio';
 import { ripple, getWaveHeightAt, splash } from './water';
+import { rampEscape } from './ramp';
 
 let R = 0.21, HL = 1.2; // radius and half length, times the saved log scale
 interface Body { vel: THREE.Vector3; yaw: number; roll: number; pitch: number; pitchVel: number; rollVel: number; awake: boolean; still: number; lastStamp: THREE.Vector3; restT: number; onLog: boolean; rope: boolean }
@@ -175,6 +176,8 @@ export function updateLogs(dt: number, px: number, pz: number, pvx: number, pvz:
       }
     }
     if (grounded && !floating) {
+      const off = rampEscape(p.x, p.z);
+      if (off) { p.x += off.x; p.z += off.z; }
       // slope: it rolls across its length readily, slides along it only a little
       const e = 0.6;
       const gx = (heightAt(p.x + e, p.z) - heightAt(p.x - e, p.z)) / (2 * e), gz = (heightAt(p.x, p.z + e) - heightAt(p.x, p.z - e)) / (2 * e);
