@@ -27,7 +27,7 @@ import { inp } from './input';
 import { level, adopt, snapshot, readStore, writeStore, PRESET_KEYS, PresetKey, LightPreset, defaultLight, defaultPost, defaultGameCam, PostLook, TreeEdit, TreeAdd, PropEdit, PropAdd, ModelDef, ModelPlace, defaultOpts, EntPlace, EntKind, ENT_KINDS, defaultPackFit, RIFLE_BONES, ARM_BONES, TORSO_BONES, cargoScale, BED_LOGS, BED_CRATES, type VehicleSpawn, type RockWall, type GateWall, type ShelterZone, type FixtureEdit } from './leveldata';
 import { P, poseIdleForPack, setPackEditing, setPackPreview, touchPack, commitPackFit, movePackBone, applyPackFit, exitCar, seatForVehicleTest, giveItem, setHeld, setRifleEditing, setRiflePreview, showRifleClip, stepRifleEditor, rememberRifleGrip, commitRifleGrips, readRifleGrip, moveRifleBone, resetRifleGrip, rifleEditorClip, setRiflePaused, rememberArmBone, clearArmPose, setArmFreeze, armFreezeState, releaseEditorWeapon, riflePreviewOn, poseYawDeg, setPoseYaw } from './player';
 import { fitWeapon, fitAnim, useFit, placeEnemy, clearEnemy, copyCurrentPose, pasteCurrentPose, resetAnimPose } from './fitbridge';
-import { clipNames } from './gear';
+import { clipNames, copyAllFromHero } from './gear';
 import { RIFLE_ANIMS, findBone } from './models';
 import { car, poseVehicle, readVehicle, commitVehicle, resetVehicleSpawn, touchVehicle, ensureBed, resetBed, setTestDrive, isTestDrive, layoutLogs } from './vehicle';
 import { moveAxe, clearAxe } from './worldaxe';
@@ -2199,7 +2199,9 @@ function enterRifleEdit() {
   if (panel && host) host.appendChild(panel);
   const help = root.querySelector('#dz-gearhelp');
   if (help) help.textContent = who === 'enemy'
-    ? (tool === 'axe' ? 'Nemici con l\'ascia. Pose loro, non quelle del player.' : 'Nemici col fucile. Pose loro, non quelle del player.')
+    ? (tool === 'axe'
+      ? 'Nemici con l\'ascia. Clip, pose e Ferma arti sono quelli del player, ritargettati. Un aggiustamento qui è un offset sommato all\'aggancio. Niente arco.'
+      : 'Nemici col fucile. Clip, pose e Ferma arti sono quelli del player, ritargettati. Un aggiustamento qui è un offset sommato all\'aggancio. Niente arco.')
     : tool === 'axe' ? 'Ascia del player. Pose sue, non quelle del fucile.'
     : tool === 'arrow' ? 'Freccia del player. Posizione, rotazione e scala sue, per ogni animazione del fucile. Le braccia restano quelle dell\'arco.'
     : tool === 'bow' ? 'Arco del player. Stesse animazioni del fucile, pose sue, separate da ascia e fucile. La freccia si sistema a parte.'
@@ -2671,6 +2673,8 @@ function buildUI() {
       </section>
       <section data-p="enemy" style="display:none">
         <div class="dz-btns"><button id="dz-enrifle" class="on">Fucile nemici</button><button id="dz-enaxe">Ascia nemici</button></div>
+        <div class="dz-btns"><button type="button" id="dz-copyhero">Copia tutto dal Player (Hero)</button></div>
+        <div class="dz-help">I predoni eseguono le clip del player (ritargettate) e tengono le pose, Ferma arti destri/sinistri e gli agganci di Fucile e Ascia. Uno spostamento salvato qui è un offset sommato a quell'aggancio. Il pulsante azzera gli offset. L'arco non si copia. Poi Salva il mondo.</div>
         <div id="dz-enhost"></div>
       </section>
       <section data-p="vehicle" style="display:none">
@@ -3189,6 +3193,16 @@ function buildUI() {
   };
   q('#dz-enrifle').onclick = () => pickEnemyTool('rifle');
   q('#dz-enaxe').onclick = () => pickEnemyTool('axe');
+  q('#dz-copyhero').onclick = () => {
+    const n = copyAllFromHero();
+    markDirty();
+    if (mainTab === 'enemy') {
+      enterRifleEdit();
+      syncFreezeBox();
+      fillRifleFields();
+    }
+    status(n ? `Fucile e ascia dei nemici riallineati al player (${n} pose). Offset manuali azzerati. Salva il mondo.` : 'Sul player non ci sono ancora pose di fucile o ascia.', !n);
+  };
   const pickBowPart = (part: 'bow' | 'arrow') => {
     bowPart = part;
     q('#dz-bowpart').classList.toggle('on', part === 'bow');

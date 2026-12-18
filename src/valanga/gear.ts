@@ -1,15 +1,17 @@
-// Weapon poses (grip, arms, frozen upper body) for the player and the raiders.
+// Weapon poses for the player, and the raider offset on top of those poses.
 // Salva agganci writes public/assets/level/gear.json. It is the game, every new session.
+// Enemy rifle/axe: the live grip is the hero grip retargeted onto the raider, plus an optional nudge.
 import * as THREE from 'three';
 import { G } from './state';
 import { level, emptyGear, defaultRifleGrip, type GearBook, type RifleGrip, ARM_BONES, RIFLE_BONES, TORSO_BONES } from './leveldata';
-import { spawnChar, clips, Anim, findBone, makeRifleMesh, makeAxeMesh, makeBowMesh, makeArrowMesh } from './models';
+import { spawnChar, clips, Anim, findBone, makeRifleMesh, makeAxeMesh } from './models';
+import { convertHeroGrip } from './retarget';
 
 export type FitWho = 'player' | 'enemy';
 export type FitTool = 'rifle' | 'axe' | 'bow' | 'arrow';
 export const AXE_ANIMS = ['Idle', 'Walk', 'Aim', 'AimWalk', 'Jog', 'Sprint', 'Axe', 'Chop', 'Attack'] as const;
-export const ENEMY_RIFLE_ANIMS = ['Idle', 'Walk', 'Jog', 'Aim', 'Shoot'] as const;
-export const ENEMY_AXE_ANIMS = ['Idle', 'Walk', 'Jog', 'Attack'] as const;
+export const ENEMY_RIFLE_ANIMS = ['Idle', 'Walk', 'Aim', 'AimWalk', 'Jog', 'Sprint', 'Shoot'] as const;
+export const ENEMY_AXE_ANIMS = ['Idle', 'Walk', 'Aim', 'AimWalk', 'Jog', 'Sprint', 'Axe', 'Attack'] as const;
 const RIFLE_CLIPS = ['Idle', 'Walk', 'Aim', 'AimWalk', 'Jog', 'Sprint', 'Shoot'] as const;
 const LS = 'valanga_gear';
 
@@ -32,19 +34,121 @@ function bag(w: FitWho) {
   return book[w] as unknown as Record<FitTool, Record<string, RifleGrip>>;
 }
 function slot() { return bag(who)[tool]; }
+function round4(n: number) { return Math.round(n * 10000) / 10000; }
+function playerSource(t: 'rifle' | 'axe', clip: string): RifleGrip | undefined {
+  const hero = book.player[t];
+  return hero[clip] ?? (clip === 'AimWalk' ? hero.Aim : undefined) ?? hero.Idle;
+}
+function converted(t: 'rifle' | 'axe', clip: string): RifleGrip {
+  const src = playerSource(t, clip);
+  return src ? convertHeroGrip(src) : defaultRifleGrip();
+}
+function quatOf(q: number[]) {
+  return new THREE.Quaternion(q[0] || 0, q[1] || 0, q[2] || 0, q[3] ?? 1);
+}
+function sameArms(a?: RifleGrip['arms'], b?: RifleGrip['arms']) {
+  const ak = a ? Object.keys(a) : [];
+  const bk = b ? Object.keys(b) : [];
+  if (ak.length !== bk.length) return false;
+  for (const k of ak) {
+    const x = a?.[k], y = b?.[k];
+    if (!x || !y) return false;
+    for (let i = 0; i < 3; i++) if (Math.abs((x.p[i] || 0) - (y.p[i] || 0)) > 0.0008) return false;
+    for (let i = 0; i < 4; i++) if (Math.abs((x.q[i] || 0) - (y.q[i] || 0)) > 0.0008) return false;
+  }
+  return true;
+}
+function sameFlags(a: RifleGrip, b: RifleGrip) {
+  const A = armSides(a), B = armSides(b);
+  return A.right === B.right && A.left === B.left;
+}
+/** finalAttachment = convertedHeroAttachment + optionalRaiderDelta */
+function composeEnemy(base: RifleGrip, d: RifleGrip): RifleGrip {
+  const q = quatOf(base.q).multiply(quatOf(d.q)).normalize();
+  const out: RifleGrip = {
+    bone: d.bone || base.bone,
+    p: base.p.map((v, i) => round4(v + (d.p[i] || 0))),
+    q: [round4(q.x), round4(q.y), round4(q.z), round4(q.w)],
+    s: base.s.map((v, i) => round4((v || 1) * (d.s[i] ?? 1))),
+  };
+  if (d.arms) {
+    if (Object.keys(d.arms).length) out.arms = copyArms(d.arms);
+  } else if (base.arms) out.arms = copyArms(base.arms);
+  if (typeof d.freezeRight === 'boolean' || typeof d.freezeLeft === 'boolean' || d.freezeArms === true) {
+    if (typeof d.freezeRight === 'boolean') out.freezeRight = d.freezeRight;
+    if (typeof d.freezeLeft === 'boolean') out.freezeLeft = d.freezeLeft;
+    if (d.freezeArms) out.freezeArms = true;
+  } else {
+    if (base.freezeArms) out.freezeArms = true;
+    if (typeof base.freezeRight === 'boolean') out.freezeRight = base.freezeRight;
+    if (typeof base.freezeLeft === 'boolean') out.freezeLeft = base.freezeLeft;
+  }
+  if (typeof (d.yaw ?? base.yaw) === 'number') out.yaw = (d.yaw ?? base.yaw) as number;
+  return out;
+}
+function writeEnemy(t: 'rifle' | 'axe', clip: string, absolute: RifleGrip) {
+  const base = converted(t, clip);
+  const dq = quatOf(base.q).invert().multiply(quatOf(absolute.q));
+  const dp = [0, 1, 2].map((i) => round4((absolute.p[i] || 0) - (base.p[i] || 0)));
+  const ds = [0, 1, 2].map((i) => round4((absolute.s[i] || 1) / (base.s[i] || 1)));
+  const moved = dp.some((v) => Math.abs(v) > 0.0008)
+    || ds.some((v) => Math.abs(v - 1) > 0.0008)
+    || Math.hypot(dq.x, dq.y, dq.z) > 0.008;
+  const armsDiffer = !sameArms(absolute.arms, base.arms);
+  const flagsDiffer = !sameFlags(absolute, base);
+  const boneDiffer = (absolute.bone || 'RightHand') !== (base.bone || 'RightHand');
+  const side = book.enemy[t];
+  if (!moved && !armsDiffer && !flagsDiffer && !boneDiffer) { delete side[clip]; return; }
+  const stored: RifleGrip = {
+    bone: absolute.bone || base.bone,
+    p: dp,
+    q: [round4(dq.x), round4(dq.y), round4(dq.z), round4(dq.w)],
+    s: ds,
+    off: true,
+  };
+  if (armsDiffer) stored.arms = absolute.arms ? copyArms(absolute.arms)! : {};
+  if (flagsDiffer) {
+    const s = armSides(absolute);
+    stored.freezeRight = s.right;
+    stored.freezeLeft = s.left;
+    if (s.right || s.left) stored.freezeArms = true;
+  }
+  side[clip] = stored;
+}
 export function gripAt(w: FitWho, t: FitTool, clip: string): RifleGrip {
   const slot = bag(w)[t];
+  if (w === 'enemy' && (t === 'rifle' || t === 'axe')) {
+    const live = converted(t, clip);
+    const saved = slot?.[clip];
+    if (!saved) return live;
+    if (!saved.off) return copyGrip(saved);
+    return composeEnemy(live, saved);
+  }
   if (slot?.[clip]) return slot[clip];
   if (clip === 'AimWalk' && slot?.Aim) return slot.Aim;
   return base[w + ':' + t] ?? defaultRifleGrip();
 }
-export function putGrip(clip: string, g: RifleGrip) { slot()[clip] = g; }
+export function putGrip(clip: string, g: RifleGrip) {
+  if (who === 'enemy' && (tool === 'rifle' || tool === 'axe')) { writeEnemy(tool, clip, g); return; }
+  slot()[clip] = g;
+}
 export function putGripAt(w: FitWho, t: FitTool, clip: string, g: RifleGrip) {
+  if (w === 'enemy' && (t === 'rifle' || t === 'axe')) { writeEnemy(t, clip, g); return; }
   const side = book[w] as unknown as Record<string, Record<string, RifleGrip>>;
   if (!side[t]) side[t] = {};
   side[t][clip] = g;
 }
 export function dropGrip(clip: string) { delete slot()[clip]; }
+/** drop every manual enemy offset so rifle and axe follow the player again. Bow is not touched. */
+export function copyAllFromHero(): number {
+  book.enemy.rifle = {};
+  book.enemy.axe = {};
+  level.gear = book;
+  let n = 0;
+  for (const c of ENEMY_RIFLE_ANIMS) if (playerSource('rifle', c)) n++;
+  for (const c of ENEMY_AXE_ANIMS) if (playerSource('axe', c)) n++;
+  return n;
+}
 export function poseFallback() {
   if (tool === 'axe') return 'Idle';
   return who === 'enemy' ? 'Idle' : 'Aim';
@@ -64,6 +168,7 @@ export function copyGrip(g: RifleGrip): RifleGrip {
   if (typeof g.freezeRight === 'boolean') o.freezeRight = g.freezeRight;
   if (typeof g.freezeLeft === 'boolean') o.freezeLeft = g.freezeLeft;
   if (typeof g.yaw === 'number') o.yaw = g.yaw;
+  if (g.off) o.off = true;
   return o;
 }
 export function readObjGrip(obj: THREE.Object3D): RifleGrip {
@@ -144,10 +249,9 @@ export function ensureEnemy() {
   const rm = makeRifleMesh();
   if (rm) rifle.add(rm);
   rifle.scale.setScalar(sc);
-  rifle.rotation.set(0, 0, Math.PI / 2);
   rifle.visible = false;
   const axe = new THREE.Group();
-  const am = makeAxeMesh('raider');
+  const am = makeAxeMesh('held');
   if (am) axe.add(am);
   axe.scale.setScalar(sc);
   axe.visible = false;

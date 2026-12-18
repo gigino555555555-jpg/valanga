@@ -3,6 +3,7 @@ import { GLTFLoader, GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as skClone } from 'three/addons/utils/SkeletonUtils.js';
 import { MeshoptSimplifier } from 'meshoptimizer/simplifier';
 import { addSnowCover } from './materials';
+import { installRaiderAnims } from './retarget';
 
 const loader = new GLTFLoader();
 export const gltfs: Record<string, GLTF | null> = {};
@@ -88,6 +89,7 @@ export async function loadAll(onProgress: (f: number) => void) {
   };
   jobs.push(Promise.all([lj('hero', heroAnims), lj('raider', raiderAnims)]).then(() => { aimFacesWalk(); aliasClimb(); }).finally(tick));
   await Promise.all(jobs);
+  installRaiderAnims(gltfs, clips);
 }
 export function spawnChar(name: string): THREE.Object3D {
   const g = gltfs[name];
