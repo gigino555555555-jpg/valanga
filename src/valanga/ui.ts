@@ -24,6 +24,8 @@ let hud: Record<string, HTMLElement> = {};
 export function buildHUD() {
   const r = root();
   r.appendChild($(`<div class="hud-tr"><div class="temp" id="h-temp"></div><div class="wx" id="h-wx"></div><div class="sep"></div><div class="clock" id="h-clock"></div><div class="day" id="h-day"></div><div class="wind" id="h-wind"><svg viewBox="0 0 24 24" id="h-warr"><path d="M12 2 L18 20 L12 15 L6 20 Z" fill="#e8eef5"/></svg><div class="wb"><div id="h-wbar"></div></div><span id="h-wtxt"></span></div><div class="feel" id="h-feel"></div><div class="feed" id="h-feed"></div></div>`));
+  const feedEl = document.getElementById('h-feed');
+  if (feedEl) r.appendChild(feedEl);
   r.appendChild($(`<div id="h-blizzard" class="blizzard-banner" hidden><b>VENTO GELIDO</b><span>1M 00s all'arrivo della Bufera...</span></div>`));
   r.appendChild($(`<div class="obj desk-only" id="h-obj"></div>`));
   r.appendChild($(`<div class="prompt" id="h-prompt"></div>`));

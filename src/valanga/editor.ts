@@ -2421,6 +2421,37 @@ function startVehicleTest() {
   notify('Fuoristrada di prova, già riparato. WASD per guidare. F9 per tornare: torna dov\'era e la riparazione di prova si annulla.', 'good');
 }
 
+function bindEditorDrag(panel: HTMLElement) {
+  const head = panel.querySelector('.dz-head') as HTMLElement | null;
+  if (!head) return;
+  head.title = 'Trascina per spostare la finestra';
+  head.addEventListener('pointerdown', (e) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+    e.preventDefault();
+    const r = panel.getBoundingClientRect();
+    panel.style.left = r.left + 'px';
+    panel.style.top = r.top + 'px';
+    panel.style.right = 'auto';
+    panel.style.bottom = 'auto';
+    panel.style.width = r.width + 'px';
+    panel.style.height = r.height + 'px';
+    const ox = e.clientX - r.left, oy = e.clientY - r.top;
+    head.classList.add('dz-drag');
+    const move = (ev: PointerEvent) => {
+      const x = Math.min(window.innerWidth - 64, Math.max(-r.width + 90, ev.clientX - ox));
+      const y = Math.min(window.innerHeight - 40, Math.max(0, ev.clientY - oy));
+      panel.style.left = x + 'px';
+      panel.style.top = y + 'px';
+    };
+    const up = () => {
+      head.classList.remove('dz-drag');
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  });
+}
 function buildUI() {
   const pk = (label: string, id: string, a: number, b: number, st: number) => row(label, `<input type="range" id="${id}r" min="${a}" max="${b}" step="${st}"><input type="number" id="${id}" step="${st}">`);
   root = $(`<div class="dz" style="display:none">
@@ -2721,6 +2752,7 @@ function buildUI() {
   document.body.appendChild(root);
   const q = <T extends HTMLElement>(s: string) => root.querySelector(s) as T;
   mountHudEditor(q('#dz-hud'), () => markDirty());
+  bindEditorDrag(root);
   root.addEventListener('pointerdown', (e) => e.stopPropagation());
   root.addEventListener('wheel', (e) => e.stopPropagation(), { passive: true });
   q('#dz-exit').onclick = () => toggle(false);

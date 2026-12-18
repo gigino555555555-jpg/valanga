@@ -29,7 +29,7 @@ html,body{margin:0;height:100%;overflow:hidden;background:#0b1018;font-family:"S
 .prompt .key{display:inline-block;border:1px solid rgba(255,255,255,.6);border-radius:3px;padding:0 6px;margin-right:6px;background:rgba(0,0,0,.45);font-weight:600}
 .prompt .p2{font-size:12px;opacity:.75;margin-top:4px}
 .prompt .wallmsg{font-size:16px;opacity:1;max-width:min(92vw,520px);margin:0 auto 6px;background:rgba(8,12,18,.78);padding:8px 14px;border:1px solid rgba(180,210,255,.4);white-space:pre-wrap}
-.feed{margin-top:16px;display:flex;flex-direction:column;align-items:flex-end;gap:4px;max-width:360px}
+.feed{position:absolute;right:16px;top:158px;margin-top:0;display:flex;flex-direction:column;align-items:flex-end;gap:4px;max-width:360px;pointer-events:none}
 .feed div{max-width:360px;background:rgba(8,12,18,.7);padding:5px 10px;font-size:13px;text-align:right;border-right:3px solid #8aa;animation:fin .25s ease-out;transition:opacity .8s}
 .feed .good{border-color:#9c6}.feed .bad{border-color:#d55}
 @keyframes fin{from{opacity:0;transform:translateX(14px)}to{opacity:1;transform:none}}
@@ -107,6 +107,18 @@ body.hud-edit .mm-ico,
 body.hud-edit .mm-ico *{pointer-events:visiblePainted;cursor:grab}
 body.hud-edit .hotbar,
 body.hud-edit .btns,
+body.hud-edit .hud-tr,
+body.hud-edit #h-feed,
+body.hud-edit #h-blizzard,
+body.hud-edit #h-prompt{pointer-events:auto;cursor:grab;outline:1px dashed rgba(255,214,140,.9)}
+body.hud-edit .hotbar *,
+body.hud-edit .btns *,
+body.hud-edit .hud-tr *,
+body.hud-edit #h-feed *{pointer-events:none}
+body.hud-edit #h-prompt{min-width:160px;min-height:22px}
+body.hud-edit #h-prompt:empty::before{content:"Prompt";opacity:.65;font-size:13px}
+body.hud-edit #h-feed{min-width:120px;min-height:22px}
+body.hud-edit #h-blizzard[hidden]{display:block !important}
 body.hud-edit .tbtns,
 body.hud-edit .joy{pointer-events:none !important}
 body.hud-grab, body.hud-grab *{cursor:grabbing !important}
@@ -131,7 +143,9 @@ body.dbg-on:not(.dbg-ui) #ui{display:none}
 .dz-fold{margin:8px 0;padding:6px 8px;border:1px solid rgba(180,210,240,.22);border-radius:4px}
 .dz-fold summary{cursor:pointer;color:#d6e6f5}
 .dz{position:fixed;right:10px;top:10px;bottom:10px;width:340px;display:flex;flex-direction:column;background:rgba(10,14,20,.92);border:1px solid rgba(255,255,255,.15);border-radius:6px;color:#e8eef5;font:12px/1.35 system-ui,sans-serif;z-index:80;pointer-events:auto;box-shadow:0 6px 30px rgba(0,0,0,.5)}
-.dz-head{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid rgba(255,255,255,.1);letter-spacing:1px}
+.dz-head{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid rgba(255,255,255,.1);letter-spacing:1px;cursor:grab;user-select:none}
+.dz-head button{cursor:pointer}
+.dz-head.dz-drag{cursor:grabbing}
 .dz-head #dz-status{flex:1;font-size:11px;letter-spacing:0;color:#fc6}
 .dz button{background:#232b36;color:#e8eef5;border:1px solid rgba(255,255,255,.18);border-radius:4px;padding:5px 8px;cursor:pointer;font:inherit}
 .dz button:hover{background:#2f3a48}.dz button.on{background:#3d5a7a;border-color:#7fb0e0}.dz button.warn{border-color:#a55}.dz button.main{background:#2d5a3a;border-color:#6c6}
@@ -343,6 +357,7 @@ body.dbg-on:not(.dbg-ui) #ui{display:none}
 /* ---- boot: splash, then loading, then the menu. One at a time. ---- */
 body:not(.in-game) #game{visibility:hidden}
 body:not(.in-game) #ui > .hud-tr,
+body:not(.in-game) #ui > #h-feed,
 body:not(.in-game) #ui > .hotbar,
 body:not(.in-game) #ui > .btns,
 body:not(.in-game) #ui > .minimap,

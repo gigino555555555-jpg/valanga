@@ -7,6 +7,12 @@ const BAR_NAME: Record<HudBarId, string> = {
 
 export function isHudEditing() { return document.body.classList.contains('hud-edit'); }
 
+/** 1 shows about 62 m around the player. Higher looks closer inside the circle. */
+export function hudMapZoom() {
+  const z = level.hud?.zoom;
+  return typeof z === 'number' && isFinite(z) ? Math.min(4, Math.max(0.35, z)) : 1;
+}
+
 function shown(): HudLayout { return level.hud ?? defaultHudLayout(); }
 
 function live(): HudLayout {
@@ -15,17 +21,19 @@ function live(): HudLayout {
 }
 
 function readKey(L: HudLayout, key: string): number {
+  if (key === 'zoom') return L.zoom;
   const [a, b, c] = key.split('.');
   if (a === 'bars') return (L.bars[b as HudBarId] as unknown as Record<string, number>)[c];
   if (a === 'hint') return L.hint[b as 'x' | 'y'];
-  return (L[a as 'map' | 'ring' | 'obj'] as unknown as Record<string, number>)[b];
+  return (L[a as 'map'] as unknown as Record<string, number>)[b];
 }
 
 function writeKey(L: HudLayout, key: string, v: number) {
+  if (key === 'zoom') { L.zoom = v; return; }
   const [a, b, c] = key.split('.');
   if (a === 'bars') (L.bars[b as HudBarId] as unknown as Record<string, number>)[c] = v;
   else if (a === 'hint') L.hint[b as 'x' | 'y'] = v;
-  else (L[a as 'map' | 'ring' | 'obj'] as unknown as Record<string, number>)[b] = v;
+  else (L[a as 'map'] as unknown as Record<string, number>)[b] = v;
 }
 
 function placeBars(L: HudLayout) {
@@ -73,6 +81,34 @@ export function applyHudLayout(src?: HudLayout | null) {
     obj.style.transformOrigin = 'left bottom';
   }
   placeBars(L);
+  const feed = document.getElementById('h-feed');
+  const ui = document.getElementById('ui');
+  if (feed && ui && feed.parentElement !== ui) ui.appendChild(feed);
+  placeEdge(document.querySelector<HTMLElement>('.hud-tr'), L.clock, 'tr');
+  placeEdge(feed, L.feed, 'tr');
+  placeEdge(document.getElementById('h-blizzard'), L.banner, 'tc');
+  placeEdge(document.getElementById('h-prompt'), L.prompt, 'bc');
+  placeEdge(document.querySelector<HTMLElement>('#ui > .btns'), L.menu, 'br');
+  placeEdge(document.getElementById('h-hot'), L.hot, 'br');
+}
+
+type Edge = 'tr' | 'br' | 'tc' | 'bc';
+function placeEdge(el: HTMLElement | null, p: { x: number; y: number; s: number }, edge: Edge) {
+  if (!el) return;
+  const sc = `scale(${p.s})`;
+  if (edge === 'tr') {
+    el.style.right = p.x + 'px'; el.style.top = p.y + 'px'; el.style.left = 'auto'; el.style.bottom = 'auto';
+    el.style.transform = sc; el.style.transformOrigin = 'top right';
+  } else if (edge === 'br') {
+    el.style.right = p.x + 'px'; el.style.bottom = p.y + 'px'; el.style.left = 'auto'; el.style.top = 'auto';
+    el.style.transform = sc; el.style.transformOrigin = 'bottom right';
+  } else if (edge === 'tc') {
+    el.style.left = `calc(50% + ${p.x}px)`; el.style.top = p.y + 'px'; el.style.right = 'auto'; el.style.bottom = 'auto';
+    el.style.transform = `translateX(-50%) ${sc}`; el.style.transformOrigin = 'top center';
+  } else {
+    el.style.left = `calc(50% + ${p.x}px)`; el.style.bottom = p.y + 'px'; el.style.right = 'auto'; el.style.top = 'auto';
+    el.style.transform = `translateX(-50%) ${sc}`; el.style.transformOrigin = 'center bottom';
+  }
 }
 
 let panel: HTMLElement | null = null;
@@ -110,12 +146,13 @@ export function mountHudEditor(host: HTMLElement, changed: () => void) {
     ${row('Scala icona', `bars.${id}.is`, 0.4, 2.2, 0.01)}
   `)).join('');
   host.innerHTML = `
-    <div class="dz-help">Trascina sullo schermo. La minimappa, l'anello, ogni barra, ogni icona e gli obiettivi si muovono da soli. Il cerchio tratteggiato tra mappa e barre sposta tutto l'anello. Poi <b>Salva il mondo</b>: restano così in ogni partita.</div>
+    <div class="dz-help">Trascina sullo schermo ogni pezzo. La finestra di questo editor si sposta dalla barra in alto. Poi <b>Salva il mondo</b>: la disposizione resta in ogni partita.</div>
     ${block('Minimappa', true, `
       ${row('X da sinistra', 'map.x', -200, 1600, 1)}
       ${row('Y dal basso', 'map.y', -200, 1200, 1)}
       ${row('Scala', 'map.s', 0.4, 2.2, 0.01)}
-      <div class="dz-help">La scala della mappa non cambia le barre.</div>
+      ${row('Zoom interno', 'zoom', 0.4, 3.5, 0.01)}
+      <div class="dz-help">La scala cambia il cerchio. Lo zoom interno avvicina o allontana la valle dentro il cerchio: 1 è la vista di adesso, circa 62 metri. Più alto, più grande il player.</div>
     `)}
     ${block('Etichetta M - mappa', false, `
       ${row('X nella mappa', 'hint.x', -40, 280, 1)}
@@ -133,6 +170,36 @@ export function mountHudEditor(host: HTMLElement, changed: () => void) {
       ${row('X da sinistra', 'obj.x', -200, 1600, 1)}
       ${row('Y dal basso', 'obj.y', -200, 1200, 1)}
       ${row('Scala', 'obj.s', 0.4, 2.2, 0.01)}
+    `)}
+    ${block('Meteo e orologio', false, `
+      ${row('X da destra', 'clock.x', -200, 800, 1)}
+      ${row('Y dall\'alto', 'clock.y', -100, 800, 1)}
+      ${row('Scala', 'clock.s', 0.4, 2.2, 0.01)}
+    `)}
+    ${block('Messaggi', false, `
+      ${row('X da destra', 'feed.x', -200, 800, 1)}
+      ${row('Y dall\'alto', 'feed.y', -100, 800, 1)}
+      ${row('Scala', 'feed.s', 0.4, 2.2, 0.01)}
+    `)}
+    ${block('Banner bufera', false, `
+      ${row('X dal centro', 'banner.x', -800, 800, 1)}
+      ${row('Y dall\'alto', 'banner.y', -100, 600, 1)}
+      ${row('Scala', 'banner.s', 0.4, 2.2, 0.01)}
+    `)}
+    ${block('Prompt azioni', false, `
+      ${row('X dal centro', 'prompt.x', -800, 800, 1)}
+      ${row('Y dal basso', 'prompt.y', -100, 800, 1)}
+      ${row('Scala', 'prompt.s', 0.4, 2.2, 0.01)}
+    `)}
+    ${block('Pulsanti Menu', false, `
+      ${row('X da destra', 'menu.x', -200, 800, 1)}
+      ${row('Y dal basso', 'menu.y', -100, 800, 1)}
+      ${row('Scala', 'menu.s', 0.4, 2.2, 0.01)}
+    `)}
+    ${block('Barra rapida', false, `
+      ${row('X da destra', 'hot.x', -200, 800, 1)}
+      ${row('Y dal basso', 'hot.y', -100, 800, 1)}
+      ${row('Scala', 'hot.s', 0.4, 2.2, 0.01)}
     `)}
     <div class="dz-btns"><button id="dz-hudreset" class="warn" type="button">Ripristina interfaccia</button></div>
   `;
@@ -158,11 +225,12 @@ export function mountHudEditor(host: HTMLElement, changed: () => void) {
 }
 
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
-type Drag = { kind: 'map' | 'ring' | 'obj' | 'hint' | 'bar' | 'icon'; id?: HudBarId; x: number; y: number; ox: number; oy: number; moved: boolean };
+type DragKind = 'map' | 'ring' | 'obj' | 'hint' | 'bar' | 'icon' | 'clock' | 'feed' | 'banner' | 'prompt' | 'menu' | 'hot';
+type Drag = { kind: DragKind; id?: HudBarId; x: number; y: number; ox: number; oy: number; moved: boolean };
 let drag: Drag | null = null;
 let dragOn = false;
 
-function pick(t: EventTarget | null): { kind: Drag['kind']; id?: HudBarId } | null {
+function pick(t: EventTarget | null): { kind: DragKind; id?: HudBarId } | null {
   if (!(t instanceof Element) || t.closest('.dz')) return null;
   const ico = t.closest('.mm-ico');
   if (ico) return { kind: 'icon', id: (ico.getAttribute('data-ico') || 'hp') as HudBarId };
@@ -173,6 +241,12 @@ function pick(t: EventTarget | null): { kind: Drag['kind']; id?: HudBarId } | nu
   if (t.closest('.ring-grip')) return { kind: 'ring' };
   if (t.closest('.mm-hint')) return { kind: 'hint' };
   if (t.closest('.minimap')) return { kind: 'map' };
+  if (t.closest('#h-feed')) return { kind: 'feed' };
+  if (t.closest('.hud-tr')) return { kind: 'clock' };
+  if (t.closest('#h-blizzard')) return { kind: 'banner' };
+  if (t.closest('#h-prompt')) return { kind: 'prompt' };
+  if (t.closest('.btns')) return { kind: 'menu' };
+  if (t.closest('#h-hot')) return { kind: 'hot' };
   if (t.closest('#h-obj')) return { kind: 'obj' };
   return null;
 }
@@ -187,11 +261,13 @@ function installDrag() {
     e.preventDefault();
     e.stopPropagation();
     const L = shown();
+    const box = (hit.kind === 'clock' || hit.kind === 'feed' || hit.kind === 'banner' || hit.kind === 'prompt' || hit.kind === 'menu' || hit.kind === 'hot') ? L[hit.kind] : null;
     let ox = 0, oy = 0;
     if (hit.kind === 'map') { ox = L.map.x; oy = L.map.y; }
     else if (hit.kind === 'ring') { ox = L.ring.x; oy = L.ring.y; }
     else if (hit.kind === 'obj') { ox = L.obj.x; oy = L.obj.y; }
     else if (hit.kind === 'hint') { ox = L.hint.x; oy = L.hint.y; }
+    else if (box) { ox = box.x; oy = box.y; }
     else if (hit.id) {
       const b = L.bars[hit.id];
       ox = hit.kind === 'icon' ? b.ix : b.x;
@@ -206,6 +282,8 @@ function installDrag() {
     if (!drag.moved && Math.hypot(dx, dy) < 2) return;
     drag.moved = true;
     const L = live();
+    const edge = (k: DragKind) => k === 'clock' || k === 'feed' ? 'tr' : k === 'menu' || k === 'hot' ? 'br' : k === 'banner' ? 'tc' : k === 'prompt' ? 'bc' : '';
+    const ed = edge(drag.kind);
     if (drag.kind === 'map') { L.map.x = clamp(Math.round(drag.ox + dx), -200, 1600); L.map.y = clamp(Math.round(drag.oy - dy), -200, 1200); }
     else if (drag.kind === 'ring') { L.ring.x = clamp(Math.round(drag.ox + dx), -200, 1600); L.ring.y = clamp(Math.round(drag.oy - dy), -200, 1200); }
     else if (drag.kind === 'obj') { L.obj.x = clamp(Math.round(drag.ox + dx), -200, 1600); L.obj.y = clamp(Math.round(drag.oy - dy), -200, 1200); }
@@ -213,6 +291,12 @@ function installDrag() {
       const k = 1 / Math.max(0.35, L.map.s);
       L.hint.x = clamp(Math.round(drag.ox + dx * k), -40, 280);
       L.hint.y = clamp(Math.round(drag.oy + dy * k), -40, 320);
+    } else if (ed && (drag.kind === 'clock' || drag.kind === 'feed' || drag.kind === 'banner' || drag.kind === 'prompt' || drag.kind === 'menu' || drag.kind === 'hot')) {
+      const b = L[drag.kind];
+      if (ed === 'tr') { b.x = clamp(Math.round(drag.ox - dx), -200, 800); b.y = clamp(Math.round(drag.oy + dy), -100, 800); }
+      else if (ed === 'br') { b.x = clamp(Math.round(drag.ox - dx), -200, 800); b.y = clamp(Math.round(drag.oy - dy), -100, 800); }
+      else if (ed === 'tc') { b.x = clamp(Math.round(drag.ox + dx), -800, 800); b.y = clamp(Math.round(drag.oy + dy), -100, 600); }
+      else { b.x = clamp(Math.round(drag.ox + dx), -800, 800); b.y = clamp(Math.round(drag.oy - dy), -100, 800); }
     } else if (drag.id) {
       const b = L.bars[drag.id];
       const k = 1 / Math.max(0.35, L.ring.s * (drag.kind === 'icon' ? b.s : 1));

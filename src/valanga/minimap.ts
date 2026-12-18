@@ -3,7 +3,7 @@
 // and the player stays in the centre of the small one.
 import { G } from './state';
 import { axePoint } from './worldaxe';
-import { isHudEditing, applyHudLayout } from './hudlayout';
+import { isHudEditing, applyHudLayout, hudMapZoom } from './hudlayout';
 import { survivalPhase } from './objectives';
 import { heightAt, onRiver, POI, PLAY, HUTS, roadAt, waterDepth } from './terrain';
 import { trees, buildings, pathDist } from './world';
@@ -236,12 +236,13 @@ export function updateMinimap(px: number, pz: number, heading: number, show: boo
   if (!mini) return;
   const wrap = mini.parentElement as HTMLElement;
   const ring = document.querySelector<HTMLElement>('.mm-ring');
-  const vis = show || isHudEditing();
+  const editing = isHudEditing();
+  const vis = show || editing;
   wrap.style.display = vis ? 'block' : 'none';
   if (ring) ring.style.display = vis ? 'block' : 'none';
-  if (!show) return;
+  if (!show && !editing) return;
   if ((tick++ & 1) === 0) {
-    const W = 200, c = W / 2, rad = W / 2 - 4, s = rad / 62; // about 62 m around you
+    const W = 200, c = W / 2, rad = W / 2 - 4, s = rad / (62 / hudMapZoom());
     mctx.setTransform(1, 0, 0, 1, 0, 0);
     mctx.clearRect(0, 0, W, W);
     mctx.save();

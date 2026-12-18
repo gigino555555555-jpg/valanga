@@ -220,13 +220,20 @@ export interface HudPlace { x: number; y: number; s: number }
 export interface HudBar { x: number; y: number; s: number; ix: number; iy: number; is: number }
 export const HUD_BARS = ['hp', 'food', 'water', 'sta', 'warm'] as const;
 export type HudBarId = typeof HUD_BARS[number];
-/** screen layout of the play HUD. x from the left, y from the bottom, s is scale. Bar offsets are pixels on the ring. */
+/** screen layout of the play HUD. Map, ring and objectives: x from the left, y from the bottom. zoom is how close the minimap looks inside the circle (1 = about 62 m). */
 export interface HudLayout {
   map: HudPlace;
   ring: HudPlace;
   hint: { x: number; y: number };
   bars: Record<HudBarId, HudBar>;
   obj: HudPlace;
+  zoom: number;
+  clock: HudPlace;
+  feed: HudPlace;
+  banner: HudPlace;
+  prompt: HudPlace;
+  menu: HudPlace;
+  hot: HudPlace;
 }
 export function defaultHudLayout(): HudLayout {
   const bar = (): HudBar => ({ x: 0, y: 0, s: 1, ix: 0, iy: 0, is: 1 });
@@ -236,6 +243,13 @@ export function defaultHudLayout(): HudLayout {
     hint: { x: 118, y: 214 },
     bars: { hp: bar(), food: bar(), water: bar(), sta: bar(), warm: bar() },
     obj: { x: 12, y: 14, s: 1 },
+    zoom: 1,
+    clock: { x: 16, y: 12, s: 1 },
+    feed: { x: 16, y: 158, s: 1 },
+    banner: { x: 0, y: 16, s: 1 },
+    prompt: { x: 0, y: 120, s: 1 },
+    menu: { x: 14, y: 80, s: 1 },
+    hot: { x: 14, y: 14, s: 1 },
   };
 }
 function hudNum(v: unknown, a: number, b: number, f: number) {
@@ -265,6 +279,13 @@ export function parseHud(raw: unknown): HudLayout | null {
     hint: { x: hudNum(h.x, -80, 360, f.hint.x), y: hudNum(h.y, -80, 420, f.hint.y) },
     bars,
     obj: place(o.obj, f.obj, -600, 2200, -400, 1400),
+    zoom: hudNum(o.zoom, 0.35, 4, 1),
+    clock: place(o.clock, f.clock, -400, 1600, -200, 1000),
+    feed: place(o.feed, f.feed, -400, 1600, -200, 1000),
+    banner: place(o.banner, f.banner, -1200, 1200, -200, 800),
+    prompt: place(o.prompt, f.prompt, -1200, 1200, -200, 900),
+    menu: place(o.menu, f.menu, -400, 1600, -200, 900),
+    hot: place(o.hot, f.hot, -400, 1600, -200, 900),
   };
 }
 export interface SkyWeather { kind: string; icon: string; wind: number; snow: number; fog: number; tempOff: number }
