@@ -69,8 +69,9 @@ export function updateHUD() {
   tickStage();
   syncCookCard();
   if (!hotEls.length) buildHot();
-  updateVitalRing(G.stats);
   if (tick++ % 6) return;
+  const s = G.stats;
+  updateVitalRing(s);
   hud.temp.textContent = `${(G.hour > 18 || G.hour < 7) && G.weather.kind === 'Sereno' ? '🌙' : G.weather.icon} ${Math.round(G.outsideT)}°C`;
   hud.wx.textContent = G.weather.kind;
   hud.clock.textContent = hh(G.hour);
