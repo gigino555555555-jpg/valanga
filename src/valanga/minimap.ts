@@ -147,7 +147,8 @@ export function initMinimap() {
   mini = document.createElement('canvas');
   mini.width = mini.height = 200;
   wrap.appendChild(mini);
-  const hint = document.createElement('div'); hint.className = 'mm-hint'; hint.textContent = 'M · mappa';
+  wrap.appendChild(vitalRing());
+  const hint = document.createElement('div'); hint.className = 'mm-hint'; hint.textContent = 'M - mappa';
   wrap.appendChild(hint);
   (document.getElementById('ui') ?? document.body).appendChild(wrap);
   mctx = mini.getContext('2d')!;
@@ -166,6 +167,70 @@ export function initMinimap() {
     else if (e.code === 'Escape' && bigOn) { bigOn = false; big.classList.remove('on'); }
   });
   big.addEventListener('pointerdown', () => { bigOn = false; big.classList.remove('on'); });
+}
+
+const VITALS: { id: string; a0: number; a1: number; from: string; to: string }[] = [
+  { id: 'hp', a0: -126, a1: -64, from: '#dc2626', to: '#f87171' },
+  { id: 'food', a0: -54, a1: 8, from: '#d97706', to: '#facc15' },
+  { id: 'water', a0: 18, a1: 80, from: '#2563eb', to: '#38bdf8' },
+  { id: 'sta', a0: 90, a1: 152, from: '#cbd5e1', to: '#ffffff' },
+  { id: 'warm', a0: 162, a1: 224, from: '#0284c7', to: '#7dd3fc' },
+];
+const RING_R = 108;
+
+function polar(deg: number, r: number) {
+  const a = deg * Math.PI / 180;
+  return [+(r * Math.cos(a)).toFixed(2), +(r * Math.sin(a)).toFixed(2)] as const;
+}
+function arcD(a0: number, a1: number, r: number) {
+  const [x0, y0] = polar(a0, r);
+  const [x1, y1] = polar(a1, r);
+  return `M${x0} ${y0}A${r} ${r} 0 0 1 ${x1} ${y1}`;
+}
+
+const VITAL_ICONS: Record<string, string> = {
+  hp: `<path d="M7 12.5C7 12.5 1.15 8.15 1.15 4.7 1.15 2.55 2.85 1.25 4.55 1.25c1.05 0 1.95.5 2.45 1.35.5-.85 1.4-1.35 2.45-1.35 1.7 0 3.4 1.3 3.4 3.45C12.85 8.15 7 12.5 7 12.5z" fill="#f87171"/>`,
+  food: `<ellipse cx="6.1" cy="8.6" rx="4.15" ry="3" transform="rotate(-36 6.1 8.6)" fill="#facc15"/><path d="M8.15 6.15 11.15 3.35" stroke="#fde68a" stroke-width="1.7" stroke-linecap="round"/><circle cx="11.7" cy="2.85" r="1.55" fill="#fde68a"/><circle cx="12.55" cy="1.7" r="0.95" fill="#fff7d6"/>`,
+  water: `<path d="M7 1.05C7 1.05 1.7 6.35 1.7 9.25 1.7 12.15 4.05 13.7 7 13.7s5.3-1.55 5.3-4.45C12.3 6.35 7 1.05 7 1.05z" fill="#38bdf8"/><path d="M5.15 8.7c-.65.75-.7 1.55-.25 2.15" stroke="#e0f2fe" stroke-width="1" stroke-linecap="round" fill="none"/>`,
+  sta: `<path d="M8.35.7 2.85 7.7h3.55L5.15 13.3 11.7 5.65H8z" fill="#ffffff"/>`,
+  warm: `<rect x="5.55" y="1.15" width="2.9" height="8.15" rx="1.45" fill="#082f49" stroke="#7dd3fc" stroke-width="1"/><circle cx="7" cy="11.15" r="2.45" fill="#0284c7" stroke="#7dd3fc" stroke-width="1"/><rect x="6.55" y="4.7" width="0.9" height="4.7" rx="0.45" fill="#e0f2fe"/>`,
+};
+
+function vitalRing() {
+  const grads = VITALS.map((v) => {
+    const [x0, y0] = polar(v.a0, RING_R);
+    const [x1, y1] = polar(v.a1, RING_R);
+    return `<linearGradient id="vg-${v.id}" gradientUnits="userSpaceOnUse" x1="${x0}" y1="${y0}" x2="${x1}" y2="${y1}"><stop offset="0" stop-color="${v.from}"/><stop offset="1" stop-color="${v.to}"/></linearGradient>`;
+  }).join('');
+  const tracks = VITALS.map((v) => {
+    const d = arcD(v.a0, v.a1, RING_R);
+    return `<path d="${d}" class="mm-rim"/><path d="${d}" class="mm-frame"/>`;
+  }).join('');
+  const fills = VITALS.map((v) => {
+    const d = arcD(v.a0, v.a1, RING_R);
+    return `<path d="${d}" class="vit-glow" data-vit="${v.id}" stroke="url(#vg-${v.id})" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/><path d="${d}" class="vit" data-vit="${v.id}" stroke="url(#vg-${v.id})" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/>`;
+  }).join('');
+  const icons = VITALS.map((v) => {
+    const mid = (v.a0 + v.a1) * 0.5;
+    const [x, y] = polar(mid, RING_R + 14);
+    return `<g class="mm-ico" transform="translate(${x} ${y})"><g transform="translate(-7 -7)">${VITAL_ICONS[v.id]}</g></g>`;
+  }).join('');
+  const svgHost = document.createElement('div');
+  svgHost.innerHTML = `<svg class="mm-ring" viewBox="-150 -150 300 300" aria-hidden="true"><defs>${grads}<filter id="mm-ico-sh" x="-80%" y="-80%" width="260%" height="260%"><feDropShadow dx="0" dy="1" stdDeviation="1.1" flood-color="#000" flood-opacity="0.9"/></filter><filter id="mm-frame-sh" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="1.2" stdDeviation="1.4" flood-color="#000" flood-opacity="0.55"/></filter></defs><g filter="url(#mm-frame-sh)">${tracks}</g>${fills}<g filter="url(#mm-ico-sh)">${icons}</g></svg>`;
+  return svgHost.firstElementChild as SVGSVGElement;
+}
+
+/** 0..100 fills. Below 20 the arc pulses. Hidden with the minimap outside play. */
+export function updateVitalRing(s: { hp: number; warmth: number; stamina: number; food: number; water: number }) {
+  const vals: Record<string, number> = { hp: s.hp, food: s.food, water: s.water, sta: s.stamina, warm: s.warmth };
+  for (const id in vals) {
+    const v = Math.max(0, Math.min(100, vals[id]));
+    document.querySelectorAll<SVGPathElement>(`.mm-ring [data-vit="${id}"]`).forEach((el) => {
+      el.style.strokeDashoffset = String(100 - v);
+      el.classList.toggle('empty', v < 0.5);
+      el.classList.toggle('low', v < 20 && v >= 0.5);
+    });
+  }
 }
 
 let tick = 0;

@@ -11,6 +11,7 @@ import { shackPlacing, cancelShackPlace, insideFinishedShack } from './shack';
 import { saveGame, saveInfo } from './save';
 import { applyAo, applyRes, readAo, readRes, type AoLevel, type ResLevel } from './fx';
 import { cookView } from './cook';
+import { updateVitalRing } from './minimap';
 import { itemIcon, slotIcon } from './icons';
 import * as THREE from 'three';
 import { clone as skClone } from 'three/addons/utils/SkeletonUtils.js';
@@ -22,14 +23,6 @@ let hud: Record<string, HTMLElement> = {};
 
 export function buildHUD() {
   const r = root();
-  const bar = (k: string, ic: string, lbl: string, col: string, small = false) => `<div class="bar ${small ? 'small' : ''}"><span class="ic">${ic}</span><div class="lbl"><span>${lbl}</span><span id="v-${k}"></span></div><div class="track"><div class="fill" id="b-${k}" style="background:${col}"></div></div></div>`;
-  r.appendChild($(`<div class="hud-tl" id="hudtl"><div class="portrait"><svg viewBox="0 0 64 64"><path d="M32 10c-10 0-16 8-16 17 0 6 2 10 5 13-8 3-13 9-15 24h52c-2-15-7-21-15-24 3-3 5-7 5-13 0-9-6-17-16-17z" fill="#1c2128" stroke="#4a525c" stroke-width="1.5"/><path d="M22 28c2-7 6-10 10-10s8 3 10 10c-3 4-6 6-10 6s-7-2-10-6z" fill="#07090c"/></svg></div><div class="bars">
-    ${bar('hp', '❤️', 'Salute', 'linear-gradient(90deg,#8a1c1c,#d03a3a)')}
-    ${bar('warm', '❄️', 'Calore corporeo', 'linear-gradient(90deg,#2a5aa8,#5aa0e8)')}
-    ${bar('sta', '🏃', 'Stamina', 'linear-gradient(90deg,#8a8a8a,#e0e0e0)')}
-    ${bar('food', '🍖', 'Fame', 'linear-gradient(90deg,#8a5a22,#d8964a)', true)}
-    ${bar('water', '💧', 'Sete', 'linear-gradient(90deg,#2a6a80,#6ac0d8)', true)}
-  </div></div>`));
   r.appendChild($(`<div class="hud-tr"><div class="temp" id="h-temp"></div><div class="wx" id="h-wx"></div><div class="sep"></div><div class="clock" id="h-clock"></div><div class="day" id="h-day"></div><div class="wind" id="h-wind"><svg viewBox="0 0 24 24" id="h-warr"><path d="M12 2 L18 20 L12 15 L6 20 Z" fill="#e8eef5"/></svg><div class="wb"><div id="h-wbar"></div></div><span id="h-wtxt"></span></div><div class="feel" id="h-feel"></div><div class="feed" id="h-feed"></div></div>`));
   r.appendChild($(`<div id="h-blizzard" class="blizzard-banner" hidden><b>VENTO GELIDO</b><span>1M 00s all'arrivo della Bufera...</span></div>`));
   r.appendChild($(`<div class="obj desk-only" id="h-obj"></div>`));
@@ -41,7 +34,6 @@ export function buildHUD() {
   btns.querySelector('#bt-inv')!.addEventListener('click', () => toggle('inv'));
   btns.querySelector('#bt-craft')!.addEventListener('click', () => toggle('craft'));
   btns.querySelector('#bt-menu')!.addEventListener('click', () => { if (G.uiOpen === 'pause') closePanel(); else openPause(); sfx.click(); });
-  for (const k of ['hp', 'warm', 'sta', 'food', 'water']) { hud['b' + k] = document.getElementById('b-' + k)!; hud['v' + k] = document.getElementById('v-' + k)!; }
   for (const k of ['temp', 'wx', 'clock', 'day', 'feel', 'obj', 'prompt', 'hot', 'feed']) hud[k] = document.getElementById('h-' + k)!;
   window.addEventListener('notify', (e) => feed((e as CustomEvent).detail.msg, (e as CustomEvent).detail.kind));
   window.addEventListener('openInv', (e) => { openInv((e as CustomEvent).detail as Container); });
@@ -79,13 +71,7 @@ export function updateHUD() {
   if (!hotEls.length) buildHot();
   if (tick++ % 6) return;
   const s = G.stats;
-  const set = (k: string, v: number, txt = '') => { hud['b' + k].style.width = Math.max(0, v) + '%'; hud['v' + k].textContent = txt; };
-  set('hp', s.hp, String(Math.ceil(s.hp)));
-  const bodyT = 33 + (s.warmth / 100) * 4.2;
-  set('warm', s.warmth, bodyT.toFixed(1) + '°C');
-  hud.bwarm.style.background = s.warmth < 25 ? 'linear-gradient(90deg,#a0d0ff,#e8f4ff)' : G.nearFire > 0.1 ? 'linear-gradient(90deg,#c86a2a,#f0b050)' : 'linear-gradient(90deg,#2a5aa8,#5aa0e8)';
-  set('sta', s.stamina);
-  set('food', s.food); set('water', s.water);
+  updateVitalRing(s);
   hud.temp.textContent = `${(G.hour > 18 || G.hour < 7) && G.weather.kind === 'Sereno' ? '🌙' : G.weather.icon} ${Math.round(G.outsideT)}°C`;
   hud.wx.textContent = G.weather.kind;
   hud.clock.textContent = hh(G.hour);
