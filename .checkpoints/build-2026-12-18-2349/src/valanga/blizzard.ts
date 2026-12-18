@@ -17,6 +17,31 @@ let seenDay = -1;
 let prevH = 0;
 let dmgAcc = 0;
 let snuffTold = false;
+/** 0..1 storm bed: slow fade in once per blizzard, slow fade out with the veil */
+let bed = 0;
+/** 0..1 while the player is sheltered; the vignette uses this at a medium rate */
+let cover = 0;
+
+const FADE_SLOW = 9;
+const FADE_MED = 0.85;
+
+function approach(cur: number, goal: number, dt: number, tau: number) {
+  if (dt <= 0) return cur;
+  return cur + (goal - cur) * (1 - Math.exp(-dt / tau));
+}
+
+function tickAtmosphere(dt: number) {
+  const storm = phase === 'storm';
+  bed = approach(bed, storm ? 1 : 0, dt, FADE_SLOW);
+  const wantCover = storm && shelterProtects() ? 1 : 0;
+  cover = approach(cover, wantCover, dt, FADE_MED);
+  if (!storm && bed < 0.001) { bed = 0; cover = 0; }
+}
+
+/** slow storm amount for the wind bed. Unaffected by stepping into shelter. */
+export function blizzardBed() { return bed; }
+/** restricted vignette: slow with the storm, medium fade while sheltered */
+export function blizzardVeil() { return bed * (1 - cover); }
 
 function snuffFires() {
   let hit = false;
@@ -102,6 +127,8 @@ export function resetBlizzard() {
   prevH = G.hour;
   dmgAcc = 0;
   snuffTold = false;
+  bed = 0;
+  cover = 0;
   banner(null);
 }
 
@@ -121,6 +148,7 @@ export function updateBlizzard(dt: number): string | null {
   if (G.day < 1) {
     if (phase !== 'idle') endStorm(false);
     else banner(null);
+    tickAtmosphere(dt);
     return null;
   }
   if (phase === 'idle' && rolledFor !== G.day) roll();
@@ -139,7 +167,7 @@ export function updateBlizzard(dt: number): string | null {
       if (dmgAcc >= 2) {
         dmgAcc -= 2;
         G.stats.hp = Math.max(0, G.stats.hp - 1);
-        if (G.stats.hp <= 0) return 'Bufera';
+        if (G.stats.hp <= 0) { tickAtmosphere(dt); return 'Bufera'; }
       }
     } else dmgAcc = 0;
   } else {
@@ -147,5 +175,6 @@ export function updateBlizzard(dt: number): string | null {
     if (hourAt >= 0 && prevH < hourAt && G.hour >= hourAt) startWarn();
     prevH = G.hour;
   }
+  tickAtmosphere(dt);
   return null;
 }

@@ -125,6 +125,11 @@ export function removeShelter(s: ShelterZone) {
 
 /** true while the player stands in a zone whose blizzard cover is on */
 export function shelterProtects() { return cover; }
+/** a point sits in a shelter that blocks the blizzard (shack or a placed zone) */
+export function shelterCovers(x: number, y: number, z: number) {
+  const s = shelterAt(x, y, z);
+  return !!s && s.storm !== false;
+}
 /** a lit fire keeps burning in a blizzard only while it stands inside a shelter zone */
 export function shelterKeepsFire(x: number, y: number, z: number) {
   return !!shelterAt(x, y, z);

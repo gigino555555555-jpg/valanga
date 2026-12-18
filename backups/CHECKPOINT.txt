@@ -1,19 +1,13 @@
-Checkpoint build 2026-12-16 23:35 CET
-Commit: 90e1afc (main)
-Archivio attuale: backups/build-ok-2026-12-16-2335.tar.gz
-Codice ripristinabile: .checkpoints/build-2026-12-16-2335 (copiare src/ sopra /workspace/src)
-Include la build attuale, con tutto quello sistemato fin qui:
-- Giorno 0 alle 12:00, una scatoletta, niente lupi naturali fino al Giorno 1 (gli spawner dell'editor F9 restano attivi).
-- Camera: una sola inquadratura, quella della sezione Camera. Distanza, rotazione e inclinazione si salvano col mondo e restano fisse in partita. Dentro un edificio esplorabile, o in una zona riparo se è zoomabile, cambia solo la distanza.
-- Bufera dal Giorno 1: preavviso di 1 minuto, banner, fuga degli animali, durata massima 8 minuti. Danno allo scoperto solo se non sei al falò acceso o in una Zona Riparo. Può presentarsi al 30%. Il Giorno 0 resta com'è.
-- Editor F9: Zone Riparo, pennello grotta, pareti invisibili, luci salvate con il mondo, ombre degli alberi che seguono il vento, sezione Camera.
-- Falò: piazzamento con ologramma (tasto sinistro o E, destro annulla). La bufera lo spegne, tranne dentro una Zona Riparo.
-- Collisione del fuoristrada poligonale: ci giri intorno e non lo attraversi, da fermo e quando è riparato.
-- Lupi: spawn fuori inquadratura e ingresso di corsa, orbita del falò senza scatti, schivata di alberi tronchi e rocce. Incontri 40% (65% con carne cruda o cottura, 30% di ritorno dopo l'assedio). Texture del pelo a posto.
-- Audio: ululato all'arrivo, attacco, tre suoni di accerchiamento, colpito e morte al 45%. Vento normale in loop al 40%. La bufera si somma al 35% e sparisce a fine tempesta.
-- Musica di apertura: fade in al primo movimento dopo la valanga, fade out quando raccogli l'ascia.
-- Baracca a blueprint, con il tronco del taglio. Negli slot e nella zona riparo ci sono le barre di posizione, rotazione e scala. La texture del tronco marcio è a 1024.
-- Corsa: stamina a fasce. Suolo liscio o poca neve 5%, neve leggera e accumulata 15%, neve profonda 30%, cumulo 40%.
-- Meteo: sereno senza fiocchi, nevicata leggera con alcuni fiocchi, nebbia fitta +10% su tutto il gioco, vento gelido con più fiocchi. La bufera ha vignettatura stretta, molti fiocchi, le raffiche di prima e vapore bianco che corre sul suolo.
-- Montagne e acqua disegnate nell'editor sono già pronte nella schermata di caricamento: non compaiono e non si spostano mentre cammini.
+Checkpoint build 2026-12-18 23:49 CET
+Commit: vedi il tag git checkpoint-2026-12-18 su main
+Codice ripristinabile: .checkpoints/build-2026-12-18-2349 (copiare src/ sopra /workspace/src)
+Per tornare a tutta la build: git checkout checkpoint-2026-12-18
+Include la build attuale, con l'interfaccia regolabile:
+- Sezione Interfaccia nell'editor: minimappa, barre, icone, obiettivi, meteo, messaggi, banner, prompt, pulsanti e barra rapida si spostano e si scalano. Salva il mondo li tiene.
+- Zoom interno della minimappa.
+- La finestra dell'editor si trascina dalla barra del titolo.
+- Obiettivi SOPRAVVIVENZA agganciati in alto a sinistra: la lista scende, la scritta resta.
+- Posizioni in percentuale della finestra.
+- Minimappa e barre agganciate dal centro: restano concentriche in finestra e a schermo intero, e scalano insieme alla finestra.
+- Spostamenti al centesimo (0.01); barre, icone ed etichetta M al decimo (0.1).
 I checkpoint precedenti sono stati rimossi. Questo è l'unico.

@@ -540,6 +540,9 @@ float rk = rockMix();
   float cap = smoothstep(0.8, 0.95, normalize(vWN).y) * smoothstep(0.45, 0.7, capN) * (1.0 - smoothstep(2.0, 12.0, vLift) * 0.75);
   rk = max(rk, lr * (1.0 - cap));
 }
+#ifdef USE_SNOWBLANKET
+rk *= 1.0 - smoothstep(0.03, 0.16, vPaint);
+#endif
 vec3 rockC = vec3(0.5); rockWN = normalize(vWN); rockAO = 0.5;
 if (rk > 0.004) rockC = rockTri(normalize(vWN)) * (0.72 + rockAO * 0.45);
 // old snow / dirty patches on the valley floor
@@ -620,7 +623,7 @@ if (gRough > 0.0) {
 }
 `);
   };
-  mat.customProgramCacheKey = () => 'terrain5cave_' + vtx.length + '_' + fragNormal.length;
+  mat.customProgramCacheKey = () => 'terrain6paint_' + vtx.length + '_' + fragNormal.length;
   return mat;
 }
 

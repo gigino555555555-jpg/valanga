@@ -9,6 +9,7 @@ import { heightAt, waterDepth } from './terrain';
 import { surfaceY } from './snowlayer';
 import { logs, makeLogMesh, type Log } from './entities';
 import { addBox, type Box } from './collide';
+import { agentSteer } from './steer';
 import { P } from './player';
 import { sfx } from './audio';
 import { take, inp } from './input';
@@ -46,6 +47,7 @@ interface Site {
 }
 
 const sites: Site[] = [];
+let muteSteer = false;
 let anchor: THREE.Group | null = null;
 let editOn = false;
 let editKey = 'c0';
@@ -219,6 +221,7 @@ function solidify(piece: Piece) {
   piece.solid = true;
   piece.mesh.visible = true;
   piece.cols = addPieceCols(piece.mesh, piece.pose);
+  if (!muteSteer) agentSteer.rebuild();
 }
 
 function composeShelter(site: Site): ShelterZone {
@@ -499,16 +502,20 @@ export function shackSave(): ShackSave[] {
   return sites.map((s) => ({ id: s.id, x: +s.x.toFixed(2), y: +s.y.toFixed(2), z: +s.z.toFixed(2), yaw: +s.yaw.toFixed(3), built: s.built, done: s.done }));
 }
 export function shackLoad(raw: unknown) {
+  muteSteer = true;
   clearShacks();
-  if (!Array.isArray(raw)) return;
-  for (const it of raw) {
-    if (!it || typeof it !== 'object') continue;
-    const o = it as Record<string, unknown>;
-    const num = (k: string) => typeof o[k] === 'number' && isFinite(o[k] as number);
-    if (!num('x') || !num('z') || !num('yaw')) continue;
-    const id = typeof o.id === 'string' ? o.id.slice(0, 40) : undefined;
-    spawnSite(o.x as number, num('y') ? o.y as number : heightAt(o.x as number, o.z as number), o.z as number, o.yaw as number, num('built') ? o.built as number : 0, id, true);
+  if (Array.isArray(raw)) {
+    for (const it of raw) {
+      if (!it || typeof it !== 'object') continue;
+      const o = it as Record<string, unknown>;
+      const num = (k: string) => typeof o[k] === 'number' && isFinite(o[k] as number);
+      if (!num('x') || !num('z') || !num('yaw')) continue;
+      const id = typeof o.id === 'string' ? o.id.slice(0, 40) : undefined;
+      spawnSite(o.x as number, num('y') ? o.y as number : heightAt(o.x as number, o.z as number), o.z as number, o.yaw as number, num('built') ? o.built as number : 0, id, true);
+    }
   }
+  muteSteer = false;
+  agentSteer.rebuild();
 }
 
 // ---------------------------------------------------------------- editor preview

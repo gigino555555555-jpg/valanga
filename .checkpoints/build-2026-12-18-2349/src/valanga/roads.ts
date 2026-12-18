@@ -9,18 +9,34 @@ import { layers, vegAssets } from './world';
 import { pickups, logs } from './entities';
 import { refreshSnowArea, surfaceY } from './snowlayer';
 import { wakeLog } from './physics';
-import { mulberry32, smooth } from './util';
+import { mulberry32, smooth, fbm, clamp } from './util';
 
 export const ROAD_TYPES = ['Fango', 'Ghiaia', 'Asfalto'];
+export const ROAD_SHAPES = ['Nastro', 'Tondo', 'Ovale', 'Frastagliato', 'Chiazze', 'Cresta', 'Solchi'];
 const VERGE = 3.2; // metres of dry grass beyond the road edge
 const EDGE = 0.9; // soft edge half width
+const shapeOf = (r: RoadStroke) => r.sh ?? 0;
+/** 1 is the old full road. Lower values stay just visible instead of vanishing in the snow mix. */
+function visGain(r: RoadStroke) {
+  const a = r.a;
+  if (a == null || a >= 0.999) return 1;
+  const v = clamp(a, 0, 1);
+  return 0.34 + v * 0.66;
+}
+function shapeReach(r: RoadStroke) {
+  const hw = r.w / 2, sh = shapeOf(r);
+  if (sh === 2) return hw * 1.8;
+  if (sh === 5) return hw * 1.6;
+  if (sh === 4) return hw * 1.35;
+  return hw + EDGE;
+}
 
 type Box = { x0: number; z0: number; x1: number; z1: number };
 const texOf = (x: number) => ((x + WORLD) / (WORLD * 2)) * RS - 0.5; // world -> texel centre coords
 const worldOf = (i: number) => ((i + 0.5) / RS) * WORLD * 2 - WORLD;
 
 function strokeBox(r: RoadStroke, from = 0, to = r.p.length): Box {
-  const pad = r.w / 2 + EDGE + (r.g ? VERGE : 0) + 1;
+  const pad = shapeReach(r) + (r.g ? VERGE : 0) + 1;
   let x0 = 1e9, z0 = 1e9, x1 = -1e9, z1 = -1e9;
   for (let k = from; k < to; k += 2) { x0 = Math.min(x0, r.p[k]); x1 = Math.max(x1, r.p[k]); z0 = Math.min(z0, r.p[k + 1]); z1 = Math.max(z1, r.p[k + 1]); }
   return { x0: x0 - pad, z0: z0 - pad, x1: x1 + pad, z1: z1 + pad };
@@ -30,23 +46,57 @@ const overlaps = (a: Box, b: Box) => a.x0 <= b.x1 && a.x1 >= b.x0 && a.z0 <= b.z
 
 /** draw one segment (or a dot) of a road into the mask, limited to the clip box */
 function rasterSeg(r: RoadStroke, ax: number, az: number, bx: number, bz: number, clip: Box) {
-  const hw = r.w / 2, reach = hw + EDGE + (r.g ? VERGE : 0);
+  const hw = r.w / 2, reach = shapeReach(r) + (r.g ? VERGE : 0);
   const i0 = Math.max(0, Math.floor(texOf(Math.max(Math.min(ax, bx) - reach, clip.x0)))), i1 = Math.min(RS - 1, Math.ceil(texOf(Math.min(Math.max(ax, bx) + reach, clip.x1))));
   const j0 = Math.max(0, Math.floor(texOf(Math.max(Math.min(az, bz) - reach, clip.z0)))), j1 = Math.min(RS - 1, Math.ceil(texOf(Math.min(Math.max(az, bz) + reach, clip.z1))));
-  const dx = bx - ax, dz = bz - az, L2 = dx * dx + dz * dz;
-  const ch = r.t;
+  const dx = bx - ax, dz = bz - az, L2 = dx * dx + dz * dz, L = Math.sqrt(L2) || 1;
+  const ux = L2 > 1e-6 ? dx / L : 1, uz = L2 > 1e-6 ? dz / L : 0, px = -uz, pz = ux;
+  const mx = (ax + bx) * 0.5, mz = (az + bz) * 0.5;
+  const ch = r.t, sh = shapeOf(r), gain = visGain(r);
+  const seed = ((Math.round(ax * 10) * 13) ^ (Math.round(az * 10) * 7) ^ (sh * 17)) || 1;
   for (let j = j0; j <= j1; j++) {
     const wz = worldOf(j);
     for (let i = i0; i <= i1; i++) {
       const wx = worldOf(i);
       let u = L2 > 1e-6 ? ((wx - ax) * dx + (wz - az) * dz) / L2 : 0;
       u = u < 0 ? 0 : u > 1 ? 1 : u;
-      const d = Math.hypot(wx - ax - dx * u, wz - az - dz * u);
+      const ox = wx - ax - dx * u, oz = wz - az - dz * u;
+      const d = Math.hypot(ox, oz);
       if (d > reach) continue;
+      const along = (wx - mx) * ux + (wz - mz) * uz;
+      const side = (wx - mx) * px + (wz - mz) * pz;
+      let cover = 0;
+      if (sh === 0) cover = smooth(hw + EDGE, hw - EDGE, d);
+      else if (sh === 1) cover = smooth(hw * 1.02, hw * 0.5, d);
+      else if (sh === 2) {
+        const e = Math.hypot(along / (hw * 1.65), side / (hw * 0.62));
+        cover = e >= 1 ? 0 : 1 - smooth(0.42, 1, e);
+      } else if (sh === 3) {
+        const jag = fbm(wx * 0.41 + seed * 0.01, wz * 0.41, 3);
+        const rr = hw * (0.48 + 0.7 * clamp(jag + 0.35, 0, 1));
+        cover = smooth(rr + 0.35, rr * 0.45, d);
+      } else if (sh === 4) {
+        for (let n = 0; n < 6; n++) {
+          const h1 = Math.abs(Math.sin(seed * 12.9 + n * 19.1));
+          const h2 = Math.abs(Math.sin(seed * 4.3 + n * 7.7));
+          const h3 = Math.abs(Math.sin(seed * 8.1 + n * 3.3));
+          const bx0 = (h1 - 0.5) * hw * 1.1, bz0 = (h2 - 0.5) * hw * 1.1;
+          const br = hw * (0.22 + h3 * 0.38);
+          const bd = Math.hypot(ox - bx0, oz - bz0);
+          if (bd < br) cover = Math.max(cover, 1 - smooth(br * 0.2, br, bd));
+        }
+      } else if (sh === 5) {
+        const rad = side >= 0 ? hw * 1.4 : hw * 0.4;
+        cover = smooth(rad + 0.3, rad * 0.35, Math.abs(side)) * smooth(L * 0.5 + hw * 0.15, L * 0.5 - hw * 0.2, Math.abs(along));
+      } else {
+        const lane = Math.abs(Math.abs(side) - hw * 0.42);
+        cover = smooth(0.55, 0.1, lane) * smooth(L * 0.5 + 0.4, L * 0.5 - 0.15, Math.abs(along));
+      }
+      if (cover <= 0.004) continue;
       const k = (j * RS + i) * 4;
-      const w = Math.round(smooth(hw + EDGE, hw - EDGE, d) * 255);
+      const w = Math.round(cover * gain * 255);
       if (w > roadData[k + ch]) roadData[k + ch] = w;
-      if (r.g) {
+      if (r.g && sh !== 6) {
         const v = Math.round(smooth(hw + EDGE + VERGE, hw + EDGE * 0.3 + VERGE * 0.45, d) * 255);
         if (v > roadData[k + 3]) roadData[k + 3] = v;
       }
@@ -184,8 +234,8 @@ function afterChange(b: Box, final: boolean) {
 }
 let cur: RoadStroke | null = null;
 let pend: Box | null = null;
-export function beginRoad(t: number, w: number, g: boolean, x: number, z: number) {
-  cur = { t, w: +w.toFixed(2), g, p: [+x.toFixed(2), +z.toFixed(2)] };
+export function beginRoad(t: number, w: number, g: boolean, x: number, z: number, sh = 0, a = 1) {
+  cur = { t, w: +w.toFixed(2), g, sh: Math.max(0, Math.min(6, sh | 0)), a: +clamp(a, 0, 1).toFixed(3), p: [+x.toFixed(2), +z.toFixed(2)] };
   level.roads.push(cur);
   const b = strokeBox(cur);
   rasterStroke(cur, b);
@@ -250,4 +300,18 @@ export function clearRoads() {
   redrawBox(b!);
   afterChange(b!, true);
   return true;
+}
+/** cursor footprint of the road brush, turned with the view */
+export function roadOutline(sh: number, w: number, yaw: number, cx: number, cz: number, n: number, out: (i: number, x: number, z: number) => void) {
+  const hw = w / 2, c = Math.cos(yaw), s = Math.sin(yaw);
+  const put = (i: number, lx: number, lz: number) => out(i, cx + lx * c - lz * s, cz + lx * s + lz * c);
+  for (let i = 0; i < n; i++) {
+    const t = (i / n) * Math.PI * 2, ct = Math.cos(t), st = Math.sin(t);
+    if (sh === 2) put(i, ct * hw * 1.65, st * hw * 0.62);
+    else if (sh === 3) put(i, ct * hw * (0.7 + 0.45 * (0.5 + 0.5 * Math.sin(t * 5 + cx))), st * hw * (0.7 + 0.45 * (0.5 + 0.5 * Math.sin(t * 5 + cx))));
+    else if (sh === 4) put(i, ct * hw * (0.55 + 0.5 * Math.abs(Math.sin(t * 3))), st * hw * (0.55 + 0.5 * Math.abs(Math.sin(t * 3))));
+    else if (sh === 5) put(i, ct * hw * 0.9, st * (st >= 0 ? hw * 1.4 : hw * 0.4));
+    else if (sh === 6) put(i, ct * hw * 0.85, st * hw * 0.85);
+    else put(i, ct * hw, st * hw);
+  }
 }

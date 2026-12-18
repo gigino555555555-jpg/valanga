@@ -8,6 +8,8 @@ import { buildHeights, makeTerrain, makeRiver, sharedUniforms, POI, snowThick, s
 import { buildVegetation, buildStructures, buildings, trees, layers, updateTreeLod } from './world';
 import { initMinimap, updateMinimap } from './minimap';
 import { loadLevel, setBaked, level } from './leveldata';
+import { loadNav, tickNav } from './nav';
+import { agentSteer } from './steer';
 import { loadGear } from './gear';
 import { initProps, updateProps } from './custom';
 import { cutCam, buildingZoom } from './buildings';
@@ -20,11 +22,11 @@ import { updateLogs, updateCrates } from './physics';
 import { updateRope } from './rope';
 import { initWalls } from './rockwall';
 import { initGates } from './gate';
-import { initShelters, updateShelters, shelterZoomNow } from './shelter';
-import { updateBlizzard, resetBlizzard, blizzardLocksWeather } from './blizzard';
+import { initShelters, updateShelters, shelterZoomNow, shelterProtects, shelterCovers } from './shelter';
+import { updateBlizzard, resetBlizzard, blizzardBed, blizzardVeil } from './blizzard';
 import { initCaves } from './caves';
 import { initEditor, updateEditor, dbg, initTreeEdit, applyLevelTrees, setCamTargetRef, restoreCopiedSites } from './editor';
-import { Particles, Tracks, Shafts, FogBanks, LightPool, makeSnowfall, makeComposer } from './fx';
+import { Particles, Tracks, Shafts, FogBanks, LightPool, makeSnowfall, makeComposer, layoutPost } from './fx';
 import { softDot, smokeTex } from './materials';
 import { patchFog, makeLights, updateEnv, env, bindSkyBake } from './env';
 import { bootRagdoll } from './ragdoll';
@@ -70,6 +72,7 @@ async function boot() {
   const host = gameHost();
   await waitSize(host);
   const lv = await loadLevel(); setBaked(lv.baked);
+  loadNav(level.nav);
   if (typeof level.hour === 'number' && isFinite(level.hour)) G.hour = level.hour;
   if (level.weather) {
     const w = level.weather;
@@ -213,6 +216,7 @@ async function boot() {
     G.mode = 'play';
     grade.uniforms.uWhite.value = 1;
     tesana.gameplay.levelStart({ levelId: 'valle', levelIndex: 0 });
+    agentSteer.rebuild();
   };
   setLoading(0.8);
   await loadAll((f) => setLoading(0.8 + f * 0.1));
@@ -220,6 +224,7 @@ async function boot() {
   populate();
   populateAnimals();
   initEnts(scene);
+  agentSteer.rebuild();
   treesInBox(null); // nothing stays in sculpted ponds or on raised rock
   refreshTerrainThick();
   makeCar(); setCarTrunk();
@@ -279,11 +284,10 @@ async function boot() {
     if (w < 2 || h < 2) return;
     const pr = pixelRatio1080(w, h);
     renderer.setPixelRatio(pr);
-    composer.setPixelRatio(pr);
-    renderer.setSize(w, h); composer.setSize(w, h);
+    renderer.setSize(w, h);
+    layoutPost(w, h, pr);
     camera.aspect = w / h; camera.updateProjectionMatrix();
     grade.uniforms.uRes.value.set(w, h);
-    bloom.resolution.set(w / 2, h / 2);
   };
   new ResizeObserver(resize).observe(host);
   resize();
@@ -317,6 +321,7 @@ async function boot() {
     if (!playing && renderer.domElement) renderer.domElement.style.cursor = '';
     cutCam.copy(camera.position);
     if (playing) {
+      tickNav(dt, P.pos.x, P.pos.z);
       updatePlayer(dt);
       updateAnimals(dt, { pos: P.pos, heading: P.heading, hurt, noise: P.noise, torch: G.torchLit, inCar: P.inCar, carPos: car.pos, carSpeed: Math.abs(car.speed) });
       updateRaiders(dt, { pos: P.pos, hurt, wound, inCar: P.inCar, speed: P.speed });
@@ -385,24 +390,34 @@ async function boot() {
     G.tracks.clock.value += dt * (0.25 + W.snow * 1.6 + W.wind * 0.9);
     const lit = new THREE.Color().copy(env.hemi.color).multiplyScalar(env.hemi.intensity * 0.8).lerp(new THREE.Color(1, 1, 1), 0.15);
     (G.smoke.mesh.material as THREE.ShaderMaterial).uniforms.uLight.value.copy(lit);
-    G.add.update(dt, G.windVec); G.smoke.update(dt, G.windVec);
-    // windblown snow off the ground
+    G.add.update(dt, G.windVec); 
+    const stormBed = playing ? blizzardBed() : 0;
+    G.smoke.mistGain = stormBed;
+    if (stormBed > 0.01) G.smoke.cullMist((x, y, z) => shelterCovers(x, y, z));
+    G.smoke.update(dt, G.windVec);
+    // windblown snow off the ground. In a blizzard this vapour fades with the storm and never enters a shelter.
     if (playing && W.wind > 0.35 && Math.random() < dt * W.wind * W.wind * 34) {
       const a = Math.random() * 6.28, rr = 4 + Math.random() * 18;
       const x = camTarget.x + Math.cos(a) * rr, z = camTarget.z + Math.sin(a) * rr;
-      G.smoke.emit({ x, y: P.pos.y + 0.2, z, vx: G.windVec.x * 1.5, vy: 0.5, vz: G.windVec.z * 1.5, max: 2.5, s0: 0.5, s1: 3, r: 0.95, g: 0.97, b: 1, a: 0.22 * W.wind, drag: 0.2 });
+      const y = P.pos.y + 0.2;
+      const inStorm = stormBed > 0;
+      if (!(inStorm && shelterCovers(x, y, z))) {
+        G.smoke.emit({ x, y, z, vx: G.windVec.x * 1.5, vy: 0.5, vz: G.windVec.z * 1.5, max: 2.5, s0: 0.5, s1: 3, r: 0.95, g: 0.97, b: 1, a: 0.22 * W.wind, drag: 0.2, mist: inStorm });
+      }
     }
-    if (W.kind === 'Bufera di neve') {
+    if (stormBed > 0) {
       const n = Math.min(G.quality === 0 ? 4 : 8, Math.ceil(dt * (G.quality === 0 ? 14 : 32)));
       for (let i = 0; i < n; i++) {
         const a = Math.random() * 6.28, rr = 1.5 + Math.random() * 24;
         const x = camTarget.x + Math.cos(a) * rr, z = camTarget.z + Math.sin(a) * rr;
+        const y = heightAt(x, z) + 0.08 + Math.random() * 0.35;
+        if (shelterCovers(x, y, z)) continue;
         const along = 0.7 + Math.random() * 0.55;
         G.smoke.emit({
-          x, y: heightAt(x, z) + 0.08 + Math.random() * 0.35, z,
+          x, y, z,
           vx: G.windVec.x * along, vy: 0.04 + Math.random() * 0.12, vz: G.windVec.z * along,
           max: 1.4 + Math.random() * 1.3, s0: 1.1 + Math.random() * 0.8, s1: 2.6 + Math.random() * 1.6,
-          r: 0.94, g: 0.97, b: 1, a: 0.22 + Math.random() * 0.16, drag: 0.12, grav: 0.22,
+          r: 0.94, g: 0.97, b: 1, a: 0.22 + Math.random() * 0.16, drag: 0.12, grav: 0.22, mist: true,
         });
       }
     }
@@ -422,7 +437,7 @@ async function boot() {
     gu.uContrast.value = env.contrast; gu.uSat.value = env.sat; gu.uCold.value = env.cold;
     gu.uTilt.value = G.quality === 0 ? 0 : post.tilt;
     gu.uVig.value = post.vig; gu.uVigSoft.value = post.vigSoft;
-    gu.uStorm.value = W.kind === 'Bufera di neve' ? Math.min(1, Math.max(0.35, W.snow)) : 0;
+    gu.uStorm.value = playing ? blizzardVeil() : 0;
     gu.uGrain.value = post.grain; gu.uGrainSize.value = post.grainSize;
     gu.uChroma.value = post.chroma; gu.uDistort.value = post.distort;
     gu.uSharp.value = post.sharp; gu.uFxaa.value = post.fxaa;
@@ -440,7 +455,7 @@ async function boot() {
     bloom.radius = post.bloomR; bloom.threshold = post.bloomT;
     renderReflection(renderer, scene, camera, dbg.on ? dbg.target : camTarget);
     // sound
-    sfx.setAmb(W.wind, !!G.insideB || P.inCar, Math.max(0, ...fires.map((f) => (f.fuel > 0 ? Math.max(0, 1 - f.pos.distanceTo(P.pos) / 12) : 0)), 0), P.inCar && car.running ? 1 : 0, Math.abs(car.speed), blizzardLocksWeather());
+    sfx.setAmb(W.wind, !!G.insideB || P.inCar, Math.max(0, ...fires.map((f) => (f.fuel > 0 ? Math.max(0, 1 - f.pos.distanceTo(P.pos) / 12) : 0)), 0), P.inCar && car.running ? 1 : 0, Math.abs(car.speed), playing ? blizzardBed() : 0, playing && shelterProtects() && blizzardBed() > 0.02);
     if (!P.inCar) setLights(false, 0, 0);
     if (playing) updateHUD();
     updateMinimap(P.inCar ? car.pos.x : P.pos.x, P.inCar ? car.pos.z : P.pos.z, P.inCar ? car.heading : P.heading, playing);

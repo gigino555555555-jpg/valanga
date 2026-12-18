@@ -9,7 +9,9 @@ import { sfx } from './audio';
 import type { Container } from './entities';
 import { shackPlacing, cancelShackPlace, insideFinishedShack } from './shack';
 import { saveGame, saveInfo } from './save';
+import { applyAo, applyRes, readAo, readRes, type AoLevel, type ResLevel } from './fx';
 import { cookView } from './cook';
+import { updateVitalRing } from './minimap';
 import { itemIcon, slotIcon } from './icons';
 import * as THREE from 'three';
 import { clone as skClone } from 'three/addons/utils/SkeletonUtils.js';
@@ -21,15 +23,9 @@ let hud: Record<string, HTMLElement> = {};
 
 export function buildHUD() {
   const r = root();
-  const bar = (k: string, ic: string, lbl: string, col: string, small = false) => `<div class="bar ${small ? 'small' : ''}"><span class="ic">${ic}</span><div class="lbl"><span>${lbl}</span><span id="v-${k}"></span></div><div class="track"><div class="fill" id="b-${k}" style="background:${col}"></div></div></div>`;
-  r.appendChild($(`<div class="hud-tl" id="hudtl"><div class="portrait"><svg viewBox="0 0 64 64"><path d="M32 10c-10 0-16 8-16 17 0 6 2 10 5 13-8 3-13 9-15 24h52c-2-15-7-21-15-24 3-3 5-7 5-13 0-9-6-17-16-17z" fill="#1c2128" stroke="#4a525c" stroke-width="1.5"/><path d="M22 28c2-7 6-10 10-10s8 3 10 10c-3 4-6 6-10 6s-7-2-10-6z" fill="#07090c"/></svg></div><div class="bars">
-    ${bar('hp', '❤️', 'Salute', 'linear-gradient(90deg,#8a1c1c,#d03a3a)')}
-    ${bar('warm', '❄️', 'Calore corporeo', 'linear-gradient(90deg,#2a5aa8,#5aa0e8)')}
-    ${bar('sta', '🏃', 'Stamina', 'linear-gradient(90deg,#8a8a8a,#e0e0e0)')}
-    ${bar('food', '🍖', 'Fame', 'linear-gradient(90deg,#8a5a22,#d8964a)', true)}
-    ${bar('water', '💧', 'Sete', 'linear-gradient(90deg,#2a6a80,#6ac0d8)', true)}
-  </div></div>`));
   r.appendChild($(`<div class="hud-tr"><div class="temp" id="h-temp"></div><div class="wx" id="h-wx"></div><div class="sep"></div><div class="clock" id="h-clock"></div><div class="day" id="h-day"></div><div class="wind" id="h-wind"><svg viewBox="0 0 24 24" id="h-warr"><path d="M12 2 L18 20 L12 15 L6 20 Z" fill="#e8eef5"/></svg><div class="wb"><div id="h-wbar"></div></div><span id="h-wtxt"></span></div><div class="feel" id="h-feel"></div><div class="feed" id="h-feed"></div></div>`));
+  const feedEl = document.getElementById('h-feed');
+  if (feedEl) r.appendChild(feedEl);
   r.appendChild($(`<div id="h-blizzard" class="blizzard-banner" hidden><b>VENTO GELIDO</b><span>1M 00s all'arrivo della Bufera...</span></div>`));
   r.appendChild($(`<div class="obj desk-only" id="h-obj"></div>`));
   r.appendChild($(`<div class="prompt" id="h-prompt"></div>`));
@@ -40,7 +36,6 @@ export function buildHUD() {
   btns.querySelector('#bt-inv')!.addEventListener('click', () => toggle('inv'));
   btns.querySelector('#bt-craft')!.addEventListener('click', () => toggle('craft'));
   btns.querySelector('#bt-menu')!.addEventListener('click', () => { if (G.uiOpen === 'pause') closePanel(); else openPause(); sfx.click(); });
-  for (const k of ['hp', 'warm', 'sta', 'food', 'water']) { hud['b' + k] = document.getElementById('b-' + k)!; hud['v' + k] = document.getElementById('v-' + k)!; }
   for (const k of ['temp', 'wx', 'clock', 'day', 'feel', 'obj', 'prompt', 'hot', 'feed']) hud[k] = document.getElementById('h-' + k)!;
   window.addEventListener('notify', (e) => feed((e as CustomEvent).detail.msg, (e as CustomEvent).detail.kind));
   window.addEventListener('openInv', (e) => { openInv((e as CustomEvent).detail as Container); });
@@ -78,13 +73,7 @@ export function updateHUD() {
   if (!hotEls.length) buildHot();
   if (tick++ % 6) return;
   const s = G.stats;
-  const set = (k: string, v: number, txt = '') => { hud['b' + k].style.width = Math.max(0, v) + '%'; hud['v' + k].textContent = txt; };
-  set('hp', s.hp, String(Math.ceil(s.hp)));
-  const bodyT = 33 + (s.warmth / 100) * 4.2;
-  set('warm', s.warmth, bodyT.toFixed(1) + '°C');
-  hud.bwarm.style.background = s.warmth < 25 ? 'linear-gradient(90deg,#a0d0ff,#e8f4ff)' : G.nearFire > 0.1 ? 'linear-gradient(90deg,#c86a2a,#f0b050)' : 'linear-gradient(90deg,#2a5aa8,#5aa0e8)';
-  set('sta', s.stamina);
-  set('food', s.food); set('water', s.water);
+  updateVitalRing(s);
   hud.temp.textContent = `${(G.hour > 18 || G.hour < 7) && G.weather.kind === 'Sereno' ? '🌙' : G.weather.icon} ${Math.round(G.outsideT)}°C`;
   hud.wx.textContent = G.weather.kind;
   hud.clock.textContent = hh(G.hour);
@@ -577,6 +566,41 @@ export function uiKeys() {
 }
 
 // ---------------- pause menu (Esc): save the game ----------------
+const AO_CHOICES: [AoLevel, string][] = [['off', 'Spenta'], ['light', 'Leggera'], ['medium', 'Media'], ['high', 'Alta']];
+const RES_CHOICES: [ResLevel, string][] = [['native', 'Nativo (100%)'], ['quality', 'Qualità (85%)'], ['balanced', 'Bilanciato (75%)'], ['performance', 'Prestazioni (65%)']];
+function optionChoices(group: 'ao' | 'res', items: [string, string][], pause: boolean) {
+  const btn = pause ? ' class="btn"' : '';
+  return `<div class="opt-k">${group === 'res' ? 'Risoluzione 3D (Upscaling)' : 'Occlusione ambientale (AO)'}</div><div class="opt-choices${pause ? '' : ' menu-col'}" data-opt="${group}">${items.map(([v, n]) => `<button type="button"${btn} data-v="${v}">${n}</button>`).join('')}</div>`;
+}
+function optionsHtml(pause: boolean) {
+  return `${optionChoices('res', RES_CHOICES, pause)}${optionChoices('ao', AO_CHOICES, pause)}`;
+}
+function markOption(b: HTMLButtonElement, on: boolean) {
+  b.classList.toggle('on', on);
+}
+function bindOptions(root: ParentNode, sound: boolean) {
+  const paint = () => {
+    const ao = readAo(), res = readRes();
+    root.querySelectorAll<HTMLButtonElement>('[data-opt="ao"] button').forEach((b) => markOption(b, b.dataset.v === ao));
+    root.querySelectorAll<HTMLButtonElement>('[data-opt="res"] button').forEach((b) => markOption(b, b.dataset.v === res));
+  };
+  paint();
+  root.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest('button');
+    const group = b?.parentElement?.getAttribute('data-opt');
+    const v = b?.dataset.v;
+    if (!group || !v) return;
+    if (group === 'ao' && (v === 'off' || v === 'light' || v === 'medium' || v === 'high')) {
+      if (sound) sfx.click();
+      applyAo(v);
+      paint();
+    } else if (group === 'res' && (v === 'native' || v === 'quality' || v === 'balanced' || v === 'performance')) {
+      if (sound) sfx.click();
+      applyRes(v);
+      paint();
+    }
+  });
+}
 const when = (h: number, d: number) => `giorno ${d}, ore ${hh(h)}`;
 function savedLine() {
   const i = saveInfo();
@@ -593,6 +617,7 @@ export function openPause() {
     <div style="display:flex;flex-direction:column;gap:10px;margin:14px 0">
       <button class="btn big" id="pz-go">Riprendi</button>
       <button class="btn big" id="pz-save">💾 Salva partita</button>
+      <div style="text-align:left">${optionsHtml(true)}</div>
       <button class="btn" id="pz-menu">Torna al menu iniziale</button>
     </div>
     <div id="pz-info" style="font-size:12px;opacity:.85;min-height:32px;line-height:1.5">${savedLine()}</div></div></div>`);
@@ -605,6 +630,7 @@ export function openPause() {
     if (saveGame()) { info.innerHTML = `<b style="color:#9c6">Partita salvata ✓</b><br>${savedLine()}`; sfx.pick(); }
     else info.innerHTML = '<b style="color:#e66">Non riesco a salvare in questo browser.</b>';
   });
+  bindOptions(panel, true);
   const menuB = panel.querySelector('#pz-menu') as HTMLButtonElement;
   let sure = false;
   menuB.addEventListener('click', () => {
@@ -717,6 +743,7 @@ export function showMainMenu(onStart: (cont: boolean) => void) {
       <div class="menu-col">
         <button type="button" id="m-new">NUOVA PARTITA</button>
         <button type="button" id="m-load" ${saved ? '' : 'disabled'}>CARICA PARTITA</button>
+        <button type="button" id="m-opt">OPZIONI</button>
         <button type="button" id="m-quit">ESCI DAL GIOCO</button>
       </div>
     </div>
@@ -733,6 +760,13 @@ export function showMainMenu(onStart: (cont: boolean) => void) {
   t.querySelector('#m-new')!.addEventListener('click', () => begin(false));
   const loadBtn = t.querySelector('#m-load') as HTMLButtonElement;
   if (!loadBtn.disabled) loadBtn.addEventListener('click', () => begin(true));
+  t.querySelector('#m-opt')!.addEventListener('click', () => {
+    if (t.querySelector('#opt-panel')) return;
+    const panel = $(`<div id="opt-panel" class="opt-panel"><div class="opt-card"><h2>OPZIONI</h2>${optionsHtml(false)}<div class="menu-col" style="margin-top:14px"><button type="button" id="opt-close">Chiudi</button></div></div></div>`);
+    t.appendChild(panel);
+    bindOptions(panel, false);
+    panel.querySelector('#opt-close')!.addEventListener('click', () => panel.remove());
+  });
   t.querySelector('#m-quit')!.addEventListener('click', () => {
     window.close();
     setTimeout(() => {

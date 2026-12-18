@@ -16,6 +16,7 @@ import { refreshSnowArea } from './snowlayer';
 import { plantsInBox, settle, buildVerges } from './roads';
 import { rebuildWater, recordPonds } from './water';
 import { settleGrass } from './grass';
+import { stampRamps, rampBox } from './ramp';
 
 export const SHAPES = ['Tondo', 'Roccioso', 'Squadrato'];
 type Box = { x0: number; z0: number; x1: number; z1: number };
@@ -82,6 +83,7 @@ function replay(b: Box) {
     const db = dabBox(st, st.p[k], st.p[k + 1]);
     if (db.x0 <= clip.x1 && db.x1 >= clip.x0 && db.z0 <= clip.z1 && db.z1 >= clip.z0) dab(st, st.p[k], st.p[k + 1], clip);
   }
+  stampRamps(clip);
   bake(b);
 }
 
@@ -135,6 +137,10 @@ export async function initSculptBoot(onProgress?: (f: number) => void) {
     }
   }
   if (strokes.length) bake({ x0: -WORLD, z0: -WORLD, x1: WORLD, z1: WORLD });
+  if (level.ramps?.length) {
+    stampRamps();
+    bake({ x0: -WORLD, z0: -WORLD, x1: WORLD, z1: WORLD });
+  }
   computeWater();
   onProgress?.(1);
 }
@@ -493,10 +499,37 @@ export function extendSculpt(x: number, z: number) {
 export function endSculpt() { if (!cur) return; cur = null; const b = pend; pend = null; finish(b); }
 function redo(b: Box) { clearClings(); const snaps = gather(b); replay(b); after(b, snaps); finish(b); }
 export function undoSculpt() { const st = level.sculpt.pop(); if (!st) return false; redo(strokeBox(st)); return true; }
+export function placeRamp(ax: number, az: number, bx: number, bz: number, w: number, bank: number, shape: number, h: number, snap: boolean) {
+  const L = Math.hypot(bx - ax, bz - az);
+  if (L < 1.2) return false;
+  const gA = heightAt(ax, az), gB = heightAt(bx, bz);
+  const ya = snap ? gA : gA + h;
+  const yb = snap ? gA + h : gB + h;
+  const stroke = {
+    s: Math.max(0, Math.min(2, shape | 0)),
+    w: +w.toFixed(2), bank: +bank.toFixed(2), h: +h.toFixed(2), snap: snap ? 1 : 0,
+    ya: +ya.toFixed(3), yb: +yb.toFixed(3),
+    ax: +ax.toFixed(2), az: +az.toFixed(2), bx: +bx.toFixed(2), bz: +bz.toFixed(2),
+  };
+  (level.ramps ??= []).push(stroke);
+  redo(rampBox(stroke));
+  return true;
+}
+export function undoRamp() {
+  if (!level.ramps?.length) return false;
+  const r = level.ramps.pop(); if (!r) return false;
+  redo(rampBox(r));
+  return true;
+}
 export function clearSculpt() {
-  if (!level.sculpt.length) return false;
-  let b: Box | null = null; for (const st of level.sculpt) b = join(b, strokeBox(st));
-  level.sculpt.length = 0; redo(b!); return true;
+  if (!level.sculpt.length && !(level.ramps?.length)) return false;
+  let b: Box | null = null;
+  for (const st of level.sculpt) b = join(b, strokeBox(st));
+  for (const r of level.ramps ?? []) b = join(b, rampBox(r));
+  level.sculpt.length = 0;
+  if (level.ramps) level.ramps.length = 0;
+  redo(b ?? { x0: 0, z0: 0, x1: 0, z1: 0 });
+  return true;
 }
 /** brush outline for the editor cursor: radius per angle (round/rocky) or a square */
 export function brushOutline(s: number, r: number, a: number, cx: number, cz: number, n: number, out: (i: number, x: number, z: number) => void) {

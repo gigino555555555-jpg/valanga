@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { heightAt, snowThick, terrainMaterial, roadAt, liftAt, refreshTerrainThick, waterDepth } from './terrain';
+import { snowPaintAt } from './snowpaint';
 import { Tracks } from './fx';
 import { smooth } from './util';
 
@@ -23,6 +24,7 @@ export function makeSnowLayer(scene: THREE.Scene) {
   geo.setAttribute('aLift', new THREE.BufferAttribute(new Float32Array((SEG + 1) * (SEG + 1)), 1));
   geo.setAttribute('aGroundNY', new THREE.BufferAttribute(new Float32Array((SEG + 1) * (SEG + 1)), 1));
   geo.setAttribute('aSnow', new THREE.BufferAttribute(new Float32Array((SEG + 1) * (SEG + 1) * 3), 3));
+  geo.setAttribute('aPaint', new THREE.BufferAttribute(new Float32Array((SEG + 1) * (SEG + 1)), 1));
   const mat = terrainMaterial(`
     vec2 tuv = position.xz / ${S.toFixed(1)} + 0.5;
     float tr = texture2D(uTrail, tuv).r * 1.35 - 0.35;
@@ -36,8 +38,9 @@ export function makeSnowLayer(scene: THREE.Scene) {
     // rock follows the ground under the blanket, not the side of a tall painted drift
     baseNY = aGroundNY;
     if (aSnow.y < 0.0) digAmt = 4.0;
-  `, 'uniform sampler2D uTrail; attribute vec3 aSnow; attribute float aGroundNY; varying vec2 vTUV; varying float vPD;', { uTrail: { value: tex }, uTexel: { value: 1 / N } },
-  'uniform sampler2D uTrail; uniform float uTexel; varying vec2 vTUV; varying float vPD;',
+    vPaint = max(aPaint, 0.0);
+  `, 'uniform sampler2D uTrail; attribute vec3 aSnow; attribute float aGroundNY; attribute float aPaint; varying vec2 vTUV; varying float vPD; varying float vPaint;', { uTrail: { value: tex }, uTexel: { value: 1 / N } },
+  'uniform sampler2D uTrail; uniform float uTexel; varying vec2 vTUV; varying float vPD; varying float vPaint;\n#define USE_SNOWBLANKET',
   `{ // per-pixel slope of the dug snow: crisp boot prints, paw prints, ruts and berms
     float e = uTexel;
     float gx = (texture2D(uTrail, vTUV + vec2(e, 0.0)).r - texture2D(uTrail, vTUV - vec2(e, 0.0)).r) * 1.35;
@@ -113,8 +116,9 @@ function recenter(cx: number, cz: number) {
     (geo.attributes.aLift as THREE.BufferAttribute).setX(i, liftAt(wx, wz));
     (geo.attributes.aGroundNY as THREE.BufferAttribute).setX(i, groundNY(wx, wz));
     a.setXYZ(i, th, fade, roadAt(wx, wz)[0]);
+    (geo.attributes.aPaint as THREE.BufferAttribute).setX(i, Math.max(0, snowPaintAt(wx, wz)));
   }
-  p.needsUpdate = true; a.needsUpdate = true; geo.attributes.aLift.needsUpdate = true; geo.attributes.aGroundNY.needsUpdate = true;
+  p.needsUpdate = true; a.needsUpdate = true; geo.attributes.aLift.needsUpdate = true; geo.attributes.aGroundNY.needsUpdate = true; geo.attributes.aPaint.needsUpdate = true;
   geo.computeVertexNormals();
   dirty = true;
 }
@@ -165,7 +169,7 @@ export function refreshSnowArea(x0: number, z0: number, x1: number, z1: number, 
   refreshTerrainThick(x0, z0, x1, z1);
   if (!geo || x1 < origin.x - S / 2 || x0 > origin.x + S / 2 || z1 < origin.y - S / 2 || z0 > origin.y + S / 2) return;
   const a = geo.attributes.aSnow as THREE.BufferAttribute, p = geo.attributes.position as THREE.BufferAttribute, lfa = geo.attributes.aLift as THREE.BufferAttribute;
-  const gny = geo.attributes.aGroundNY as THREE.BufferAttribute;
+  const gny = geo.attributes.aGroundNY as THREE.BufferAttribute, paint = geo.attributes.aPaint as THREE.BufferAttribute;
   const w = cellWindow(x0, z0, x1, z1);
   const stride = SEG + 1;
   for (let iy = w.iy0; iy <= w.iy1; iy++) for (let ix = w.ix0; ix <= w.ix1; ix++) {
@@ -177,10 +181,11 @@ export function refreshSnowArea(x0: number, z0: number, x1: number, z1: number, 
     if (fade < 0) fade = 1;
     const wet = waterDepth(wx, wz) > 0.02;
     a.setX(i, th); a.setZ(i, roadAt(wx, wz)[0]); a.setY(i, wet ? -1 : fade);
+    paint.setX(i, Math.max(0, snowPaintAt(wx, wz)));
     p.setY(i, heightAt(wx, wz) + 0.03 + th * fade);
     if (ground) { lfa.setX(i, liftAt(wx, wz)); gny.setX(i, groundNY(wx, wz)); }
   }
-  a.needsUpdate = true; p.needsUpdate = true;
+  a.needsUpdate = true; p.needsUpdate = true; paint.needsUpdate = true;
   if (ground) { lfa.needsUpdate = true; gny.needsUpdate = true; }
   normalsIn(w.ix0, w.ix1, w.iy0, w.iy1);
 }

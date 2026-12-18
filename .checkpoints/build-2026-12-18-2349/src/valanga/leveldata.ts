@@ -33,12 +33,15 @@ export interface ModelPlace {
   lootItems?: string[];
 }
 export const defaultOpts = (): ModelOpts => ({ height: 0, solid: true, pickable: false, container: false, loot: 'mix', physics: false, house: false, cut: 2.4, tree: false });
-/** a painted road: t 0 mud, 1 gravel, 2 asphalt; w width in metres; g grassy verges; p flat x,z pairs */
-export interface RoadStroke { t: number; w: number; g: boolean; p: number[] }
+/** a painted road: t 0 mud, 1 gravel, 2 asphalt; w width; g verges; sh brush shape; a visibility 0..1; p x,z pairs */
+export interface RoadStroke { t: number; w: number; g: boolean; p: number[]; sh?: number; a?: number }
 /** a horizontal cave stroke dug into an editor mountain. Each dab is 10 numbers: mouth x,y,z, inward ix,iz, outward nx,ny,nz, radius, depth */
 export interface CaveStroke { p: number[] }
 /** a sculpt stroke: s 0 round, 1 rocky, 2 square; r radius m; h height m (negative digs, water fills); a square angle; p dabs x,z */
 export interface SculptStroke { s: number; r: number; h: number; a: number; p: number[] }
+/** a walkable mountain ramp from A to B. The centre is the road; the banks are blocked rock.
+ *  s 0 round, 1 rocky, 2 square; w road width; bank scarp width; h arrival offset; snap 1 locks A to the ground; ya,yb world heights */
+export interface RampStroke { s: number; w: number; bank: number; h: number; snap: number; ya: number; yb: number; ax: number; az: number; bx: number; bz: number }
 /** one pond the editor dug: waterLevel is the surface, min/max is its Box3 (bottom to the surface) */
 export interface WaterBody { waterLevel: number; min: [number, number, number]; max: [number, number, number] }
 /** a dry-grass brush stroke: r radius m; d density 0..1; sc scale; e 1 erases; p dabs x,z */
@@ -213,11 +216,111 @@ export function defaultRifleGrip(): RifleGrip {
 export interface SiteEdit { id: string; p?: number[]; q?: number[]; s?: number[]; del?: boolean; from?: string }
 /** a house, tent, crate or campfire the editor moved: same shape as a site edit */
 export type FixtureEdit = SiteEdit;
+export interface HudPlace { x: number; y: number; s: number }
+export interface HudBar { x: number; y: number; s: number; ix: number; iy: number; is: number }
+export const HUD_BARS = ['hp', 'food', 'water', 'sta', 'warm'] as const;
+export type HudBarId = typeof HUD_BARS[number];
+/** screen layout. rel 2: x/y are percentages. Map and ring x/y are the center, so they stay aligned in a window and in fullscreen. basisW/basisH is the window where scale 1 was chosen; the graphics grow and shrink with the window from there. */
+export interface HudLayout {
+  map: HudPlace;
+  ring: HudPlace;
+  hint: { x: number; y: number };
+  bars: Record<HudBarId, HudBar>;
+  obj: HudPlace;
+  zoom: number;
+  clock: HudPlace;
+  feed: HudPlace;
+  banner: HudPlace;
+  prompt: HudPlace;
+  menu: HudPlace;
+  hot: HudPlace;
+  rel?: 1 | 2;
+  basisW?: number;
+  basisH?: number;
+}
+function pixelHud(): HudLayout {
+  const bar = (): HudBar => ({ x: 0, y: 0, s: 1, ix: 0, iy: 0, is: 1 });
+  return {
+    map: { x: 50, y: 204, s: 1 },
+    ring: { x: -16, y: 138, s: 1 },
+    hint: { x: 118, y: 214 },
+    bars: { hp: bar(), food: bar(), water: bar(), sta: bar(), warm: bar() },
+    obj: { x: 12, y: 14, s: 1 },
+    zoom: 1,
+    clock: { x: 16, y: 12, s: 1 },
+    feed: { x: 16, y: 158, s: 1 },
+    banner: { x: 0, y: 16, s: 1 },
+    prompt: { x: 0, y: 120, s: 1 },
+    menu: { x: 14, y: 80, s: 1 },
+    hot: { x: 14, y: 14, s: 1 },
+  };
+}
+export function defaultHudLayout(): HudLayout {
+  const w = Math.max(1, window.innerWidth), h = Math.max(1, window.innerHeight);
+  const X = (px: number) => Math.round(px / w * 10000) / 100;
+  const Y = (px: number) => Math.round(px / h * 10000) / 100;
+  const L = pixelHud();
+  L.map = { x: X(50 + 84), y: Y(204 + 84), s: 1 };
+  L.ring = { x: X(-16 + 150), y: Y(138 + 150), s: 1 };
+  L.obj = { x: X(12), y: Y(12), s: 1 };
+  L.clock = { x: X(16), y: Y(12), s: 1 };
+  L.feed = { x: X(16), y: Y(158), s: 1 };
+  L.banner = { x: 0, y: Y(16), s: 1 };
+  L.prompt = { x: 0, y: Y(120), s: 1 };
+  L.menu = { x: X(14), y: Y(80), s: 1 };
+  L.hot = { x: X(14), y: Y(14), s: 1 };
+  L.basisW = w;
+  L.basisH = h;
+  L.rel = 2;
+  return L;
+}
+function hudNum(v: unknown, a: number, b: number, f: number) {
+  return typeof v === 'number' && isFinite(v) ? Math.min(b, Math.max(a, v)) : f;
+}
+export function parseHud(raw: unknown): HudLayout | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const rel = o.rel === 2 ? 2 : o.rel === 1 ? 1 : 0;
+  const f = rel ? defaultHudLayout() : pixelHud();
+  const span = rel ? [-40, 140] as const : [-1200, 2200] as const;
+  const place = (src: unknown, d: HudPlace): HudPlace => {
+    const p = (src && typeof src === 'object') ? src as Record<string, unknown> : {};
+    return { x: hudNum(p.x, span[0], span[1], d.x), y: hudNum(p.y, span[0], span[1], d.y), s: hudNum(p.s, 0.35, 2.6, d.s) };
+  };
+  const bars = {} as HudLayout['bars'];
+  const rawBars = (o.bars && typeof o.bars === 'object') ? o.bars as Record<string, unknown> : {};
+  for (const id of HUD_BARS) {
+    const p = (rawBars[id] && typeof rawBars[id] === 'object') ? rawBars[id] as Record<string, unknown> : {};
+    bars[id] = {
+      x: hudNum(p.x, -220, 220, 0), y: hudNum(p.y, -220, 220, 0), s: hudNum(p.s, 0.35, 2.6, 1),
+      ix: hudNum(p.ix, -120, 120, 0), iy: hudNum(p.iy, -120, 120, 0), is: hudNum(p.is, 0.35, 2.6, 1),
+    };
+  }
+  const h = (o.hint && typeof o.hint === 'object') ? o.hint as Record<string, unknown> : {};
+  const out: HudLayout = {
+    map: place(o.map, f.map),
+    ring: place(o.ring, f.ring),
+    hint: { x: hudNum(h.x, -80, 360, f.hint.x), y: hudNum(h.y, -80, 420, f.hint.y) },
+    bars,
+    obj: place(o.obj, f.obj),
+    zoom: hudNum(o.zoom, 0.35, 4, 1),
+    clock: place(o.clock, f.clock),
+    feed: place(o.feed, f.feed),
+    banner: place(o.banner, f.banner),
+    prompt: place(o.prompt, f.prompt),
+    menu: place(o.menu, f.menu),
+    hot: place(o.hot, f.hot),
+  };
+  if (rel) out.rel = rel;
+  if (typeof o.basisW === 'number' && isFinite(o.basisW)) out.basisW = Math.min(8000, Math.max(320, o.basisW));
+  if (typeof o.basisH === 'number' && isFinite(o.basisH)) out.basisH = Math.min(8000, Math.max(320, o.basisH));
+  return out;
+}
 export interface SkyWeather { kind: string; icon: string; wind: number; snow: number; fog: number; tempOff: number }
 export interface GameCam { dist: number; yaw: number; pitch: number }
 /** the one fixed shot outside: distance in metres, yaw and pitch in degrees. 45° / 56° is the original framing. */
 export function defaultGameCam(): GameCam { return { dist: 36, yaw: 45, pitch: 56 }; }
-export interface LevelData { v: number; light: Record<PresetKey, LightPreset>; post: PostLook; hour: number | null; weather: SkyWeather | null; cam: GameCam; spawn: SpawnPoint | null; axe: AxeSpawn | null; pack: PackFit | null; rifle: Record<string, RifleGrip> | null; gear: GearBook | null; vehicle: VehicleSpawn | null; bed: BedLayout | null; trees: { edits: TreeEdit[]; added: TreeAdd[] }; clear: Cleared; mapScale: number; props: { edits: PropEdit[]; added: PropAdd[] }; models: { defs: ModelDef[]; placed: ModelPlace[] }; roads: RoadStroke[]; sculpt: SculptStroke[]; caves: CaveStroke[]; waters: WaterBody[]; grass: GrassStroke[]; snow: SnowStroke[]; walls: RockWall[]; gates: GateWall[]; shelters: ShelterZone[]; hut: HutBlueprint | null; ents: EntPlace[]; entsInit: boolean; sites: SiteEdit[]; fixtures: FixtureEdit[] }
+export interface LevelData { v: number; light: Record<PresetKey, LightPreset>; post: PostLook; hour: number | null; weather: SkyWeather | null; cam: GameCam; spawn: SpawnPoint | null; axe: AxeSpawn | null; pack: PackFit | null; rifle: Record<string, RifleGrip> | null; gear: GearBook | null; vehicle: VehicleSpawn | null; bed: BedLayout | null; trees: { edits: TreeEdit[]; added: TreeAdd[] }; clear: Cleared; mapScale: number; props: { edits: PropEdit[]; added: PropAdd[] }; models: { defs: ModelDef[]; placed: ModelPlace[] }; roads: RoadStroke[]; sculpt: SculptStroke[]; ramps: RampStroke[]; caves: CaveStroke[]; waters: WaterBody[]; grass: GrassStroke[]; snow: SnowStroke[]; walls: RockWall[]; gates: GateWall[]; shelters: ShelterZone[]; hut: HutBlueprint | null; ents: EntPlace[]; entsInit: boolean; sites: SiteEdit[]; fixtures: FixtureEdit[]; nav: string; hud: HudLayout | null }
 
 export function defaultLight(): Record<PresetKey, LightPreset> {
   return {
@@ -227,7 +330,7 @@ export function defaultLight(): Record<PresetKey, LightPreset> {
     notte: { h: 22, sunAz: 270, sunEl: -20, sunI: 0, sunCol: '#ff9654', moonAz: 219, moonEl: 49, moonI: 0.2, moonCol: '#8aa6d8', sky: '#24365a', ground: '#1a2230', ambI: 0.08, envI: 0.1, fogCol: '#0d1626', fogDen: 0.008, exposure: 1.15, contrast: 1.08, sat: 0.84, cold: 0.6, shafts: 0 },
   };
 }
-export function emptyLevel(): LevelData { return { v: 1, light: defaultLight(), post: defaultPost(), hour: null, weather: null, cam: defaultGameCam(), spawn: null, axe: null, pack: null, rifle: null, gear: null, vehicle: null, bed: null, trees: { edits: [], added: [] }, clear: { trees: false, rocks: false, plants: false }, mapScale: 1, props: { edits: [], added: [] }, models: { defs: [], placed: [] }, roads: [], sculpt: [], caves: [], waters: [], grass: [], snow: [], walls: [], gates: [], shelters: [], hut: null, ents: [], entsInit: false, sites: [], fixtures: [] }; }
+export function emptyLevel(): LevelData { return { v: 1, light: defaultLight(), post: defaultPost(), hour: null, weather: null, cam: defaultGameCam(), spawn: null, axe: null, pack: null, rifle: null, gear: null, vehicle: null, bed: null, trees: { edits: [], added: [] }, clear: { trees: false, rocks: false, plants: false }, mapScale: 1, props: { edits: [], added: [] }, models: { defs: [], placed: [] }, roads: [], sculpt: [], ramps: [], caves: [], waters: [], grass: [], snow: [], walls: [], gates: [], shelters: [], hut: null, ents: [], entsInit: false, sites: [], fixtures: [], nav: '', hud: null }; }
 
 /** the level in use; the editor changes it in place */
 export const level: LevelData = emptyLevel();
@@ -295,6 +398,15 @@ export function adopt(src: unknown) {
     .map((r) => ({ t: Math.max(0, Math.min(2, Math.round(r.t))), w: Math.max(1, Math.min(30, r.w)), g: r.g !== false, p: r.p.slice(0, r.p.length & ~1) }));
   if (Array.isArray(j.sculpt)) d.sculpt = j.sculpt.filter((r) => r && typeof r.h === 'number' && typeof r.r === 'number' && Array.isArray(r.p) && r.p.length >= 2 && r.p.every((n) => typeof n === 'number' && isFinite(n)))
     .map((r) => ({ s: Math.max(0, Math.min(2, Math.round(r.s || 0))), r: Math.max(0.5, Math.min(80, r.r)), h: Math.max(-30, Math.min(60, r.h)), a: typeof r.a === 'number' ? r.a : 0, p: r.p.slice(0, r.p.length & ~1) }));
+  if (Array.isArray(j.ramps)) d.ramps = j.ramps.filter((r) => r && typeof r.ya === 'number' && typeof r.yb === 'number' && [r.ax, r.az, r.bx, r.bz, r.w, r.bank].every((n) => typeof n === 'number' && isFinite(n)))
+    .map((r) => ({
+      s: Math.max(0, Math.min(2, Math.round(r.s || 0))),
+      w: Math.max(2, Math.min(12, r.w)),
+      bank: Math.max(1.5, Math.min(10, r.bank)),
+      h: Math.max(-8, Math.min(20, r.h || 0)),
+      snap: r.snap === 0 ? 0 : 1,
+      ya: r.ya, yb: r.yb, ax: r.ax, az: r.az, bx: r.bx, bz: r.bz,
+    }));
   if (Array.isArray(j.caves)) {
     d.caves = [];
     for (const s of j.caves as { p?: unknown }[]) {
@@ -507,7 +619,9 @@ export function adopt(src: unknown) {
       d.weather = { kind: w.kind.slice(0, 40), icon: typeof w.icon === 'string' ? w.icon.slice(0, 8) : '', wind: w.wind as number, snow: w.snow as number, fog: w.fog as number, tempOff: w.tempOff as number };
     }
   }
-  level.v = 1; level.light = d.light; level.post = d.post; level.hour = d.hour; level.weather = d.weather; level.cam = d.cam; level.spawn = d.spawn; level.axe = d.axe; level.pack = d.pack; level.rifle = d.rifle; level.gear = d.gear; level.vehicle = d.vehicle; level.bed = d.bed; level.trees = d.trees; level.clear = d.clear; level.mapScale = d.mapScale; level.props = d.props; level.models = d.models; level.roads = d.roads; level.sculpt = d.sculpt; level.caves = d.caves; level.waters = d.waters; level.grass = d.grass; level.snow = d.snow; level.walls = d.walls; level.gates = d.gates; level.shelters = d.shelters; level.hut = d.hut; level.ents = d.ents; level.entsInit = d.entsInit; level.sites = d.sites; level.fixtures = d.fixtures;
+  if (typeof j.nav === 'string' && j.nav.length < 400000) d.nav = j.nav;
+  d.hud = parseHud(j.hud);
+  level.v = 1; level.light = d.light; level.post = d.post; level.hour = d.hour; level.weather = d.weather; level.cam = d.cam; level.spawn = d.spawn; level.axe = d.axe; level.pack = d.pack; level.rifle = d.rifle; level.gear = d.gear; level.vehicle = d.vehicle; level.bed = d.bed; level.trees = d.trees; level.clear = d.clear; level.mapScale = d.mapScale; level.props = d.props; level.models = d.models; level.roads = d.roads; level.sculpt = d.sculpt; level.ramps = d.ramps; level.caves = d.caves; level.waters = d.waters; level.grass = d.grass; level.snow = d.snow; level.walls = d.walls; level.gates = d.gates; level.shelters = d.shelters; level.hut = d.hut; level.ents = d.ents; level.entsInit = d.entsInit; level.sites = d.sites; level.fixtures = d.fixtures; level.nav = d.nav; level.hud = d.hud;
 }
 export function snapshot(): LevelData { return JSON.parse(JSON.stringify(level)); }
 
@@ -515,7 +629,7 @@ export function snapshot(): LevelData { return JSON.parse(JSON.stringify(level))
 function isWorld(b: unknown): boolean {
   if (!b || typeof b !== 'object') return false;
   const o = b as Record<string, unknown>;
-  return !!(o.light || o.sculpt || o.caves || o.roads || o.models || o.trees || o.grass || o.snow || o.ents || o.props || o.walls || o.gates || o.shelters || o.hut || o.sites || o.fixtures);
+  return !!(o.light || o.sculpt || o.ramps || o.caves || o.roads || o.models || o.trees || o.grass || o.snow || o.ents || o.props || o.walls || o.gates || o.shelters || o.hut || o.sites || o.fixtures || o.nav);
 }
 /** at boot the file written by Salva il mondo IS the game. A leftover copy in this browser must not cover it. */
 export async function loadLevel() {

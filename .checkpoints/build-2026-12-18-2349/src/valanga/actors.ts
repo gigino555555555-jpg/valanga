@@ -1,11 +1,12 @@
 // @ts-nocheck
 import * as THREE from 'three';
 import { G, notify } from './state';
-import { heightAt, POI, PLAY, MAPK, normalAt, floorAt, snowThick, waterDepth } from './terrain';
-import { caveGround } from './caves';
+import { heightAt, POI, PLAY, MAPK, normalAt, snowThick, waterDepth } from './terrain';
+import { navMaskOn, navSpawnRank, navOffCamera, navLineBlocked, navFlowAt, navChase, navMayChase, navShoreDir, navRedStuck, NAV_FAR } from './nav';
+import { agentSteer, settleAgentY, getWalkableSurfaceY, matchIdleClip, pinIdleFrame } from './steer';
 import { applyFit, dominantClip, ENEMY_AXE_ANIMS, ENEMY_RIFLE_ANIMS } from './gear';
 import { spawnChar, gltfs, clips, Anim, findBone } from './models';
-import { resolve, blocked, query, moveCircle } from './collide';
+import { blocked, query, moveCircle } from './collide';
 import { bloodDrop, bloodPool } from './blood';
 import { angleDiff, clamp, mulberry32 } from './util';
 import { sfx } from './audio';
@@ -125,7 +126,8 @@ export function spawnAnimal(type, x, z) {
 		home: new THREE.Vector3(x, 0, z),
 		hitFlash: 0,
 		stepD: 0,
-		tag: '' as string
+		tag: '' as string,
+		zone: 0
 	};
 	obj.position.set(x, heightAt(x, z), z);
 	animals.push(a);
@@ -139,12 +141,25 @@ export function removeAnimal(a) {
 }
 export function populateAnimals() {
 	const rnd = (r) => {
+		if (!navMaskOn()) {
+			for (;;) {
+				const x = (R() * 2 - 1) * r, z = (R() * 2 - 1) * r;
+				if (Math.hypot(x, z) < r && Math.hypot(x - POI.start.x, z - POI.start.z) > 40) return { x, z };
+			}
+		}
+		let mid = null;
+		for (let t = 0; t < 64; t++) {
+			const x = (R() * 2 - 1) * r, z = (R() * 2 - 1) * r;
+			if (Math.hypot(x, z) >= r || Math.hypot(x - POI.start.x, z - POI.start.z) <= 40) continue;
+			const rank = navSpawnRank('fauna', x, z);
+			if (!rank) continue;
+			if (rank === 2 && navOffCamera(x, z)) return { x, z };
+			if (!mid) mid = { x, z };
+		}
+		if (mid) return mid;
 		for (;;) {
 			const x = (R() * 2 - 1) * r, z = (R() * 2 - 1) * r;
-			if (Math.hypot(x, z) < r && Math.hypot(x - POI.start.x, z - POI.start.z) > 40) return {
-				x,
-				z
-			};
+			if (Math.hypot(x, z) < r && Math.hypot(x - POI.start.x, z - POI.start.z) > 40) return { x, z };
 		}
 	};
 	for (let i = 0; i < Math.round(16 * Math.min(MAPK, 2)); i++) {
@@ -255,16 +270,20 @@ function offScreen(x, z, cx, cz) {
 	return !_fr.containsPoint(_fp);
 }
 function hiddenSpot(cx, cz) {
+	let mid = null;
 	for (let i = 0; i < 36; i++) {
 		const ang = R() * Math.PI * 2;
 		const dist = 26 + R() * 10;
 		const x = cx + Math.cos(ang) * dist, z = cz + Math.sin(ang) * dist;
 		if (spawnBlocked(x, z) || !offScreen(x, z, cx, cz)) continue;
-		return { x, z };
+		if (!navMaskOn()) return { x, z };
+		const rank = navSpawnRank('fauna', x, z);
+		if (rank === 2) return { x, z };
+		if (rank === 1 && !mid) mid = { x, z };
 	}
-	return null;
+	return mid;
 }
-export function spawnWolfPack(px, pz, toward = null) {
+export function spawnWolfPack(px, pz, toward = null, zone = false) {
 	const aim = toward && isFinite(toward.x) && isFinite(toward.z) ? toward : { x: px, z: pz };
 	const atFire = Math.hypot(aim.x - px, aim.z - pz) > 1.5;
 	const spot = hiddenSpot(aim.x, aim.z) || hiddenSpot(px, pz);
@@ -275,7 +294,7 @@ export function spawnWolfPack(px, pz, toward = null) {
 	for (let i = 0; i < 3; i++) {
 		const side = (i - 1) * 2.1;
 		let x = spot.x + rx * side, z = spot.z + rz * side;
-		if (spawnBlocked(x, z) || !offScreen(x, z, aim.x, aim.z)) { x = spot.x; z = spot.z; }
+		if (spawnBlocked(x, z) || !offScreen(x, z, aim.x, aim.z) || (navMaskOn() && !navSpawnRank('fauna', x, z))) { x = spot.x; z = spot.z; }
 		const w = spawnAnimal("wolf", x, z);
 		w.pack = id;
 		w.state = "approach";
@@ -283,6 +302,7 @@ export function spawnWolfPack(px, pz, toward = null) {
 		w.heading = Math.atan2(aim.x - x, aim.z - z);
 		w.speed = 5.2;
 		w.home.set(spot.x, 0, spot.z);
+		w.zone = zone ? 1 : 0;
 		if (atFire) {
 			const vx = x - aim.x, vz = z - aim.z, L = Math.hypot(vx, vz) || 1;
 			w.beacon = { x: aim.x + vx / L * 9.2, z: aim.z + vz / L * 9.2 };
@@ -319,7 +339,7 @@ function wakeStorm(a) {
 	a.obj.visible = true;
 	a.pos.x = a.home.x;
 	a.pos.z = a.home.z;
-	a.pos.y = caveGround(a.pos.x, a.pos.z) ?? heightAt(a.pos.x, a.pos.z);
+	a.pos.y = getWalkableSurfaceY(a.pos.x, a.pos.z);
 	a.state = "idle";
 	a.timer = 2 + R() * 2;
 	a.speed = 0;
@@ -333,6 +353,20 @@ function releaseStorm(a) {
 	a.timer = 1.4 + R() * 2;
 	a.speed = 0;
 	a.atk = undefined;
+}
+/** don't start a charge that can only run into a red river, and don't growl every frame about it */
+function faunaMayStart(a, px, pz, need) {
+	if ((a.navCool ?? 0) > 0) return false;
+	if (Math.hypot(px - a.pos.x, pz - a.pos.z) >= need) return false;
+	if (a.zone && a.type === "wolf" && !navMayChase("fauna", a.pos.x, a.pos.z, px, pz, 14, 28)) return false;
+	if (navLineBlocked("fauna", a.pos.x, a.pos.z, px, pz)) {
+		const flow = navFlowAt("fauna", a.pos.x, a.pos.z);
+		if (flow.dist >= NAV_FAR || (flow.x === 0 && flow.z === 0)) {
+			a.navCool = 6;
+			return false;
+		}
+	}
+	return true;
 }
 /** shared AI for animals; player is passed as target */
 export function updateAnimals(dt, player) {
@@ -394,8 +428,10 @@ export function updateAnimals(dt, player) {
 			if (storm && (offCamera(a) || dist > 96)) parkStorm(a);
 			continue;
 		}
+		if ((a.navCool ?? 0) > 0) a.navCool = Math.max(0, a.navCool - dt);
 		const fireRepel = player.torch || fireNear(player.pos.x, player.pos.z, 7);
 		let want = 0;
+		let navPress = false;
 		let tx = a.tx, tz = a.tz;
 		const sees = dist < (player.noise > .5 ? 1.6 : 1) * (c.flee || c.aggro);
 		if (storm) {
@@ -460,7 +496,7 @@ export function updateAnimals(dt, player) {
 				} else {
 					wander(a, dt);
 					want = a.state === "walk" ? c.walk : 0;
-					if (dist < c.aggro && !player.inCar) {
+					if (!player.inCar && faunaMayStart(a, player.pos.x, player.pos.z, c.aggro)) {
 						a.state = "warn";
 						a.timer = 1.2;
 						sfx.snarl();
@@ -471,7 +507,7 @@ export function updateAnimals(dt, player) {
 			case "bear": {
 				if (a.state === "den") {
 					want = 0;
-					if (dist < 12 && !player.inCar) {
+					if (!player.inCar && faunaMayStart(a, player.pos.x, player.pos.z, 12)) {
 						a.state = "chase";
 						sfx.growl();
 						notify("Un orso! Scappa o combatti...", "bad");
@@ -509,7 +545,7 @@ export function updateAnimals(dt, player) {
 				} else {
 					wander(a, dt);
 					want = a.state === "walk" ? c.walk : 0;
-					if (dist < c.aggro && !player.inCar) {
+					if (!player.inCar && faunaMayStart(a, player.pos.x, player.pos.z, c.aggro)) {
 						a.state = "chase";
 						sfx.growl();
 					}
@@ -558,7 +594,7 @@ export function updateAnimals(dt, player) {
 						tz = player.pos.z + Math.sin(a.orbit) * keep;
 						const d2 = Math.hypot(tx - a.pos.x, tz - a.pos.z);
 						want = d2 > 3 ? dist > 20 ? c.run * .75 : c.walk * 2.2 : c.walk * .8;
-						if (dist < 12 && a.timer <= 0 && !fireRepel && R() < dt * .35) {
+						if (a.timer <= 0 && !fireRepel && faunaMayStart(a, player.pos.x, player.pos.z, 12) && R() < dt * .35) {
 							a.state = "lunge";
 							a.timer = 2.5;
 							sfx.wolfAttack();
@@ -571,49 +607,81 @@ export function updateAnimals(dt, player) {
 				break;
 			}
 		}
+		if (!storm) {
+			const pursuing = a.state === "chase" || a.state === "charge" || a.state === "lunge" || a.state === "warn" || a.state === "attack" || a.state === "stalk";
+			if (pursuing && navLineBlocked("fauna", a.pos.x, a.pos.z, player.pos.x, player.pos.z)) {
+				const opt = a.zone && a.type === "wolf" ? { aggro: 14, pathMax: 28 } : undefined;
+				const ch = navChase("fauna", a.pos.x, a.pos.z, player.pos.x, player.pos.z, opt);
+				if (ch.mode === "detour") {
+					tx = ch.x;
+					tz = ch.z;
+					navPress = want > 1;
+				} else if (ch.mode === "none") {
+					a.navCool = 6;
+					a.state = "idle";
+					want = 0;
+				}
+			}
+		}
 		// run-over by the car
 		if (player.inCar && player.carSpeed > 6 && Math.hypot(player.carPos.x - a.pos.x, player.carPos.z - a.pos.z) < 2) damageAnimal(a, player.carSpeed * 8, player.carPos);
-		// steer
+		// steer — horizontal only; the shared controller owns Y and obstacle slide
 		const ddx = tx - a.pos.x, ddz = tz - a.pos.z;
 		if (want > 0 && Math.hypot(ddx, ddz) > .3) a.heading += angleDiff(a.heading, Math.atan2(ddx, ddz)) * Math.min(1, dt * (a.type === "rabbit" ? 8 : 4));
 		a.speed += (want - a.speed) * Math.min(1, dt * 3);
 		const px = a.pos.x, pz = a.pos.z;
-		a.pos.x += Math.sin(a.heading) * a.speed * dt;
-		a.pos.z += Math.cos(a.heading) * a.speed * dt;
-		const p = {
-			x: a.pos.x,
-			z: a.pos.z,
-			y: a.pos.y
-		};
-		if (resolve(p, .3 * c.scale)) {
-			a.heading += .6 * dt * 10 * (i % 2 ? 1 : -1);
+		const radA = .3 * c.scale;
+		const stepped = agentSteer.step(a, {
+			kind: "fauna", heading: a.heading, wishSpeed: a.speed, dt, radius: radA, footOffset: 0,
+			pressing: want > .2, followFlow: navPress,
+		});
+		a.heading = stepped.heading;
+		if (Math.hypot(a.pos.x, a.pos.z) > PLAY - .05) a.heading += Math.PI * dt;
+		const travel = agentSteer.commit(a, "fauna", px, pz, dt, want > .2, radA);
+		const movedA = Math.hypot(a.pos.x - px, a.pos.z - pz);
+		const stuckA = navRedStuck(a, "fauna", a.pos.x, a.pos.z, dt, movedA, navPress && a.speed > 1);
+		if (stuckA === "giveup") {
+			a.navCool = 6;
+			a.state = "idle";
+			a.speed = 0;
+		} else if (stuckA === "slide") {
+			const shore = navShoreDir("fauna", a.pos.x, a.pos.z);
+			if (shore && shore.dist < NAV_FAR && (shore.x || shore.z)) {
+				const nx = a.pos.x + shore.x * 0.35, nz = a.pos.z + shore.z * 0.35;
+				if (!navLineBlocked("fauna", a.pos.x, a.pos.z, nx, nz)) {
+					a.pos.x = nx;
+					a.pos.z = nz;
+				}
+			}
 		}
-		const rr = Math.hypot(p.x, p.z);
-		if (rr > PLAY) {
-			p.x *= PLAY / rr;
-			p.z *= PLAY / rr;
-			a.heading += Math.PI * dt;
-		}
-		a.pos.x = p.x;
-		a.pos.z = p.z;
-		const hop = a.type === "rabbit" && a.speed > .5 ? Math.abs(Math.sin(G.t * 12 + i)) * .25 : 0;
-		a.pos.y = (caveGround(a.pos.x, a.pos.z) ?? heightAt(a.pos.x, a.pos.z)) + hop;
+		const hop = a.type === "rabbit" && travel.actual > .5 ? Math.abs(Math.sin(G.t * 12 + i)) * .25 : 0;
+		settleAgentY(a.pos, dt, 0, hop, false);
 		if (storm && (offCamera(a) || dist > 96)) parkStorm(a);
 		a.obj.rotation.y = a.heading;
 		const n = normalAt(a.pos.x, a.pos.z);
-		a.obj.rotation.x = clamp(-(n.z * Math.cos(a.heading) + n.x * Math.sin(a.heading)) * .8, -.4, .4) * 0 + (a.type === "rabbit" && a.speed > .5 ? -Math.sin(G.t * 12 + i) * .2 : 0);
+		a.obj.rotation.x = clamp(-(n.z * Math.cos(a.heading) + n.x * Math.sin(a.heading)) * .8, -.4, .4) * 0 + (a.type === "rabbit" && travel.actual > .5 ? -Math.sin(G.t * 12 + i) * .2 : 0);
 		if (a.anim) {
-			if (a.speed > .15) {
-				const rate = a.speed / (c.base || 1);
-				a.anim.play("Walk", .25, storm ? Math.min(2.4, Math.max(1.35, rate)) : Math.max(.6, rate));
-			} else a.anim.play("Idle", .3, 1);
+			if (!travel.idle) {
+				const rate = travel.actual / (c.base || 1);
+				const speed = storm ? Math.min(2.4, Math.max(1.35, rate)) : Math.max(.6, rate);
+				a.anim.play("Walk", .25, speed);
+				const act = a.anim.acts.Walk;
+				if (act) act.timeScale = speed;
+			} else {
+				const fromGltf = matchIdleClip(gltfs[a.type]?.animations?.map((clip) => clip.name));
+				const idle = fromGltf && a.anim.acts[fromGltf] ? fromGltf : matchIdleClip(Object.keys(a.anim.acts));
+				if (idle && a.anim.acts[idle]) {
+					a.anim.play(idle, .3, 1);
+					a.anim.acts[idle].timeScale = 1;
+				} else pinIdleFrame(a.anim.acts[a.anim.base] || a.anim.acts.Walk);
+			}
 		}
 		// tracks
-		a.stepD += Math.hypot(a.pos.x - px, a.pos.z - pz);
+		a.stepD += movedA;
 		if (a.stepD > .7 * c.scale && dist < 50) {
 			a.stepD = 0;
 			stamp(a.pos.x, a.pos.z, .12 * c.scale + .05, .85);
-			if (a.speed > Math.max(1.8, (c.walk || 1) * 1.45) && snowThick(a.pos.x, a.pos.z) > .14) tossClumps(a.pos.x, a.pos.z, a.heading, 1, .65 + Math.min(.5, a.speed / 5), Math.random() < .5 ? 1 : -1);
+			if (travel.actual > Math.max(1.8, (c.walk || 1) * 1.45) && snowThick(a.pos.x, a.pos.z) > .14) tossClumps(a.pos.x, a.pos.z, a.heading, 1, .65 + Math.min(.5, travel.actual / 5), Math.random() < .5 ? 1 : -1);
 			if (dist < 30 && G.quality > 0) for (let i = 0; i < 2; i++) G.smoke.emit({
 				x: a.pos.x,
 				y: a.pos.y + .08,
@@ -946,8 +1014,13 @@ export function updateRaiders(dt, player) {
 		}
 		const gun = r.weapon === "rifle" && r.ammo > 0;
 		const sight = gun ? 38 : 15;
-		const sees = r.hostile && dist < sight && (dist < 6 || lineClear(r.pos.x, r.pos.z, player.pos.x, player.pos.z));
-		let want = 0, tx = r.home.x, tz = r.home.z;
+		if ((r.navCool ?? 0) > 0) r.navCool = Math.max(0, r.navCool - dt);
+		const seesRaw = r.hostile && dist < sight && (dist < 6 || lineClear(r.pos.x, r.pos.z, player.pos.x, player.pos.z));
+		const river = navLineBlocked("raider", r.pos.x, r.pos.z, player.pos.x, player.pos.z);
+		const flowR = river ? navFlowAt("raider", r.pos.x, r.pos.z) : null;
+		const impossible = !!river && (!flowR || flowR.dist >= NAV_FAR || (flowR.x === 0 && flowR.z === 0));
+		const sees = seesRaw && !impossible && (r.navCool ?? 0) <= 0;
+		let want = 0, tx = r.home.x, tz = r.home.z, navPress = false;
 		if (r.state === "idle") {
 			if (sees && !(player.inCar && !gun)) {
 				r.state = "chase";
@@ -976,6 +1049,12 @@ export function updateRaiders(dt, player) {
 				sfx.shout();
 			}
 		} else if (r.state === "chase") {
+			if (impossible) {
+				r.navCool = 6;
+				r.state = "patrol";
+				r.timer = 4 + R() * 3;
+				r.aim = 0;
+			} else {
 			tx = player.pos.x;
 			tz = player.pos.z;
 			if (gun) {
@@ -1016,6 +1095,11 @@ export function updateRaiders(dt, player) {
 			if (dist > 45 || player.inCar && dist > 10 && !gun || r.timer <= -30) {
 				r.state = "idle";
 				r.aim = 0;
+			} else if (river && flowR && want > 0.5 && !(gun && dist < 7)) {
+				tx = r.pos.x + flowR.x * 4;
+				tz = r.pos.z + flowR.z * 4;
+				navPress = true;
+			}
 			}
 		}
 		if (r.anim.busy()) want = 0;
@@ -1026,25 +1110,54 @@ export function updateRaiders(dt, player) {
 		if (r.hp < r.maxHp * .35) want *= .6;
 		r.speed += (want - r.speed) * Math.min(1, dt * 5);
 		const px = r.pos.x, pz = r.pos.z;
-		r.pos.x += Math.sin(r.heading) * r.speed * dt;
-		r.pos.z += Math.cos(r.heading) * r.speed * dt;
-		const p = {
-			x: r.pos.x,
-			z: r.pos.z,
-			y: r.pos.y
-		};
-		resolve(p, .35);
-		r.pos.x = p.x;
-		r.pos.z = p.z;
-		r.pos.y = Math.max(heightAt(p.x, p.z), floorAt(p.x, p.z));
+		const steppedR = agentSteer.step(r, {
+			kind: "raider", heading: r.heading, wishSpeed: r.speed, dt, radius: .35, footOffset: 0,
+			pressing: want > .2, followFlow: navPress,
+		});
+		r.heading = steppedR.heading;
+		const travelR = agentSteer.commit(r, "raider", px, pz, dt, want > .2, .35);
+		const movedR = Math.hypot(r.pos.x - px, r.pos.z - pz);
+		const stuckR = navRedStuck(r, "raider", r.pos.x, r.pos.z, dt, movedR, navPress && r.speed > 1);
+		if (stuckR === "giveup") {
+			r.navCool = 6;
+			r.state = "patrol";
+			r.timer = 4;
+			r.aim = 0;
+		} else if (stuckR === "slide") {
+			const shore = navShoreDir("raider", r.pos.x, r.pos.z);
+			if (shore && shore.dist < NAV_FAR && (shore.x || shore.z)) {
+				const nx = r.pos.x + shore.x * 0.35, nz = r.pos.z + shore.z * 0.35;
+				if (!navLineBlocked("raider", r.pos.x, r.pos.z, nx, nz)) {
+					r.pos.x = nx;
+					r.pos.z = nz;
+				}
+			}
+		}
+		settleAgentY(r.pos, dt, 0, 0, false);
 		r.obj.rotation.y = r.heading;
-		const aiming = gun && r.state === "chase" && r.speed < .3 && r.aim > -1.2;
-		r.anim.play(aiming && r.anim.acts.Aim ? "Aim" : r.speed > 2.5 ? "Jog" : r.speed > .3 ? "Walk" : "Idle", .2, r.speed > 2.5 ? r.speed / 3.6 : r.speed > .3 ? Math.max(.7, r.speed / 1.4) : 1);
-		r.stepD += Math.hypot(r.pos.x - px, r.pos.z - pz);
+		const aiming = gun && r.state === "chase" && travelR.actual < .3 && r.aim > -1.2;
+		if (aiming && r.anim.acts.Aim) {
+			r.anim.play("Aim", .2, 1);
+			r.anim.acts.Aim.timeScale = 1;
+		} else if (travelR.idle) {
+			const fromGltf = matchIdleClip(gltfs.raider?.animations?.map((c) => c.name));
+			const idle = fromGltf && r.anim.acts[fromGltf] ? fromGltf : matchIdleClip(Object.keys(r.anim.acts));
+			if (idle && r.anim.acts[idle]) {
+				r.anim.play(idle, .2, 1);
+				r.anim.acts[idle].timeScale = 1;
+			} else pinIdleFrame(r.anim.acts[r.anim.base] || r.anim.acts.Walk || r.anim.acts.Jog);
+		} else {
+			const gait = travelR.actual > 2.5 ? "Jog" : "Walk";
+			const speed = gait === "Jog" ? travelR.actual / 3.6 : Math.max(.7, travelR.actual / 1.4);
+			r.anim.play(gait, .2, speed);
+			const act = r.anim.acts[gait];
+			if (act) act.timeScale = speed;
+		}
+		r.stepD += movedR;
 		if (r.stepD > .75) {
 			r.stepD = 0;
 			stamp(r.pos.x, r.pos.z, .3, .9);
-			if (r.speed > 2.2 && snowThick(r.pos.x, r.pos.z) > .14) tossClumps(r.pos.x, r.pos.z, r.heading, 1, .7, Math.random() < .5 ? 1 : -1);
+			if (travelR.actual > 2.2 && snowThick(r.pos.x, r.pos.z) > .14) tossClumps(r.pos.x, r.pos.z, r.heading, 1, .7, Math.random() < .5 ? 1 : -1);
 			G.tracks.add(r.pos.x, r.pos.z, r.heading, 0, .3, .42, .5);
 		}
 		if (R() < dt * .3) breath(r.pos.x + Math.sin(r.heading) * .25, r.pos.y + 1.65, r.pos.z + Math.cos(r.heading) * .25, r.heading);

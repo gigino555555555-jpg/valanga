@@ -32,6 +32,7 @@ import { pushOutOfWalls, deckAt, pushOutOfFills } from './rockwall';
 import { beginGateFrame, pushGateBody, holdGateBody } from './gate';
 import { caveOpen, caveSettle } from './caves';
 import { climbMode, offerFace, offerCrest, offerDown, climbStart, climbDrop, updateClimb, takeClimbFall, edgeDrop } from './climb';
+import { rampZone, RAMP_WALK_NY } from './ramp';
 import { clipBuildingMove, buildingWalkY } from './buildings';
 import { cookBusy, cookFire, beginCook, pressCook, cookHint } from './cook';
 import { wolfHuntPaused, takeWolfReturn } from './wolf';
@@ -1828,8 +1829,13 @@ let bowWearT = 0;
 // ------------- per-frame update -------------
 const _slopeN = new THREE.Vector3();
 const _slopeP = new THREE.Vector3();
-/** sculpted mountain flank: too steep to walk. The flat cap stays open. */
+/** sculpted mountain flank: too steep to walk. A ramp road stays open up to 38°. Its banks never do. */
 function sculptWall(x, z) {
+	if (rampZone(x, z) === 'road') {
+		if (!terrainFaceAt(x, z, _slopeN, _slopeP)) return false;
+		return _slopeN.y < RAMP_WALK_NY;
+	}
+	if (rampZone(x, z) === 'bank') return true;
 	if (liftAt(x, z) < 0.45) return false;
 	if (!terrainFaceAt(x, z, _slopeN, _slopeP)) return false;
 	return _slopeN.y < 0.82;
@@ -2079,7 +2085,10 @@ export function updatePlayer(dt) {
 				}
 			} else lipHold = 0;
 		} else lipHold = 0;
-		if (!ledge && !caveOpen(p.x, P.pos.y, p.z) && !(stand !== null && stand > heightAt(p.x, p.z) + 0.25) && sculptWall(p.x, p.z) && !(sculptWall(ox, oz) && liftAt(p.x, p.z) < liftAt(ox, oz) - 0.02)) {
+		if (!ledge && !caveOpen(p.x, P.pos.y, p.z) && rampZone(p.x, p.z) === 'bank') {
+			p.x = ox;
+			p.z = oz;
+		} else if (!ledge && !caveOpen(p.x, P.pos.y, p.z) && !(stand !== null && stand > heightAt(p.x, p.z) + 0.25) && sculptWall(p.x, p.z) && !(rampZone(ox, oz) !== 'road' && sculptWall(ox, oz) && liftAt(p.x, p.z) < liftAt(ox, oz) - 0.02)) {
 			p.x = ox;
 			p.z = oz;
 		}
@@ -2455,12 +2464,12 @@ export function updatePlayer(dt) {
 	setLights(P.inCar && car.running, night ? 1 : 0, G.weather.fog);
 	if (!P.inCar && climbMode() === "ground") bodyLayer(dt);
 }
-/** percent of the stamina bar spent per second while sprinting. eff is metres of snow ahead. */
+/** percent of the stamina bar spent per second while sprinting. Walking on 0–4 cm stays at 0. */
 function sprintStamina(eff: number) {
-	if (eff <= 0.05) return 5;
-	if (eff <= 0.24) return 15;
-	if (eff <= 0.42) return 30;
-	return 40;
+	if (eff <= 0.05) return 1;
+	if (eff <= 0.24) return 2;
+	if (eff <= 0.42) return 10;
+	return 20;
 }
 /** procedural weight on top of the clips: lean into acceleration and turns, slump and sway when exhausted */
 function bodyLayer(dt) {
