@@ -93,7 +93,7 @@ export function defaultPackFit(): PackFit {
 /** rifle on a bone, one pose per clip so each animation can hold it differently.
  *  arms, when set, replace that clip's arm pose while the rifle is out. */
 export interface ArmPose { p: number[]; q: number[] }
-export interface RifleGrip { bone: string; p: number[]; q: number[]; s: number[]; yaw?: number; arms?: Record<string, ArmPose>; freezeArms?: boolean; freezeRight?: boolean; freezeLeft?: boolean; off?: boolean }
+export interface RifleGrip { bone: string; p: number[]; q: number[]; s: number[]; yaw?: number; arms?: Record<string, ArmPose>; freezeArms?: boolean; freezeRight?: boolean; freezeLeft?: boolean }
 export const RIFLE_BONES = ['RightHand', 'LeftHand', 'RightLowerArm', 'LeftLowerArm', 'RightUpperArm', 'LeftUpperArm', 'UpperChest', 'Chest', 'Spine'] as const;
 export const ARM_BONES = ['RightShoulder', 'RightUpperArm', 'RightLowerArm', 'RightHand', 'LeftShoulder', 'LeftUpperArm', 'LeftLowerArm', 'LeftHand'] as const;
 export const TORSO_BONES = ['Spine', 'Chest', 'UpperChest'] as const;
@@ -515,7 +515,6 @@ export function adopt(src: unknown) {
       if (typeof g.bone !== 'string' || !(RIFLE_BONES as readonly string[]).includes(g.bone)) continue;
       if (!nums(g.p, 3, -5, 5) || !nums(g.q, 4, -2, 2) || !nums(g.s, 3, 0.02, 8)) continue;
       const grip: RifleGrip = { bone: g.bone, p: (g.p as number[]).slice(), q: (g.q as number[]).slice(), s: (g.s as number[]).slice() };
-      if (g.off === true) grip.off = true;
       if (g.freezeArms === true) grip.freezeArms = true;
       if (g.freezeRight === true || g.freezeRight === false) grip.freezeRight = g.freezeRight === true;
       if (g.freezeLeft === true || g.freezeLeft === false) grip.freezeLeft = g.freezeLeft === true;
@@ -528,7 +527,6 @@ export function adopt(src: unknown) {
           arms[bn] = { p: (a.p as number[]).slice(), q: (a.q as number[]).slice() };
         }
         if (Object.keys(arms).length) grip.arms = arms;
-        else if (g.off === true) grip.arms = {};
       }
       out[k] = grip;
     }
@@ -544,7 +542,6 @@ export function adopt(src: unknown) {
       if (typeof g.bone !== 'string' || !(RIFLE_BONES as readonly string[]).includes(g.bone)) continue;
       if (!nums(g.p, 3, -5, 5) || !nums(g.q, 4, -2, 2) || !nums(g.s, 3, 0.02, 8)) continue;
       const grip: RifleGrip = { bone: g.bone, p: (g.p as number[]).slice(), q: (g.q as number[]).slice(), s: (g.s as number[]).slice() };
-      if (g.off === true) grip.off = true;
       if (g.freezeArms === true) grip.freezeArms = true;
       if (g.freezeRight === true || g.freezeRight === false) grip.freezeRight = g.freezeRight === true;
       if (g.freezeLeft === true || g.freezeLeft === false) grip.freezeLeft = g.freezeLeft === true;
@@ -557,7 +554,6 @@ export function adopt(src: unknown) {
           arms[bn] = { p: (a.p as number[]).slice(), q: (a.q as number[]).slice() };
         }
         if (Object.keys(arms).length) grip.arms = arms;
-        else if (g.off === true) grip.arms = {};
       }
       grips[k] = grip;
     }

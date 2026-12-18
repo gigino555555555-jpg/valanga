@@ -1,5 +1,5 @@
-// Editor and runtime for weapon poses.
-// Enemy rifle and axe follow the player grip (retargeted) plus a saved nudge. Bow stays on the hero.
+// Editor and runtime for weapon poses. Each pair is its own book:
+// player+rifle, player+axe, enemy+rifle, enemy+axe. Nothing is copied across.
 import * as THREE from 'three';
 import { G } from './state';
 import { P, enterCar } from './player';
