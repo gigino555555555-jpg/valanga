@@ -220,7 +220,7 @@ export interface HudPlace { x: number; y: number; s: number }
 export interface HudBar { x: number; y: number; s: number; ix: number; iy: number; is: number }
 export const HUD_BARS = ['hp', 'food', 'water', 'sta', 'warm'] as const;
 export type HudBarId = typeof HUD_BARS[number];
-/** screen layout of the play HUD. Map, ring and objectives: x from the left, y from the bottom. zoom is how close the minimap looks inside the circle (1 = about 62 m). */
+/** screen layout of the play HUD. With rel set, x and y are percentages of the window so a resize keeps every piece in the same place. Objectives grow downward from their top edge. zoom is how close the minimap looks inside the circle (1 = about 62 m). */
 export interface HudLayout {
   map: HudPlace;
   ring: HudPlace;
@@ -234,8 +234,9 @@ export interface HudLayout {
   prompt: HudPlace;
   menu: HudPlace;
   hot: HudPlace;
+  rel?: 1;
 }
-export function defaultHudLayout(): HudLayout {
+function pixelHud(): HudLayout {
   const bar = (): HudBar => ({ x: 0, y: 0, s: 1, ix: 0, iy: 0, is: 1 });
   return {
     map: { x: 50, y: 204, s: 1 },
@@ -252,16 +253,35 @@ export function defaultHudLayout(): HudLayout {
     hot: { x: 14, y: 14, s: 1 },
   };
 }
+export function defaultHudLayout(): HudLayout {
+  const w = Math.max(1, window.innerWidth), h = Math.max(1, window.innerHeight);
+  const X = (px: number) => Math.round(px / w * 1000) / 10;
+  const Y = (px: number) => Math.round(px / h * 1000) / 10;
+  const L = pixelHud();
+  L.map = { x: X(50), y: Y(204), s: 1 };
+  L.ring = { x: X(-16), y: Y(138), s: 1 };
+  L.obj = { x: X(12), y: Y(12), s: 1 };
+  L.clock = { x: X(16), y: Y(12), s: 1 };
+  L.feed = { x: X(16), y: Y(158), s: 1 };
+  L.banner = { x: 0, y: Y(16), s: 1 };
+  L.prompt = { x: 0, y: Y(120), s: 1 };
+  L.menu = { x: X(14), y: Y(80), s: 1 };
+  L.hot = { x: X(14), y: Y(14), s: 1 };
+  L.rel = 1;
+  return L;
+}
 function hudNum(v: unknown, a: number, b: number, f: number) {
   return typeof v === 'number' && isFinite(v) ? Math.min(b, Math.max(a, v)) : f;
 }
 export function parseHud(raw: unknown): HudLayout | null {
   if (!raw || typeof raw !== 'object') return null;
-  const f = defaultHudLayout();
   const o = raw as Record<string, unknown>;
-  const place = (src: unknown, d: HudPlace, x0: number, x1: number, y0: number, y1: number): HudPlace => {
+  const rel = o.rel === 1;
+  const f = rel ? defaultHudLayout() : pixelHud();
+  const span = rel ? [-40, 140] as const : [-1200, 2200] as const;
+  const place = (src: unknown, d: HudPlace): HudPlace => {
     const p = (src && typeof src === 'object') ? src as Record<string, unknown> : {};
-    return { x: hudNum(p.x, x0, x1, d.x), y: hudNum(p.y, y0, y1, d.y), s: hudNum(p.s, 0.35, 2.6, d.s) };
+    return { x: hudNum(p.x, span[0], span[1], d.x), y: hudNum(p.y, span[0], span[1], d.y), s: hudNum(p.s, 0.35, 2.6, d.s) };
   };
   const bars = {} as HudLayout['bars'];
   const rawBars = (o.bars && typeof o.bars === 'object') ? o.bars as Record<string, unknown> : {};
@@ -273,20 +293,22 @@ export function parseHud(raw: unknown): HudLayout | null {
     };
   }
   const h = (o.hint && typeof o.hint === 'object') ? o.hint as Record<string, unknown> : {};
-  return {
-    map: place(o.map, f.map, -600, 2200, -400, 1400),
-    ring: place(o.ring, f.ring, -600, 2200, -400, 1400),
+  const out: HudLayout = {
+    map: place(o.map, f.map),
+    ring: place(o.ring, f.ring),
     hint: { x: hudNum(h.x, -80, 360, f.hint.x), y: hudNum(h.y, -80, 420, f.hint.y) },
     bars,
-    obj: place(o.obj, f.obj, -600, 2200, -400, 1400),
+    obj: place(o.obj, f.obj),
     zoom: hudNum(o.zoom, 0.35, 4, 1),
-    clock: place(o.clock, f.clock, -400, 1600, -200, 1000),
-    feed: place(o.feed, f.feed, -400, 1600, -200, 1000),
-    banner: place(o.banner, f.banner, -1200, 1200, -200, 800),
-    prompt: place(o.prompt, f.prompt, -1200, 1200, -200, 900),
-    menu: place(o.menu, f.menu, -400, 1600, -200, 900),
-    hot: place(o.hot, f.hot, -400, 1600, -200, 900),
+    clock: place(o.clock, f.clock),
+    feed: place(o.feed, f.feed),
+    banner: place(o.banner, f.banner),
+    prompt: place(o.prompt, f.prompt),
+    menu: place(o.menu, f.menu),
+    hot: place(o.hot, f.hot),
   };
+  if (rel) out.rel = 1;
+  return out;
 }
 export interface SkyWeather { kind: string; icon: string; wind: number; snow: number; fog: number; tempOff: number }
 export interface GameCam { dist: number; yaw: number; pitch: number }
