@@ -36,6 +36,7 @@ import { HOUSE_KINDS } from './houses';
 import { attachFoliageShadow } from './foliagewind';
 import { WEATHERS } from './env';
 import { mountNav, setNavEditor, refreshNavGround, paintNavDisc, commitNav, clearNavMask, prefillNavRed, navCounts } from './nav';
+import { mountHudEditor, setHudEditing } from './hudlayout';
 import { agentSteer } from './steer';
 
 // ---------------------------------------------------------------- trees
@@ -843,6 +844,7 @@ export function toggle(force?: boolean) {
   showHelpers(on);
   document.body.classList.toggle('dbg-on', on);
   root.style.display = on ? 'flex' : 'none';
+  setHudEditing(on && mainTab === 'ui');
   tc.getHelper().visible = on && !!sel;
   ring.visible = on && !!sel;
   inp.keys.clear(); inp.edges.clear();
@@ -2423,7 +2425,7 @@ function buildUI() {
   const pk = (label: string, id: string, a: number, b: number, st: number) => row(label, `<input type="range" id="${id}r" min="${a}" max="${b}" step="${st}"><input type="number" id="${id}" step="${st}">`);
   root = $(`<div class="dz" style="display:none">
     <div class="dz-head"><b>DEBUG · EDITOR</b><span id="dz-status"></span><button id="dz-exit" title="Esci (F9)">✕</button></div>
-    <div class="dz-tabs"><button data-t="vehicle" class="dz-tab-car">Veicolo</button><button data-t="map" class="on">Mappa</button><button data-t="models">Modelli</button><button data-t="buildings">Edifici</button><button data-t="roads">Strade</button><button data-t="sculpt">Terreno</button><button data-t="grass">Erba</button><button data-t="nav">Navigazione AI</button><button data-t="gates">Pareti invisibili</button><button data-t="shelter">Zona Riparo</button><button data-t="baracca">Baracca</button><button data-t="ents">Entità</button><button data-t="pack">Zaino</button><button data-t="rifle">Fucile</button><button data-t="bow">Arco</button><button data-t="axe">Ascia</button><button data-t="enemy">Nemici</button><button data-t="light">Luce</button><button data-t="camera">Camera</button><button data-t="fx">EFFETTI</button><button data-t="save">Salva</button></div>
+    <div class="dz-tabs"><button data-t="vehicle" class="dz-tab-car">Veicolo</button><button data-t="map" class="on">Mappa</button><button data-t="models">Modelli</button><button data-t="buildings">Edifici</button><button data-t="roads">Strade</button><button data-t="sculpt">Terreno</button><button data-t="grass">Erba</button><button data-t="nav">Navigazione AI</button><button data-t="gates">Pareti invisibili</button><button data-t="shelter">Zona Riparo</button><button data-t="baracca">Baracca</button><button data-t="ents">Entità</button><button data-t="pack">Zaino</button><button data-t="rifle">Fucile</button><button data-t="bow">Arco</button><button data-t="axe">Ascia</button><button data-t="enemy">Nemici</button><button data-t="light">Luce</button><button data-t="camera">Camera</button><button data-t="fx">EFFETTI</button><button data-t="ui">Interfaccia</button><button data-t="save">Salva</button></div>
     <div class="dz-body">
       <section data-p="map">
         <div class="dz-help">Trascina per muoverti · tasto destro (o Shift) per ruotare la visuale · rotella per lo zoom · WASD/frecce per scorrere · Q per girare · E posizione · R rotazione · Ctrl+C copia · Ctrl+V incolla · clic su qualsiasi elemento per sceglierlo</div>
@@ -2679,6 +2681,7 @@ function buildUI() {
         <div id="dz-fx"></div>
         <div class="dz-btns"><button id="dz-fxreset">Valori iniziali degli effetti</button></div>
       </section>
+      <section data-p="ui" id="dz-hud" style="display:none"></section>
       <section data-p="save" style="display:none">
         <div class="dz-help" id="dz-spawntxt"></div>
         <div class="dz-btns"><button id="dz-spawn" class="main">Il giocatore parte da questo punto</button></div>
@@ -2717,6 +2720,7 @@ function buildUI() {
       <div class="dz-btns"><button id="dz-expcopy" class="main">📋 Copia</button><button id="dz-expdl">⬇ Scarica file</button><button id="dz-expx">Chiudi</button></div></div></div>`) as HTMLDivElement;
   document.body.appendChild(root);
   const q = <T extends HTMLElement>(s: string) => root.querySelector(s) as T;
+  mountHudEditor(q('#dz-hud'), () => markDirty());
   root.addEventListener('pointerdown', (e) => e.stopPropagation());
   root.addEventListener('wheel', (e) => e.stopPropagation(), { passive: true });
   q('#dz-exit').onclick = () => toggle(false);
@@ -2754,6 +2758,7 @@ function buildUI() {
     }
     if (mainTab !== 'roads' && mainTab !== 'sculpt' && mainTab !== 'grass' && mainTab !== 'nav' && cursor) cursor.visible = false;
     setNavEditor(dbg.on && mainTab === 'nav');
+    setHudEditing(dbg.on && mainTab === 'ui');
     if (mainTab === 'nav') refreshNavStat();
   }));
   // map
@@ -3337,6 +3342,7 @@ function buildUI() {
       `pareti ${data.walls.length}`,
       `grotte ${data.caves?.length ?? 0}`,
       `navigazione ${data.nav ? 'sì' : 'no'}`,
+      `interfaccia ${data.hud ? 'sì' : 'no'}`,
       `pareti invisibili ${data.gates?.length ?? 0}`,
       `zone riparo ${data.shelters?.length ?? 0}`,
       `oggetti ${data.models.placed.length + data.ents.length}`,

@@ -216,11 +216,62 @@ export function defaultRifleGrip(): RifleGrip {
 export interface SiteEdit { id: string; p?: number[]; q?: number[]; s?: number[]; del?: boolean; from?: string }
 /** a house, tent, crate or campfire the editor moved: same shape as a site edit */
 export type FixtureEdit = SiteEdit;
+export interface HudPlace { x: number; y: number; s: number }
+export interface HudBar { x: number; y: number; s: number; ix: number; iy: number; is: number }
+export const HUD_BARS = ['hp', 'food', 'water', 'sta', 'warm'] as const;
+export type HudBarId = typeof HUD_BARS[number];
+/** screen layout of the play HUD. x from the left, y from the bottom, s is scale. Bar offsets are pixels on the ring. */
+export interface HudLayout {
+  map: HudPlace;
+  ring: HudPlace;
+  hint: { x: number; y: number };
+  bars: Record<HudBarId, HudBar>;
+  obj: HudPlace;
+}
+export function defaultHudLayout(): HudLayout {
+  const bar = (): HudBar => ({ x: 0, y: 0, s: 1, ix: 0, iy: 0, is: 1 });
+  return {
+    map: { x: 50, y: 204, s: 1 },
+    ring: { x: -16, y: 138, s: 1 },
+    hint: { x: 118, y: 214 },
+    bars: { hp: bar(), food: bar(), water: bar(), sta: bar(), warm: bar() },
+    obj: { x: 12, y: 14, s: 1 },
+  };
+}
+function hudNum(v: unknown, a: number, b: number, f: number) {
+  return typeof v === 'number' && isFinite(v) ? Math.min(b, Math.max(a, v)) : f;
+}
+export function parseHud(raw: unknown): HudLayout | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const f = defaultHudLayout();
+  const o = raw as Record<string, unknown>;
+  const place = (src: unknown, d: HudPlace, x0: number, x1: number, y0: number, y1: number): HudPlace => {
+    const p = (src && typeof src === 'object') ? src as Record<string, unknown> : {};
+    return { x: hudNum(p.x, x0, x1, d.x), y: hudNum(p.y, y0, y1, d.y), s: hudNum(p.s, 0.35, 2.6, d.s) };
+  };
+  const bars = {} as HudLayout['bars'];
+  const rawBars = (o.bars && typeof o.bars === 'object') ? o.bars as Record<string, unknown> : {};
+  for (const id of HUD_BARS) {
+    const p = (rawBars[id] && typeof rawBars[id] === 'object') ? rawBars[id] as Record<string, unknown> : {};
+    bars[id] = {
+      x: hudNum(p.x, -220, 220, 0), y: hudNum(p.y, -220, 220, 0), s: hudNum(p.s, 0.35, 2.6, 1),
+      ix: hudNum(p.ix, -120, 120, 0), iy: hudNum(p.iy, -120, 120, 0), is: hudNum(p.is, 0.35, 2.6, 1),
+    };
+  }
+  const h = (o.hint && typeof o.hint === 'object') ? o.hint as Record<string, unknown> : {};
+  return {
+    map: place(o.map, f.map, -600, 2200, -400, 1400),
+    ring: place(o.ring, f.ring, -600, 2200, -400, 1400),
+    hint: { x: hudNum(h.x, -80, 360, f.hint.x), y: hudNum(h.y, -80, 420, f.hint.y) },
+    bars,
+    obj: place(o.obj, f.obj, -600, 2200, -400, 1400),
+  };
+}
 export interface SkyWeather { kind: string; icon: string; wind: number; snow: number; fog: number; tempOff: number }
 export interface GameCam { dist: number; yaw: number; pitch: number }
 /** the one fixed shot outside: distance in metres, yaw and pitch in degrees. 45° / 56° is the original framing. */
 export function defaultGameCam(): GameCam { return { dist: 36, yaw: 45, pitch: 56 }; }
-export interface LevelData { v: number; light: Record<PresetKey, LightPreset>; post: PostLook; hour: number | null; weather: SkyWeather | null; cam: GameCam; spawn: SpawnPoint | null; axe: AxeSpawn | null; pack: PackFit | null; rifle: Record<string, RifleGrip> | null; gear: GearBook | null; vehicle: VehicleSpawn | null; bed: BedLayout | null; trees: { edits: TreeEdit[]; added: TreeAdd[] }; clear: Cleared; mapScale: number; props: { edits: PropEdit[]; added: PropAdd[] }; models: { defs: ModelDef[]; placed: ModelPlace[] }; roads: RoadStroke[]; sculpt: SculptStroke[]; ramps: RampStroke[]; caves: CaveStroke[]; waters: WaterBody[]; grass: GrassStroke[]; snow: SnowStroke[]; walls: RockWall[]; gates: GateWall[]; shelters: ShelterZone[]; hut: HutBlueprint | null; ents: EntPlace[]; entsInit: boolean; sites: SiteEdit[]; fixtures: FixtureEdit[]; nav: string }
+export interface LevelData { v: number; light: Record<PresetKey, LightPreset>; post: PostLook; hour: number | null; weather: SkyWeather | null; cam: GameCam; spawn: SpawnPoint | null; axe: AxeSpawn | null; pack: PackFit | null; rifle: Record<string, RifleGrip> | null; gear: GearBook | null; vehicle: VehicleSpawn | null; bed: BedLayout | null; trees: { edits: TreeEdit[]; added: TreeAdd[] }; clear: Cleared; mapScale: number; props: { edits: PropEdit[]; added: PropAdd[] }; models: { defs: ModelDef[]; placed: ModelPlace[] }; roads: RoadStroke[]; sculpt: SculptStroke[]; ramps: RampStroke[]; caves: CaveStroke[]; waters: WaterBody[]; grass: GrassStroke[]; snow: SnowStroke[]; walls: RockWall[]; gates: GateWall[]; shelters: ShelterZone[]; hut: HutBlueprint | null; ents: EntPlace[]; entsInit: boolean; sites: SiteEdit[]; fixtures: FixtureEdit[]; nav: string; hud: HudLayout | null }
 
 export function defaultLight(): Record<PresetKey, LightPreset> {
   return {
@@ -230,7 +281,7 @@ export function defaultLight(): Record<PresetKey, LightPreset> {
     notte: { h: 22, sunAz: 270, sunEl: -20, sunI: 0, sunCol: '#ff9654', moonAz: 219, moonEl: 49, moonI: 0.2, moonCol: '#8aa6d8', sky: '#24365a', ground: '#1a2230', ambI: 0.08, envI: 0.1, fogCol: '#0d1626', fogDen: 0.008, exposure: 1.15, contrast: 1.08, sat: 0.84, cold: 0.6, shafts: 0 },
   };
 }
-export function emptyLevel(): LevelData { return { v: 1, light: defaultLight(), post: defaultPost(), hour: null, weather: null, cam: defaultGameCam(), spawn: null, axe: null, pack: null, rifle: null, gear: null, vehicle: null, bed: null, trees: { edits: [], added: [] }, clear: { trees: false, rocks: false, plants: false }, mapScale: 1, props: { edits: [], added: [] }, models: { defs: [], placed: [] }, roads: [], sculpt: [], ramps: [], caves: [], waters: [], grass: [], snow: [], walls: [], gates: [], shelters: [], hut: null, ents: [], entsInit: false, sites: [], fixtures: [], nav: '' }; }
+export function emptyLevel(): LevelData { return { v: 1, light: defaultLight(), post: defaultPost(), hour: null, weather: null, cam: defaultGameCam(), spawn: null, axe: null, pack: null, rifle: null, gear: null, vehicle: null, bed: null, trees: { edits: [], added: [] }, clear: { trees: false, rocks: false, plants: false }, mapScale: 1, props: { edits: [], added: [] }, models: { defs: [], placed: [] }, roads: [], sculpt: [], ramps: [], caves: [], waters: [], grass: [], snow: [], walls: [], gates: [], shelters: [], hut: null, ents: [], entsInit: false, sites: [], fixtures: [], nav: '', hud: null }; }
 
 /** the level in use; the editor changes it in place */
 export const level: LevelData = emptyLevel();
@@ -520,7 +571,8 @@ export function adopt(src: unknown) {
     }
   }
   if (typeof j.nav === 'string' && j.nav.length < 400000) d.nav = j.nav;
-  level.v = 1; level.light = d.light; level.post = d.post; level.hour = d.hour; level.weather = d.weather; level.cam = d.cam; level.spawn = d.spawn; level.axe = d.axe; level.pack = d.pack; level.rifle = d.rifle; level.gear = d.gear; level.vehicle = d.vehicle; level.bed = d.bed; level.trees = d.trees; level.clear = d.clear; level.mapScale = d.mapScale; level.props = d.props; level.models = d.models; level.roads = d.roads; level.sculpt = d.sculpt; level.ramps = d.ramps; level.caves = d.caves; level.waters = d.waters; level.grass = d.grass; level.snow = d.snow; level.walls = d.walls; level.gates = d.gates; level.shelters = d.shelters; level.hut = d.hut; level.ents = d.ents; level.entsInit = d.entsInit; level.sites = d.sites; level.fixtures = d.fixtures; level.nav = d.nav;
+  d.hud = parseHud(j.hud);
+  level.v = 1; level.light = d.light; level.post = d.post; level.hour = d.hour; level.weather = d.weather; level.cam = d.cam; level.spawn = d.spawn; level.axe = d.axe; level.pack = d.pack; level.rifle = d.rifle; level.gear = d.gear; level.vehicle = d.vehicle; level.bed = d.bed; level.trees = d.trees; level.clear = d.clear; level.mapScale = d.mapScale; level.props = d.props; level.models = d.models; level.roads = d.roads; level.sculpt = d.sculpt; level.ramps = d.ramps; level.caves = d.caves; level.waters = d.waters; level.grass = d.grass; level.snow = d.snow; level.walls = d.walls; level.gates = d.gates; level.shelters = d.shelters; level.hut = d.hut; level.ents = d.ents; level.entsInit = d.entsInit; level.sites = d.sites; level.fixtures = d.fixtures; level.nav = d.nav; level.hud = d.hud;
 }
 export function snapshot(): LevelData { return JSON.parse(JSON.stringify(level)); }
 

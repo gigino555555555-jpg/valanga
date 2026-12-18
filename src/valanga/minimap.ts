@@ -3,6 +3,7 @@
 // and the player stays in the centre of the small one.
 import { G } from './state';
 import { axePoint } from './worldaxe';
+import { isHudEditing, applyHudLayout } from './hudlayout';
 import { survivalPhase } from './objectives';
 import { heightAt, onRiver, POI, PLAY, HUTS, roadAt, waterDepth } from './terrain';
 import { trees, buildings, pathDist } from './world';
@@ -146,11 +147,13 @@ export function initMinimap() {
   wrap.className = 'minimap';
   mini = document.createElement('canvas');
   mini.width = mini.height = 200;
+  const ring = vitalRing();
   wrap.appendChild(mini);
-  wrap.appendChild(vitalRing());
   const hint = document.createElement('div'); hint.className = 'mm-hint'; hint.textContent = 'M - mappa';
   wrap.appendChild(hint);
-  (document.getElementById('ui') ?? document.body).appendChild(wrap);
+  const ui = document.getElementById('ui') ?? document.body;
+  ui.appendChild(ring);
+  ui.appendChild(wrap);
   mctx = mini.getContext('2d')!;
   big = document.createElement('div');
   big.className = 'bigmap';
@@ -167,6 +170,7 @@ export function initMinimap() {
     else if (e.code === 'Escape' && bigOn) { bigOn = false; big.classList.remove('on'); }
   });
   big.addEventListener('pointerdown', () => { bigOn = false; big.classList.remove('on'); });
+  applyHudLayout();
 }
 
 const VITALS: { id: string; a0: number; a1: number; from: string; to: string }[] = [
@@ -204,19 +208,13 @@ function vitalRing() {
   }).join('');
   const tracks = VITALS.map((v) => {
     const d = arcD(v.a0, v.a1, RING_R);
-    return `<path d="${d}" class="mm-rim"/><path d="${d}" class="mm-frame"/>`;
-  }).join('');
-  const fills = VITALS.map((v) => {
-    const d = arcD(v.a0, v.a1, RING_R);
-    return `<path d="${d}" class="vit-glow" data-vit="${v.id}" stroke="url(#vg-${v.id})" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/><path d="${d}" class="vit" data-vit="${v.id}" stroke="url(#vg-${v.id})" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/>`;
-  }).join('');
-  const icons = VITALS.map((v) => {
     const mid = (v.a0 + v.a1) * 0.5;
-    const [x, y] = polar(mid, RING_R + 14);
-    return `<g class="mm-ico" transform="translate(${x} ${y})"><g transform="translate(-7 -7)">${VITAL_ICONS[v.id]}</g></g>`;
+    const [mx, my] = polar(mid, RING_R);
+    const [ix, iy] = polar(mid, RING_R + 14);
+    return `<g class="vit-slot" data-slot="${v.id}" data-mx="${mx}" data-my="${my}" data-ix="${ix}" data-iy="${iy}"><path d="${d}" class="vit-hit"/><g filter="url(#mm-frame-sh)"><path d="${d}" class="mm-rim"/><path d="${d}" class="mm-frame"/></g><path d="${d}" class="vit-glow" data-vit="${v.id}" stroke="url(#vg-${v.id})" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/><path d="${d}" class="vit" data-vit="${v.id}" stroke="url(#vg-${v.id})" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/><g class="mm-ico" data-ico="${v.id}" filter="url(#mm-ico-sh)" transform="translate(${ix} ${iy})">${VITAL_ICONS[v.id]}</g></g>`;
   }).join('');
   const svgHost = document.createElement('div');
-  svgHost.innerHTML = `<svg class="mm-ring" viewBox="-150 -150 300 300" aria-hidden="true"><defs>${grads}<filter id="mm-ico-sh" x="-80%" y="-80%" width="260%" height="260%"><feDropShadow dx="0" dy="1" stdDeviation="1.1" flood-color="#000" flood-opacity="0.9"/></filter><filter id="mm-frame-sh" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="1.2" stdDeviation="1.4" flood-color="#000" flood-opacity="0.55"/></filter></defs><g filter="url(#mm-frame-sh)">${tracks}</g>${fills}<g filter="url(#mm-ico-sh)">${icons}</g></svg>`;
+  svgHost.innerHTML = `<svg class="mm-ring" viewBox="-150 -150 300 300" aria-hidden="true"><defs>${grads}<filter id="mm-ico-sh" x="-80%" y="-80%" width="260%" height="260%"><feDropShadow dx="0" dy="1" stdDeviation="1.1" flood-color="#000" flood-opacity="0.9"/></filter><filter id="mm-frame-sh" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="1.2" stdDeviation="1.4" flood-color="#000" flood-opacity="0.55"/></filter></defs><circle class="ring-grip" cx="0" cy="0" r="96"/>${tracks}</svg>`;
   return svgHost.firstElementChild as SVGSVGElement;
 }
 
@@ -236,7 +234,11 @@ export function updateVitalRing(s: { hp: number; warmth: number; stamina: number
 let tick = 0;
 export function updateMinimap(px: number, pz: number, heading: number, show: boolean) {
   if (!mini) return;
-  (mini.parentElement as HTMLElement).style.display = show ? 'block' : 'none';
+  const wrap = mini.parentElement as HTMLElement;
+  const ring = document.querySelector<HTMLElement>('.mm-ring');
+  const vis = show || isHudEditing();
+  wrap.style.display = vis ? 'block' : 'none';
+  if (ring) ring.style.display = vis ? 'block' : 'none';
   if (!show) return;
   if ((tick++ & 1) === 0) {
     const W = 200, c = W / 2, rad = W / 2 - 4, s = rad / 62; // about 62 m around you
