@@ -220,7 +220,7 @@ export interface HudPlace { x: number; y: number; s: number }
 export interface HudBar { x: number; y: number; s: number; ix: number; iy: number; is: number }
 export const HUD_BARS = ['hp', 'food', 'water', 'sta', 'warm'] as const;
 export type HudBarId = typeof HUD_BARS[number];
-/** screen layout of the play HUD. With rel set, x and y are percentages of the window so a resize keeps every piece in the same place. Objectives grow downward from their top edge. zoom is how close the minimap looks inside the circle (1 = about 62 m). */
+/** screen layout. rel 2: x/y are percentages. Map and ring x/y are the center, so they stay aligned in a window and in fullscreen. basisW/basisH is the window where scale 1 was chosen; the graphics grow and shrink with the window from there. */
 export interface HudLayout {
   map: HudPlace;
   ring: HudPlace;
@@ -234,7 +234,9 @@ export interface HudLayout {
   prompt: HudPlace;
   menu: HudPlace;
   hot: HudPlace;
-  rel?: 1;
+  rel?: 1 | 2;
+  basisW?: number;
+  basisH?: number;
 }
 function pixelHud(): HudLayout {
   const bar = (): HudBar => ({ x: 0, y: 0, s: 1, ix: 0, iy: 0, is: 1 });
@@ -255,11 +257,11 @@ function pixelHud(): HudLayout {
 }
 export function defaultHudLayout(): HudLayout {
   const w = Math.max(1, window.innerWidth), h = Math.max(1, window.innerHeight);
-  const X = (px: number) => Math.round(px / w * 1000) / 10;
-  const Y = (px: number) => Math.round(px / h * 1000) / 10;
+  const X = (px: number) => Math.round(px / w * 10000) / 100;
+  const Y = (px: number) => Math.round(px / h * 10000) / 100;
   const L = pixelHud();
-  L.map = { x: X(50), y: Y(204), s: 1 };
-  L.ring = { x: X(-16), y: Y(138), s: 1 };
+  L.map = { x: X(50 + 84), y: Y(204 + 84), s: 1 };
+  L.ring = { x: X(-16 + 150), y: Y(138 + 150), s: 1 };
   L.obj = { x: X(12), y: Y(12), s: 1 };
   L.clock = { x: X(16), y: Y(12), s: 1 };
   L.feed = { x: X(16), y: Y(158), s: 1 };
@@ -267,7 +269,9 @@ export function defaultHudLayout(): HudLayout {
   L.prompt = { x: 0, y: Y(120), s: 1 };
   L.menu = { x: X(14), y: Y(80), s: 1 };
   L.hot = { x: X(14), y: Y(14), s: 1 };
-  L.rel = 1;
+  L.basisW = w;
+  L.basisH = h;
+  L.rel = 2;
   return L;
 }
 function hudNum(v: unknown, a: number, b: number, f: number) {
@@ -276,7 +280,7 @@ function hudNum(v: unknown, a: number, b: number, f: number) {
 export function parseHud(raw: unknown): HudLayout | null {
   if (!raw || typeof raw !== 'object') return null;
   const o = raw as Record<string, unknown>;
-  const rel = o.rel === 1;
+  const rel = o.rel === 2 ? 2 : o.rel === 1 ? 1 : 0;
   const f = rel ? defaultHudLayout() : pixelHud();
   const span = rel ? [-40, 140] as const : [-1200, 2200] as const;
   const place = (src: unknown, d: HudPlace): HudPlace => {
@@ -307,7 +311,9 @@ export function parseHud(raw: unknown): HudLayout | null {
     menu: place(o.menu, f.menu),
     hot: place(o.hot, f.hot),
   };
-  if (rel) out.rel = 1;
+  if (rel) out.rel = rel;
+  if (typeof o.basisW === 'number' && isFinite(o.basisW)) out.basisW = Math.min(8000, Math.max(320, o.basisW));
+  if (typeof o.basisH === 'number' && isFinite(o.basisH)) out.basisH = Math.min(8000, Math.max(320, o.basisH));
   return out;
 }
 export interface SkyWeather { kind: string; icon: string; wind: number; snow: number; fog: number; tempOff: number }

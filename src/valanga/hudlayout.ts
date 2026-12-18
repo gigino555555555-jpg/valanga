@@ -24,25 +24,39 @@ function live(): HudLayout {
 }
 
 function pctOf(px: number, size: number) {
-  return Math.round(px / Math.max(1, size) * 1000) / 10;
+  return Math.round(px / Math.max(1, size) * 10000) / 100;
 }
-/** old saves stored pixels. Turn them into window percentages once, and pin a high objectives panel to the top-left. */
+function fitOf(L: HudLayout) {
+  const bw = L.basisW || window.innerWidth || 1;
+  const bh = L.basisH || window.innerHeight || 1;
+  return Math.min(window.innerWidth / bw, window.innerHeight / bh) || 1;
+}
+function vis(s: number, L: HudLayout) { return s * fitOf(L); }
+const WIDGET_SCALE = /^(map|ring|obj|clock|feed|banner|prompt|menu|hot)\.s$/;
+
+/** old saves stored an edge in pixels or percent. Map and ring are now anchored on their center, and scale follows the window. */
 function ensureRel(L: HudLayout): HudLayout {
-  if (L.rel === 1) return L;
+  if (L.rel === 2 && L.basisW && L.basisH) return L;
   const w = Math.max(1, window.innerWidth), h = Math.max(1, window.innerHeight);
-  const box = (p: { x: number; y: number; s: number }): { x: number; y: number; s: number } => ({ x: pctOf(p.x, w), y: pctOf(p.y, h), s: p.s });
-  L.map = box(L.map);
-  L.ring = box(L.ring);
-  const fromTop = h - L.obj.y;
-  const topPx = fromTop < h * 0.55 ? 12 : Math.max(0, fromTop - (document.getElementById('h-obj')?.offsetHeight || 140));
-  L.obj = { x: pctOf(L.obj.x, w), y: pctOf(topPx, h), s: L.obj.s };
-  L.clock = box(L.clock);
-  L.feed = box(L.feed);
-  L.banner = box(L.banner);
-  L.prompt = box(L.prompt);
-  L.menu = box(L.menu);
-  L.hot = box(L.hot);
-  L.rel = 1;
+  if (L.rel !== 1 && L.rel !== 2) {
+    L.map = { x: pctOf(L.map.x + 84, w), y: pctOf(L.map.y + 84, h), s: L.map.s };
+    L.ring = { x: pctOf(L.ring.x + 150, w), y: pctOf(L.ring.y + 150, h), s: L.ring.s };
+    const fromTop = h - L.obj.y;
+    const topPx = fromTop < h * 0.55 ? 12 : Math.max(0, fromTop - (document.getElementById('h-obj')?.offsetHeight || 140));
+    L.obj = { x: pctOf(L.obj.x, w), y: pctOf(topPx, h), s: L.obj.s };
+    const box = (p: { x: number; y: number; s: number }) => ({ x: pctOf(p.x, w), y: pctOf(p.y, h), s: p.s });
+    L.clock = box(L.clock);
+    L.feed = box(L.feed);
+    L.banner = box(L.banner);
+    L.prompt = box(L.prompt);
+    L.menu = box(L.menu);
+    L.hot = box(L.hot);
+  } else if (L.rel === 1) {
+    L.map = { ...L.map, x: pctOf(L.map.x / 100 * w + 84, w), y: pctOf(L.map.y / 100 * h + 84, h) };
+    L.ring = { ...L.ring, x: pctOf(L.ring.x / 100 * w + 150, w), y: pctOf(L.ring.y / 100 * h + 150, h) };
+  }
+  if (!L.basisW || !L.basisH) { L.basisW = w; L.basisH = h; }
+  L.rel = 2;
   return L;
 }
 
@@ -51,15 +65,17 @@ function readKey(L: HudLayout, key: string): number {
   const [a, b, c] = key.split('.');
   if (a === 'bars') return (L.bars[b as HudBarId] as unknown as Record<string, number>)[c];
   if (a === 'hint') return L.hint[b as 'x' | 'y'];
-  return (L[a as 'map'] as unknown as Record<string, number>)[b];
+  const v = (L[a as 'map'] as unknown as Record<string, number>)[b];
+  return WIDGET_SCALE.test(key) ? vis(v, L) : v;
 }
 
 function writeKey(L: HudLayout, key: string, v: number) {
   if (key === 'zoom') { L.zoom = v; return; }
   const [a, b, c] = key.split('.');
+  const stored = WIDGET_SCALE.test(key) ? v / fitOf(L) : v;
   if (a === 'bars') (L.bars[b as HudBarId] as unknown as Record<string, number>)[c] = v;
   else if (a === 'hint') L.hint[b as 'x' | 'y'] = v;
-  else (L[a as 'map'] as unknown as Record<string, number>)[b] = v;
+  else (L[a as 'map'] as unknown as Record<string, number>)[b] = stored;
 }
 
 function placeBars(L: HudLayout) {
@@ -78,13 +94,15 @@ function placeBars(L: HudLayout) {
 /** puts the saved (or default) layout on the minimap, the arcs and the objectives */
 export function applyHudLayout(src?: HudLayout | null) {
   const L = src ? ensureRel(src) : shown();
+  watchResize();
   const map = document.querySelector<HTMLElement>('.minimap');
   if (map) {
     map.style.left = L.map.x + '%';
     map.style.bottom = L.map.y + '%';
+    map.style.right = 'auto';
     map.style.top = 'auto';
-    map.style.transform = `scale(${L.map.s})`;
     map.style.transformOrigin = 'center center';
+    map.style.transform = `translate(-50%, 50%) scale(${vis(L.map.s, L)})`;
     const hint = map.querySelector<HTMLElement>('.mm-hint');
     if (hint) { hint.style.left = L.hint.x + 'px'; hint.style.top = L.hint.y + 'px'; }
   }
@@ -92,11 +110,12 @@ export function applyHudLayout(src?: HudLayout | null) {
   if (ring) {
     ring.style.left = L.ring.x + '%';
     ring.style.bottom = L.ring.y + '%';
+    ring.style.right = 'auto';
     ring.style.top = 'auto';
     ring.style.width = '300px';
     ring.style.height = '300px';
-    ring.style.transform = `scale(${L.ring.s})`;
     ring.style.transformOrigin = 'center center';
+    ring.style.transform = `translate(-50%, 50%) scale(${vis(L.ring.s, L)})`;
   }
   const obj = document.getElementById('h-obj');
   if (obj) {
@@ -104,25 +123,25 @@ export function applyHudLayout(src?: HudLayout | null) {
     obj.style.top = L.obj.y + '%';
     obj.style.bottom = 'auto';
     obj.style.right = 'auto';
-    obj.style.transform = `scale(${L.obj.s})`;
+    obj.style.transform = `scale(${vis(L.obj.s, L)})`;
     obj.style.transformOrigin = 'left top';
   }
   placeBars(L);
   const feed = document.getElementById('h-feed');
   const ui = document.getElementById('ui');
   if (feed && ui && feed.parentElement !== ui) ui.appendChild(feed);
-  placeEdge(document.querySelector<HTMLElement>('.hud-tr'), L.clock, 'tr');
-  placeEdge(feed, L.feed, 'tr');
-  placeEdge(document.getElementById('h-blizzard'), L.banner, 'tc');
-  placeEdge(document.getElementById('h-prompt'), L.prompt, 'bc');
-  placeEdge(document.querySelector<HTMLElement>('#ui > .btns'), L.menu, 'br');
-  placeEdge(document.getElementById('h-hot'), L.hot, 'br');
+  placeEdge(document.querySelector<HTMLElement>('.hud-tr'), L.clock, 'tr', L);
+  placeEdge(feed, L.feed, 'tr', L);
+  placeEdge(document.getElementById('h-blizzard'), L.banner, 'tc', L);
+  placeEdge(document.getElementById('h-prompt'), L.prompt, 'bc', L);
+  placeEdge(document.querySelector<HTMLElement>('#ui > .btns'), L.menu, 'br', L);
+  placeEdge(document.getElementById('h-hot'), L.hot, 'br', L);
 }
 
 type Edge = 'tr' | 'br' | 'tc' | 'bc';
-function placeEdge(el: HTMLElement | null, p: { x: number; y: number; s: number }, edge: Edge) {
+function placeEdge(el: HTMLElement | null, p: { x: number; y: number; s: number }, edge: Edge, L: HudLayout) {
   if (!el) return;
-  const sc = `scale(${p.s})`;
+  const sc = `scale(${vis(p.s, L)})`;
   if (edge === 'tr') {
     el.style.right = p.x + '%'; el.style.top = p.y + '%'; el.style.left = 'auto'; el.style.bottom = 'auto';
     el.style.transform = sc; el.style.transformOrigin = 'top right';
@@ -138,6 +157,12 @@ function placeEdge(el: HTMLElement | null, p: { x: number; y: number; s: number 
   }
 }
 
+let resizeOn = false;
+function watchResize() {
+  if (resizeOn) return;
+  resizeOn = true;
+  window.addEventListener('resize', () => { applyHudLayout(); syncInputs(); });
+}
 let panel: HTMLElement | null = null;
 let onChange: () => void = () => {};
 let filling = false;
@@ -165,68 +190,68 @@ export function mountHudEditor(host: HTMLElement, changed: () => void) {
   onChange = changed;
   const bars = HUD_BARS.map((id) => block(BAR_NAME[id], false, `
     <div class="dz-help">La barra e, sotto, solo la sua icona.</div>
-    ${row('Barra X', `bars.${id}.x`, -180, 180, 1)}
-    ${row('Barra Y', `bars.${id}.y`, -180, 180, 1)}
+    ${row('Barra X', `bars.${id}.x`, -180, 180, 0.1)}
+    ${row('Barra Y', `bars.${id}.y`, -180, 180, 0.1)}
     ${row('Scala barra', `bars.${id}.s`, 0.4, 2.2, 0.01)}
-    ${row('Icona X', `bars.${id}.ix`, -90, 90, 1)}
-    ${row('Icona Y', `bars.${id}.iy`, -90, 90, 1)}
+    ${row('Icona X', `bars.${id}.ix`, -90, 90, 0.1)}
+    ${row('Icona Y', `bars.${id}.iy`, -90, 90, 0.1)}
     ${row('Scala icona', `bars.${id}.is`, 0.4, 2.2, 0.01)}
   `)).join('');
   host.innerHTML = `
-    <div class="dz-help">Trascina sullo schermo. I numeri sono percentuali della finestra: se la rimpicciolisci, ogni pezzo resta nello stesso punto. Poi <b>Salva il mondo</b>.</div>
+    <div class="dz-help">Ogni posizione si muove al centesimo. Minimappa e barre sono agganciate dal centro e crescono insieme alla finestra, anche a schermo intero. Poi <b>Salva il mondo</b>.</div>
     ${block('Minimappa', true, `
-      ${row('X % da sinistra', 'map.x', -20, 100, 0.1)}
-      ${row('Y % dal basso', 'map.y', -20, 100, 0.1)}
+      ${row('X % centro', 'map.x', -20, 100, 0.01)}
+      ${row('Y % centro dal basso', 'map.y', -20, 100, 0.01)}
       ${row('Scala', 'map.s', 0.4, 2.2, 0.01)}
       ${row('Zoom interno', 'zoom', 0.4, 3.5, 0.01)}
-      <div class="dz-help">La scala cambia il cerchio. Lo zoom interno avvicina la valle dentro il cerchio: 1 è circa 62 metri.</div>
+      <div class="dz-help">La scala è quella che vedi ora: in una finestra più piccola o a schermo intero la mappa e le barre cambiano insieme e restano concentriche.</div>
     `)}
     ${block('Etichetta M - mappa', false, `
-      ${row('X nella mappa', 'hint.x', -40, 280, 1)}
-      ${row('Y nella mappa', 'hint.y', -40, 320, 1)}
+      ${row('X nella mappa', 'hint.x', -40, 280, 0.1)}
+      ${row('Y nella mappa', 'hint.y', -40, 320, 0.1)}
       <div class="dz-help">Resta attaccata alla minimappa e la segue.</div>
     `)}
     ${block('Anello delle barre', true, `
-      ${row('X % da sinistra', 'ring.x', -20, 100, 0.1)}
-      ${row('Y % dal basso', 'ring.y', -20, 100, 0.1)}
+      ${row('X % centro', 'ring.x', -20, 100, 0.01)}
+      ${row('Y % centro dal basso', 'ring.y', -20, 100, 0.01)}
       ${row('Scala anello', 'ring.s', 0.4, 2.2, 0.01)}
-      <div class="dz-help">Posizione e scala di tutte le barre insieme, separate dalla mappa.</div>
+      <div class="dz-help">Stessi numeri della minimappa = centrate. Il passo è 0.01.</div>
     `)}
     ${bars}
     ${block('Obiettivi SOPRAVVIVENZA', true, `
-      ${row('X % da sinistra', 'obj.x', -20, 100, 0.1)}
-      ${row('Y % dall\'alto', 'obj.y', -10, 90, 0.1)}
+      ${row('X % da sinistra', 'obj.x', -20, 100, 0.01)}
+      ${row('Y % dall\'alto', 'obj.y', -10, 90, 0.01)}
       ${row('Scala', 'obj.s', 0.4, 2.2, 0.01)}
       <div class="dz-help">Agganciata in alto a sinistra. Se gli obiettivi aumentano, la lista scende e la scritta SOPRAVVIVENZA resta ferma.</div>
     `)}
     ${block('Meteo e orologio', false, `
-      ${row('X % da destra', 'clock.x', -10, 80, 0.1)}
-      ${row('Y % dall\'alto', 'clock.y', -10, 80, 0.1)}
+      ${row('X % da destra', 'clock.x', -10, 80, 0.01)}
+      ${row('Y % dall\'alto', 'clock.y', -10, 80, 0.01)}
       ${row('Scala', 'clock.s', 0.4, 2.2, 0.01)}
     `)}
     ${block('Messaggi', false, `
-      ${row('X % da destra', 'feed.x', -10, 80, 0.1)}
-      ${row('Y % dall\'alto', 'feed.y', -10, 80, 0.1)}
+      ${row('X % da destra', 'feed.x', -10, 80, 0.01)}
+      ${row('Y % dall\'alto', 'feed.y', -10, 80, 0.01)}
       ${row('Scala', 'feed.s', 0.4, 2.2, 0.01)}
     `)}
     ${block('Banner bufera', false, `
-      ${row('X % dal centro', 'banner.x', -50, 50, 0.1)}
-      ${row('Y % dall\'alto', 'banner.y', -10, 60, 0.1)}
+      ${row('X % dal centro', 'banner.x', -50, 50, 0.01)}
+      ${row('Y % dall\'alto', 'banner.y', -10, 60, 0.01)}
       ${row('Scala', 'banner.s', 0.4, 2.2, 0.01)}
     `)}
     ${block('Prompt azioni', false, `
-      ${row('X % dal centro', 'prompt.x', -50, 50, 0.1)}
-      ${row('Y % dal basso', 'prompt.y', -10, 80, 0.1)}
+      ${row('X % dal centro', 'prompt.x', -50, 50, 0.01)}
+      ${row('Y % dal basso', 'prompt.y', -10, 80, 0.01)}
       ${row('Scala', 'prompt.s', 0.4, 2.2, 0.01)}
     `)}
     ${block('Pulsanti Menu', false, `
-      ${row('X % da destra', 'menu.x', -10, 80, 0.1)}
-      ${row('Y % dal basso', 'menu.y', -10, 80, 0.1)}
+      ${row('X % da destra', 'menu.x', -10, 80, 0.01)}
+      ${row('Y % dal basso', 'menu.y', -10, 80, 0.01)}
       ${row('Scala', 'menu.s', 0.4, 2.2, 0.01)}
     `)}
     ${block('Barra rapida', false, `
-      ${row('X % da destra', 'hot.x', -10, 80, 0.1)}
-      ${row('Y % dal basso', 'hot.y', -10, 80, 0.1)}
+      ${row('X % da destra', 'hot.x', -10, 80, 0.01)}
+      ${row('Y % dal basso', 'hot.y', -10, 80, 0.01)}
       ${row('Scala', 'hot.s', 0.4, 2.2, 0.01)}
     `)}
     <div class="dz-btns"><button id="dz-hudreset" class="warn" type="button">Ripristina interfaccia</button></div>
@@ -314,14 +339,15 @@ function installDrag() {
     const L = live();
     const edge = (k: DragKind) => k === 'clock' || k === 'feed' ? 'tr' : k === 'menu' || k === 'hot' ? 'br' : k === 'banner' ? 'tc' : k === 'prompt' ? 'bc' : '';
     const ed = edge(drag.kind);
-    const lim = (v: number, a: number, b: number) => clamp(Math.round(v * 10) / 10, a, b);
+    const lim = (v: number, a: number, b: number) => clamp(Math.round(v * 100) / 100, a, b);
+    const tenth = (v: number) => Math.round(v * 10) / 10;
     if (drag.kind === 'map') { L.map.x = lim(drag.ox + dxp, -20, 100); L.map.y = lim(drag.oy - dyp, -20, 100); }
     else if (drag.kind === 'ring') { L.ring.x = lim(drag.ox + dxp, -20, 100); L.ring.y = lim(drag.oy - dyp, -20, 100); }
     else if (drag.kind === 'obj') { L.obj.x = lim(drag.ox + dxp, -20, 100); L.obj.y = lim(drag.oy + dyp, -10, 90); }
     else if (drag.kind === 'hint') {
-      const k = 1 / Math.max(0.35, L.map.s);
-      L.hint.x = clamp(Math.round(drag.ox + dx * k), -40, 280);
-      L.hint.y = clamp(Math.round(drag.oy + dy * k), -40, 320);
+      const k = 1 / Math.max(0.35, vis(L.map.s, L));
+      L.hint.x = clamp(tenth(drag.ox + dx * k), -40, 280);
+      L.hint.y = clamp(tenth(drag.oy + dy * k), -40, 320);
     } else if (ed && (drag.kind === 'clock' || drag.kind === 'feed' || drag.kind === 'banner' || drag.kind === 'prompt' || drag.kind === 'menu' || drag.kind === 'hot')) {
       const b = L[drag.kind];
       if (ed === 'tr') { b.x = lim(drag.ox - dxp, -10, 80); b.y = lim(drag.oy + dyp, -10, 80); }
@@ -330,9 +356,9 @@ function installDrag() {
       else { b.x = lim(drag.ox + dxp, -50, 50); b.y = lim(drag.oy - dyp, -10, 80); }
     } else if (drag.id) {
       const b = L.bars[drag.id];
-      const k = 1 / Math.max(0.35, L.ring.s * (drag.kind === 'icon' ? b.s : 1));
-      if (drag.kind === 'icon') { b.ix = clamp(Math.round(drag.ox + dx * k), -90, 90); b.iy = clamp(Math.round(drag.oy + dy * k), -90, 90); }
-      else { b.x = clamp(Math.round(drag.ox + dx * k), -180, 180); b.y = clamp(Math.round(drag.oy + dy * k), -180, 180); }
+      const k = 1 / Math.max(0.35, vis(L.ring.s, L) * (drag.kind === 'icon' ? b.s : 1));
+      if (drag.kind === 'icon') { b.ix = clamp(tenth(drag.ox + dx * k), -90, 90); b.iy = clamp(tenth(drag.oy + dy * k), -90, 90); }
+      else { b.x = clamp(tenth(drag.ox + dx * k), -180, 180); b.y = clamp(tenth(drag.oy + dy * k), -180, 180); }
     }
     applyHudLayout();
     syncInputs();
