@@ -839,7 +839,7 @@ export function toggle(force?: boolean) {
   dbg.on = on;
   setGateEditor(on);
   setShelterEditor(on);
-  setNavEditor(on);
+  setNavEditor(on && mainTab === 'nav');
   showHelpers(on);
   document.body.classList.toggle('dbg-on', on);
   root.style.display = on ? 'flex' : 'none';
@@ -2753,6 +2753,7 @@ function buildUI() {
       if (mainTab === 'roads' || mainTab === 'sculpt' || mainTab === 'grass' || mainTab === 'nav' || mainTab === 'light' || mainTab === 'fx' || mainTab === 'save' || mainTab === 'camera') select(null);
     }
     if (mainTab !== 'roads' && mainTab !== 'sculpt' && mainTab !== 'grass' && mainTab !== 'nav' && cursor) cursor.visible = false;
+    setNavEditor(dbg.on && mainTab === 'nav');
     if (mainTab === 'nav') refreshNavStat();
   }));
   // map
