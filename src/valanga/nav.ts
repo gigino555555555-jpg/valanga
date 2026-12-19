@@ -643,51 +643,6 @@ export function navFlowAt(kind: NavKind, x: number, z: number) {
   return flowSample(kind, x, z);
 }
 
-/** true when this point sits in a cell the kind is not allowed to enter */
-export function navForbiddenAt(kind: NavKind, x: number, z: number) {
-  if (nzCount === 0 || !flowBuilt) return false;
-  return (mask[indexAt(x, z)] & bitOf(kind)) !== 0;
-}
-
-/**
- * Mouths of a forbidden pocket the player is standing in.
- * Allowed cells that touch a forbidden cell closer to the player. No teleport: the AI walks here.
- */
-export function navMouths(px: number, pz: number, rad = 22): { x: number; z: number }[] {
-  if (!navForbiddenAt('raider', px, pz)) return [];
-  const span = WORLD * 2 || 1;
-  const cell = span / NAV;
-  const bit = bitOf('raider');
-  const ix = Math.floor(((px + WORLD) / span) * NAV);
-  const iz = Math.floor(((pz + WORLD) / span) * NAV);
-  const n = Math.ceil(rad / cell);
-  const raw: { x: number; z: number; d: number }[] = [];
-  for (let dz = -n; dz <= n; dz++) for (let dx = -n; dx <= n; dx++) {
-    const cx = ix + dx, cz = iz + dz;
-    if (cx < 1 || cz < 1 || cx >= NAV - 1 || cz >= NAV - 1) continue;
-    if (mask[cz * NAV + cx] & bit) continue;
-    let mouth = false;
-    const dirs: [number, number][] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-    const mx = -WORLD + (cx + 0.5) * cell, mz = -WORLD + (cz + 0.5) * cell;
-    const md = Math.hypot(mx - px, mz - pz);
-    if (md > rad) continue;
-    for (const [ox, oz] of dirs) {
-      if (!(mask[(cz + oz) * NAV + (cx + ox)] & bit)) continue;
-      const nx = -WORLD + (cx + ox + 0.5) * cell, nz = -WORLD + (cz + oz + 0.5) * cell;
-      if (Math.hypot(nx - px, nz - pz) + 0.15 < md) mouth = true;
-    }
-    if (mouth) raw.push({ x: mx, z: mz, d: md });
-  }
-  raw.sort((a, b) => a.d - b.d);
-  const kept: { x: number; z: number }[] = [];
-  for (const p of raw) {
-    if (kept.some((k) => Math.hypot(k.x - p.x, k.z - p.z) < 2.4)) continue;
-    kept.push({ x: p.x, z: p.z });
-    if (kept.length >= 8) break;
-  }
-  return kept;
-}
-
 /**
  * direct: the straight line stays out of forbidden cells.
  * detour: follow the flow (x,z is a point 4 m along it).

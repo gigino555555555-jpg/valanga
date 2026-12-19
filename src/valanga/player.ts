@@ -11,7 +11,6 @@ import { ITEMS, RECIPES, carrySize } from './items';
 import { felled, buildings, setCutaway, treeAssets } from './world';
 import { pickups, removePickup, logs, spawnLog, containers, fires, spawnFire, shelters, spawnShelter, snares, spawnSnare, spawnPickup } from './entities';
 import { animals, damageAnimal, ACFG, raiders, damageRaider, alertRaiders, breath, spawnWolfPack, rollZone, lineClear } from './actors';
-import { tickPlayerCover, trunkHit, coverAt } from './cover';
 import { faunaSuspended, blizzardLocksWeather } from './blizzard';
 import { bloodDrop } from './blood';
 import { floorAt } from './terrain';
@@ -1661,7 +1660,6 @@ function shoot(target) {
 		a: .35,
 		drag: 2
 	});
-	if (target && !("type" in target) && trunkHit(P.pos.x, P.pos.z, target.pos.x, target.pos.z)) target = null;
 	if (target) {
 		const head = Math.random() < (P.speed < .25 ? .35 : .3);
 		const max = "type" in target ? ACFG[target.type].hp : target.maxHp || 90;
@@ -1787,11 +1785,6 @@ function stepBolts(dt) {
 		b.v.y -= 11 * dt;
 		const x0 = b.obj.position.x, y0 = b.obj.position.y, z0 = b.obj.position.z;
 		const x1 = x0 + b.v.x * dt, y1 = y0 + b.v.y * dt, z1 = z0 + b.v.z * dt;
-		const wood = trunkHit(x0, z0, x1, z1);
-		if (wood) {
-			stickBolt(b, wood.x, (y0 + y1) * .5, wood.z);
-			continue;
-		}
 		let hit = null, hy = 1.2, hr = 0.7, hd = 1e9;
 		const test = (o, y, rad) => {
 			if (!o || o.dead) return;
@@ -1908,7 +1901,6 @@ export function updatePlayer(dt) {
 	const st = G.stats;
 	P.anim.update(dt);
 	followGear(dt);
-	if (P.obj && !P.inCar && !P.dead) tickPlayerCover(P.obj, P.pos.x, P.pos.y, P.pos.z, !!P.aiming, (P.speed || 0) > .2, dt);
 	updateFalling(dt);
 	if (P.dead) {
 		P.obj.position.copy(P.pos);
@@ -2254,18 +2246,6 @@ export function updatePlayer(dt) {
 	}
 	// ---- actions ----
 	P.prompt3 = "";
-	P.promptF = "";
-	let stealth = null;
-	if (!P.inCar && !P.dead && G.inv.count("axe")) {
-		let bd = 2.1;
-		for (const r of raiders) {
-			if (r.dead || r.alert === 2) continue;
-			const d = Math.hypot(r.pos.x - P.pos.x, r.pos.z - P.pos.z);
-			if (d < bd) { bd = d; stealth = r; }
-		}
-		if (stealth) P.promptF = "Uccisione furtiva";
-	}
-	if (uiBlock || shackPlacing() || firePlacing() || climbMode() === "ragdoll") take("stealth");
 	if (shackPlacing()) {
 		P.prompt = "";
 		P.prompt2 = updateShackPlace(dt);
@@ -2329,19 +2309,7 @@ export function updatePlayer(dt) {
 		P.prompt = act ? act.label : "";
 		P.prompt2 = "";
 		take("build");
-		const stealthPress = take("stealth");
-		if (stealthPress && stealth && P.lock <= .05) {
-			take("interact");
-			const back = G.held;
-			P.heading = Math.atan2(stealth.pos.x - P.pos.x, stealth.pos.z - P.pos.z);
-			P.obj.rotation.y = P.heading;
-			setHeld("axe");
-			if (P.anim?.acts?.Axe) P.anim.oneShot("Axe", .08, 1.15);
-			else if (P.anim) P.anim.oneShot("Attack", .08, 1.15);
-			damageRaider(stealth, (stealth.maxHp || 90) * 3, "head");
-			setHeld(back);
-			P.lock = .45;
-		} else if (take("interact") && act && P.lock <= .05) act.run();
+		if (take("interact") && act && P.lock <= .05) act.run();
 		const leftNow = (inp.mouse.buttons & 1) !== 0;
 		if (leftNow && !P.leftWas && inp.mouse.right && !document.body.classList.contains("dbg-on")) press("attack");
 		P.leftWas = leftNow;
@@ -2538,7 +2506,7 @@ function bodyLayer(dt) {
 		P.model.rotation.y = face ? bowFaceYaw(face) : 0;
 	}
 	const canvas = G.renderer?.domElement;
-	if (canvas) canvas.style.cursor = P.aiming && (G.held === "rifle" || G.held === "bow" || (G.held === "axe" && coverAt(P.pos.x, P.pos.y, P.pos.z))) ? "crosshair" : "";
+	if (canvas) canvas.style.cursor = P.aiming && (G.held === "rifle" || G.held === "bow") ? "crosshair" : "";
 	// breathing heave when tired and standing
 	if (fat > .2 && s < .5) {
 		_ax.set(Math.cos(h), 0, -Math.sin(h));

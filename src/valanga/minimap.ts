@@ -9,8 +9,6 @@ import { heightAt, onRiver, POI, PLAY, HUTS, roadAt, waterDepth } from './terrai
 import { trees, buildings, pathDist } from './world';
 import { fires } from './entities';
 import { car } from './vehicle';
-import { raiders } from './actors';
-import { visionReach } from './cover';
 
 let EXT = 300, SZ = 768, MPP = (EXT * 2) / SZ; // world metres per map pixel (set from the valley size)
 let world: HTMLCanvasElement;
@@ -93,31 +91,6 @@ function drawIcons(ctx: CanvasRenderingContext2D, cx: number, cy: number, s: num
   });
   for (const f of fires) if (f.fuel > 0) put(f.pos.x, f.pos.z, (x, y) => { ctx.fillStyle = '#ffa040'; ctx.beginPath(); ctx.arc(x, y, 3.5, 0, 7); ctx.fill(); });
   put(car.pos.x, car.pos.z, (x, y) => { ctx.font = labels ? '16px sans-serif' : '12px sans-serif'; ctx.fillText('🚙', x, y); });
-}
-function drawCones(ctx: CanvasRenderingContext2D, cx: number, cy: number, s: number, px: number, pz: number, rad: number) {
-  const half = 34 * Math.PI / 180;
-  for (const r of raiders) {
-    if (!r || r.dead) continue;
-    const [sx, sy] = toScreen(r.pos.x - px, r.pos.z - pz, s);
-    if (sx * sx + sy * sy > (rad + 8) * (rad + 8)) continue;
-    const alert = r.alert === 2 ? 'rgba(214,42,36,0.38)' : r.alert === 1 ? 'rgba(230,190,40,0.34)' : 'rgba(70,190,150,0.30)';
-    ctx.beginPath();
-    ctx.moveTo(cx + sx, cy + sy);
-    const steps = 7;
-    for (let i = 0; i <= steps; i++) {
-      const ang = -half + (half * 2 * i) / steps;
-      const p = visionReach(r.pos.x, r.pos.z, r.heading, ang);
-      const [ex, ey] = toScreen(p.x - px, p.z - pz, s);
-      ctx.lineTo(cx + ex, cy + ey);
-    }
-    ctx.closePath();
-    ctx.fillStyle = alert;
-    ctx.fill();
-    ctx.fillStyle = '#e23b3b';
-    ctx.beginPath();
-    ctx.arc(cx + sx, cy + sy, 3.2, 0, Math.PI * 2);
-    ctx.fill();
-  }
 }
 function arrow(ctx: CanvasRenderingContext2D, x: number, y: number, h: number, size: number) {
   const [fx, fy] = toScreen(Math.sin(h), Math.cos(h), 1);
@@ -277,7 +250,6 @@ export function updateMinimap(px: number, pz: number, heading: number, show: boo
     mctx.fillStyle = '#9aa6b2'; mctx.fillRect(0, 0, W, W);
     drawMap(mctx, c, c, s, px, pz);
     drawIcons(mctx, c, c, s, px, pz, rad - 6, false);
-    drawCones(mctx, c, c, s, px, pz, rad - 6);
     markObjective(mctx, c, c, s, px, pz, rad - 6);
     mctx.restore();
     arrow(mctx, c, c, heading, 9);

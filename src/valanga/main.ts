@@ -23,7 +23,6 @@ import { updateRope } from './rope';
 import { initWalls } from './rockwall';
 import { initGates } from './gate';
 import { initShelters, updateShelters, shelterZoomNow, shelterProtects, shelterCovers } from './shelter';
-import { initCovers } from './cover';
 import { updateBlizzard, resetBlizzard, blizzardBed, blizzardVeil } from './blizzard';
 import { initCaves } from './caves';
 import { initEditor, updateEditor, dbg, initTreeEdit, applyLevelTrees, setCamTargetRef, restoreCopiedSites } from './editor';
@@ -156,7 +155,6 @@ async function boot() {
   initWalls(scene);
   initGates(scene);
   initShelters(scene);
-  initCovers(scene);
   initShack(scene);
   initCaves(scene);
   initWater(scene);

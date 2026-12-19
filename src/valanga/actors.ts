@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { G, notify } from './state';
 import { heightAt, POI, PLAY, MAPK, normalAt, snowThick, waterDepth } from './terrain';
-import { navMaskOn, navSpawnRank, navOffCamera, navLineBlocked, navFlowAt, navChase, navMayChase, navShoreDir, navRedStuck, navForbiddenAt, NAV_FAR } from './nav';
+import { navMaskOn, navSpawnRank, navOffCamera, navLineBlocked, navFlowAt, navChase, navMayChase, navShoreDir, navRedStuck, NAV_FAR } from './nav';
 import { agentSteer, settleAgentY, getWalkableSurfaceY, matchIdleClip, pinIdleFrame } from './steer';
 import { applyFit, dominantClip, ENEMY_AXE_ANIMS, ENEMY_RIFLE_ANIMS, hasGrip } from './gear';
 import { spawnChar, gltfs, clips, Anim, findBone, makeRifleMesh, makeAxeMesh } from './models';
@@ -15,7 +15,6 @@ import { spots } from './world';
 import { stamp, tossClumps } from './snowlayer';
 import { buildWolf, armWolf, stepWolf, directPack, noteWolfDeath, noteWolfHit, dropWolf } from './wolf';
 import { faunaSuspended } from './blizzard';
-import { trunkBlocks, inVision, nearestSpot, refreshSpot, treePeek, spotBand, raidMouths, nearestHide, pushOffTrunks, applyCoverPose } from './cover';
 const R = mulberry32(31);
 export const ACFG: Record<string, any> = {
 	rabbit: {
@@ -826,22 +825,7 @@ export function spawnRaider(x, z, o = {}) {
 		aim: 0,
 		deadT: 0,
 		weaponObj,
-		tag: '' as string,
-		heals: 2,
-		healT: 0,
-		alert: 0,
-		seeker: Math.random() < .15,
-		mad: (weapon === 'axe') && Math.random() < .2,
-		coverPose: null as string | null,
-		spotCool: 0,
-		spotKind: '',
-		spotTree: -1,
-		spotZone: null,
-		peekOut: false,
-		peekT: 1,
-		peekSide: 1,
-		aimNeed: 0,
-		seekPt: null as { x: number; z: number } | null
+		tag: '' as string
 	};
 	raiders.push(r);
 	return r;
@@ -883,7 +867,6 @@ export function damageRaider(r, dmg, zone) {
 		r.bleed += 1.2;
 	}
 	r.hp -= dmg;
-	r.healT = 0;
 	r.barT = G.t;
 	bloodPuff(r.pos.x, r.pos.y + 1.2, r.pos.z);
 	if (zone) for (let k = 0; k < 4; k++) bloodDrop(r.pos.x + (Math.random() - .5) * 1.2, r.pos.z + (Math.random() - .5) * 1.2, .08 + Math.random() * .1);
@@ -930,7 +913,7 @@ function fireAt(r, player, dist) {
 	const mx = r.pos.x + fx * .9, mz = r.pos.z + fz * .9, my = r.pos.y + 1.4;
 	sfx.shot();
 	if (dist < 25) G.shake = Math.max(G.shake, .25);
-	r.anim.oneShot("Shoot", .05, 1);
+	r.anim.oneShot("Shoot", .05, 1.2);
 	for (let i = 0; i < 8; i++) G.add.emit({
 		x: mx,
 		y: my,
@@ -992,148 +975,8 @@ function fireAt(r, player, dist) {
 		return;
 	}
 	const zone = rollZone(Math.max(0, p - .3));
-	if (trunkBlocks(r.pos.x, r.pos.z, player.pos.x, player.pos.z)) return;
 	if (player.wound) player.wound(zone === "head" ? 95 : zone === "body" ? 42 : 16, zone === "head" ? 3 : zone === "body" ? 1.1 : .35, "Colpito da un fucile", zone);
 	else player.hurt(zone === "head" ? 95 : 40, "Colpito da un fucile");
-}
-function meleeSwing(r, player) {
-	if (r.cool > 0 || player.inCar) return;
-	const w = r.weapon;
-	r.cool = w === "axe" ? 1.6 : w === "none" ? 1.1 : 1.5;
-	r.anim.oneShot("Attack", .1, w === "none" ? 1.5 : 1.2);
-	setTimeout(() => {
-		if (r.dead || Math.hypot(player.pos.x - r.pos.x, player.pos.z - r.pos.z) > 2.3) return;
-		if (w === "axe") {
-			if (player.wound) player.wound(24, Math.random() < .6 ? .45 : 0, "Ucciso da un predone con l'ascia");
-			else player.hurt(24, "Ucciso dai predoni");
-		} else player.hurt(w === "none" ? 7 : 12, "Ucciso dai predoni");
-	}, 420);
-}
-function gunClock(r, player, dist, dt, lo, hi) {
-	if (r.anim.busy()) return;
-	if (r.aim < 0) { r.aim += dt; return; }
-	r.aim += dt;
-	if (!r.aimNeed) r.aimNeed = lo + R() * (hi - lo);
-	if (r.aim > r.aimNeed) {
-		fireAt(r, player, dist);
-		r.aim = -.63;
-		r.aimNeed = lo + R() * (hi - lo);
-	}
-}
-function holdSpot(r, player) {
-	if (r.spotTree >= 0) {
-		const live = refreshSpot('tree', r.spotTree, null, player.pos.x, player.pos.z);
-		if (!live) { r.spotKind = ''; r.spotTree = -1; r.spotZone = null; }
-	}
-	if ((r.spotCool ?? 0) > 0 && r.spotKind) { r.spotCool -= 0; return; }
-	const skip = R() < .35 ? r.spotTree : -1;
-	const s = nearestSpot(r.pos.x, r.pos.z, player.pos.x, player.pos.z, skip);
-	r.spotCool = .35;
-	if (!s) { r.spotKind = ''; return; }
-	r.spotKind = s.kind;
-	r.spotTree = s.tree ?? -1;
-	r.spotZone = s.zone ?? null;
-}
-function spotNow(r, player) {
-	if (!r.spotKind) return null;
-	return refreshSpot(r.spotKind, r.spotTree, r.spotZone, player.pos.x, player.pos.z);
-}
-/** where this raider should go this frame. null keeps the old chase. */
-function directRaider(r, player, dist, dx, dz, dt) {
-	const danger = G.held === 'rifle' || G.held === 'bow';
-	if (faunaSuspended()) {
-		const h = nearestHide(r.pos.x, r.pos.z);
-		const d = Math.hypot(h.x - r.pos.x, h.z - r.pos.z);
-		return { tx: h.x, tz: h.z, want: d < 1.5 ? 0 : 4.2, pose: null };
-	}
-	if (navForbiddenAt('raider', player.pos.x, player.pos.z)) {
-		const mouths = raidMouths(player.pos.x, player.pos.z, G.t);
-		const m = mouths.length ? mouths[Math.abs(Math.floor(r.home.x * 3 + r.home.z)) % mouths.length] : { x: r.home.x, z: r.home.z };
-		const d = Math.hypot(m.x - r.pos.x, m.z - r.pos.z);
-		const los = !trunkBlocks(r.pos.x, r.pos.z, player.pos.x, player.pos.z) && lineClear(r.pos.x, r.pos.z, player.pos.x, player.pos.z);
-		if (r.weapon === 'rifle' && r.ammo > 0 && d < 1.6 && los && dist < 28) gunClock(r, player, dist, dt, .45, .75);
-		return { tx: m.x, tz: m.z, want: d > 1.15 ? 3.3 : 0, pose: null };
-	}
-	if (r.state !== 'chase') {
-		if (r.seeker && r.state === 'patrol') {
-			if (!r.seekPt || Math.hypot(r.seekPt.x - r.pos.x, r.seekPt.z - r.pos.z) < 1.3) {
-				const a = R() * 6.28, rad = 10 + R() * 12;
-				let x = r.home.x + Math.cos(a) * rad, z = r.home.z + Math.sin(a) * rad;
-				if (navForbiddenAt('raider', x, z)) { x = r.home.x; z = r.home.z; }
-				r.seekPt = { x, z };
-			}
-			return { tx: r.seekPt.x, tz: r.seekPt.z, want: 1.35, pose: null };
-		}
-		return null;
-	}
-	const wounded = r.hp < r.maxHp * .92;
-	const hidden = trunkBlocks(r.pos.x, r.pos.z, player.pos.x, player.pos.z) || !lineClear(r.pos.x, r.pos.z, player.pos.x, player.pos.z);
-	if (r.heals > 0 && wounded && hidden && dist > 3) {
-		if (r.healT <= 0) r.healT = 2.5;
-		r.healT -= dt;
-		if (r.healT <= 0) {
-			r.hp = Math.min(r.maxHp, r.hp + r.maxHp * .35);
-			r.heals--;
-			r.healT = 0;
-		}
-		return { tx: r.pos.x, tz: r.pos.z, want: 0, pose: r.spotKind === 'zone' ? 'crouch' : null };
-	}
-	r.healT = 0;
-	if (r.heals <= 0 && r.hp < r.maxHp * .3) {
-		return { tx: r.pos.x - dx, tz: r.pos.z - dz, want: 4.4, pose: null };
-	}
-	const useCover = (r.weapon === 'axe' && danger && !r.mad) || (r.weapon === 'rifle' && r.ammo > 0 && danger);
-	if (r.weapon === 'axe' && danger && r.mad) {
-		const side = Math.sin(G.t * 1.3 + r.home.x) > 0 ? 1 : -1;
-		const tx = dist <= 2.2 ? player.pos.x + (-dz / (dist || 1)) * side * 1.3 : player.pos.x;
-		const tz = dist <= 2.2 ? player.pos.z + (dx / (dist || 1)) * side * 1.3 : player.pos.z;
-		if (dist <= 2.2) meleeSwing(r, player);
-		return { tx, tz, want: dist > 2.2 ? 4.6 : 1.25, pose: null };
-	}
-	if (r.weapon === 'rifle' && r.ammo > 0 && !danger) {
-		let tx = player.pos.x, tz = player.pos.z, want = 0;
-		if (dist < 9) { want = 3.4; tx = r.pos.x - dx; tz = r.pos.z - dz; }
-		else if (dist > 16) want = 3.1;
-		else {
-			r.heading += angleDiff(r.heading, Math.atan2(dx, dz)) * Math.min(1, dt * 7);
-			const los = dist < 6 || (lineClear(r.pos.x, r.pos.z, player.pos.x, player.pos.z) && !trunkBlocks(r.pos.x, r.pos.z, player.pos.x, player.pos.z));
-			if (los) gunClock(r, player, dist, dt, .45, .75);
-		}
-		return { tx, tz, want, pose: null };
-	}
-	if (!useCover) return null;
-	r.spotCool = Math.max(0, (r.spotCool ?? 0) - dt);
-	if (r.spotCool <= 0 || !r.spotKind) holdSpot(r, player);
-	const spot = spotNow(r, player);
-	if (!spot) { r.spotKind = ''; return null; }
-	if (dist < 5 && r.weapon === 'rifle') {
-		return { tx: r.pos.x - dx, tz: r.pos.z - dz, want: 4.2, pose: null };
-	}
-	if (spot.kind === 'tree') {
-		r.peekT -= dt;
-		if (r.peekT <= 0) { r.peekOut = !r.peekOut; r.peekT = r.peekOut ? 1.15 : 1.5; r.peekSide = -r.peekSide || 1; }
-		const peek = r.peekOut ? treePeek(spot.tree, player.pos.x, player.pos.z, r.peekSide || 1) : null;
-		const dest = peek || spot;
-		const d = Math.hypot(dest.x - r.pos.x, dest.z - r.pos.z);
-		const los = lineClear(r.pos.x, r.pos.z, player.pos.x, player.pos.z) && !trunkBlocks(r.pos.x, r.pos.z, player.pos.x, player.pos.z);
-		if (r.weapon === 'rifle' && r.peekOut && d < .55 && los) gunClock(r, player, dist, dt, .35, .55);
-		if (r.weapon === 'axe' && dist <= 2.2) meleeSwing(r, player);
-		return { tx: dest.x, tz: dest.z, want: d > .45 ? (r.peekOut ? 1.35 : 4.2) : 0, pose: null };
-	}
-	const bands = [];
-	if (spot.zone?.leanL !== false) bands.push('L');
-	if (spot.zone?.leanR !== false) bands.push('R');
-	if (spot.zone?.rise !== false) bands.push('C');
-	if (!bands.length) bands.push('C');
-	const band = bands[Math.abs(Math.floor(G.t / 3.2 + r.home.x)) % bands.length];
-	const at = spotBand(spot, band);
-	const d = Math.hypot(at.x - r.pos.x, at.z - r.pos.z);
-	const settled = d < .5;
-	const los = lineClear(r.pos.x, r.pos.z, player.pos.x, player.pos.z) && !trunkBlocks(r.pos.x, r.pos.z, player.pos.x, player.pos.z);
-	if (r.weapon === 'rifle' && settled && los) gunClock(r, player, dist, dt, .4, .65);
-	if (r.weapon === 'axe' && dist <= 2.2) meleeSwing(r, player);
-	const pose = !settled ? 'crouch' : band === 'L' ? 'leanL' : band === 'R' ? 'leanR' : null;
-	return { tx: at.x, tz: at.z, want: settled ? 0 : 3.6, pose };
 }
 export function updateRaiders(dt, player) {
 	for (const r of raiders) {
@@ -1163,26 +1006,20 @@ export function updateRaiders(dt, player) {
 		const gun = r.weapon === "rifle" && r.ammo > 0;
 		const sight = gun ? 38 : 15;
 		if ((r.navCool ?? 0) > 0) r.navCool = Math.max(0, r.navCool - dt);
-		const shotBlocked = trunkBlocks(r.pos.x, r.pos.z, player.pos.x, player.pos.z);
-		const los = dist < 6 || (lineClear(r.pos.x, r.pos.z, player.pos.x, player.pos.z) && !shotBlocked);
-		const cone = inVision(r.pos.x, r.pos.z, r.heading, player.pos.x, player.pos.z);
-		if (r.state !== "chase") {
-			if (r.hostile && cone && los && !(player.inCar && !gun)) {
-				r.state = "chase";
-				r.timer = 15;
-				r.aim = -.2;
-				r.alert = 2;
-				sfx.shout();
-				notify(gun ? "Un predone col fucile ti ha visto!" : "Predoni! Ti hanno visto.", "bad");
-			} else r.alert = cone ? 1 : 0;
-		} else r.alert = 2;
-		const seesRaw = r.state === "chase" && r.hostile && dist < sight && los;
+		const seesRaw = r.hostile && dist < sight && (dist < 6 || lineClear(r.pos.x, r.pos.z, player.pos.x, player.pos.z));
 		const river = navLineBlocked("raider", r.pos.x, r.pos.z, player.pos.x, player.pos.z);
 		const flowR = river ? navFlowAt("raider", r.pos.x, r.pos.z) : null;
 		const impossible = !!river && (!flowR || flowR.dist >= NAV_FAR || (flowR.x === 0 && flowR.z === 0));
 		const sees = seesRaw && !impossible && (r.navCool ?? 0) <= 0;
 		let want = 0, tx = r.home.x, tz = r.home.z, navPress = false;
 		if (r.state === "idle") {
+			if (sees && !(player.inCar && !gun)) {
+				r.state = "chase";
+				r.timer = 15;
+				r.aim = -1;
+				sfx.shout();
+				notify(gun ? "Un predone col fucile ti ha visto!" : "Predoni! Ti hanno visto.", "bad");
+			}
 			if (r.timer <= 0) {
 				r.state = "patrol";
 				r.timer = 4 + R() * 4;
@@ -1196,57 +1033,64 @@ export function updateRaiders(dt, player) {
 				r.state = "idle";
 				r.timer = 3 + R() * 3;
 			}
+			if (sees && !(player.inCar && !gun)) {
+				r.state = "chase";
+				r.timer = 15;
+				r.aim = -1;
+				sfx.shout();
+			}
 		} else if (r.state === "chase") {
 			if (impossible) {
 				r.navCool = 6;
 				r.state = "patrol";
 				r.timer = 4 + R() * 3;
 				r.aim = 0;
-				r.alert = 0;
-			} else if (sees) r.timer = 12;
+			} else {
+			tx = player.pos.x;
+			tz = player.pos.z;
+			if (gun) {
+				const clear = dist < 6 || lineClear(r.pos.x, r.pos.z, player.pos.x, player.pos.z);
+				if (dist > 30 || !clear) {
+					want = 4;
+					r.aim = 0;
+				} else if (dist < 7) {
+					want = 2.2;
+					tx = r.pos.x - dx;
+					tz = r.pos.z - dz;
+					r.aim = Math.max(0, r.aim - dt);
+				} else {
+					want = 0;
+					r.aim += dt;
+					r.heading += angleDiff(r.heading, Math.atan2(dx, dz)) * Math.min(1, dt * 7);
+					if (r.aim > 1.1 + R() * .8 && !r.anim.busy()) {
+						fireAt(r, player, dist);
+						r.aim = -1.6;
+					}
+				}
+				if (clear) r.timer = 15;
+			} else {
+				want = dist > 2 ? r.weapon === "axe" ? 4.6 : 4.3 : 0;
+				if (dist < 1.9 && r.cool <= 0 && !player.inCar) {
+					const w = r.weapon;
+					r.cool = w === "axe" ? 1.6 : w === "none" ? 1.1 : 1.5;
+					r.anim.oneShot("Attack", .1, w === "none" ? 1.5 : 1.2);
+					setTimeout(() => {
+						if (r.dead || Math.hypot(player.pos.x - r.pos.x, player.pos.z - r.pos.z) > 2.3) return;
+						if (w === "axe") {
+							if (player.wound) player.wound(24, Math.random() < .6 ? .45 : 0, "Ucciso da un predone con l'ascia");
+							else player.hurt(24, "Ucciso dai predoni");
+						} else player.hurt(w === "none" ? 7 : 12, "Ucciso dai predoni");
+					}, 420);
+				}
+			}
 			if (dist > 45 || player.inCar && dist > 10 && !gun || r.timer <= -30) {
 				r.state = "idle";
 				r.aim = 0;
-				r.alert = 0;
+			} else if (river && flowR && want > 0.5 && !(gun && dist < 7)) {
+				tx = r.pos.x + flowR.x * 4;
+				tz = r.pos.z + flowR.z * 4;
+				navPress = true;
 			}
-		}
-		const plan = directRaider(r, player, dist, dx, dz, dt);
-		if (plan) {
-			tx = plan.tx; tz = plan.tz; want = plan.want; r.coverPose = plan.pose;
-			if (r.state === "chase") r.timer = Math.max(r.timer, 8);
-		} else {
-			r.coverPose = null;
-			if (r.state === "chase" && !impossible) {
-				tx = player.pos.x;
-				tz = player.pos.z;
-				if (gun) {
-					const clear = los;
-					if (dist > 30 || !clear) {
-						want = 4;
-						r.aim = 0;
-					} else if (dist < 7) {
-						want = 2.2;
-						tx = r.pos.x - dx;
-						tz = r.pos.z - dz;
-						r.aim = Math.max(0, r.aim - dt);
-					} else {
-						want = 0;
-						r.aim += dt;
-						r.heading += angleDiff(r.heading, Math.atan2(dx, dz)) * Math.min(1, dt * 7);
-						if (r.aim > 1.1 + R() * .8 && !r.anim.busy()) {
-							fireAt(r, player, dist);
-							r.aim = -1.6;
-						}
-					}
-				} else {
-					want = dist > 2 ? r.weapon === "axe" ? 4.6 : 4.3 : 0;
-					if (dist < 1.9) meleeSwing(r, player);
-				}
-				if (river && flowR && want > 0.5 && !(gun && dist < 7)) {
-					tx = r.pos.x + flowR.x * 4;
-					tz = r.pos.z + flowR.z * 4;
-					navPress = true;
-				}
 			}
 		}
 		if (r.anim.busy()) want = 0;
@@ -1254,8 +1098,7 @@ export function updateRaiders(dt, player) {
 		if (Math.hypot(ddx, ddz) > .4 && want > 0) r.heading += angleDiff(r.heading, Math.atan2(ddx, ddz)) * Math.min(1, dt * 6);
 		else if (Math.hypot(ddx, ddz) <= .4) want = 0;
 		if (r.state === "chase" && dist < 2.2) r.heading += angleDiff(r.heading, Math.atan2(dx, dz)) * Math.min(1, dt * 8);
-		else if (r.alert === 1) r.heading += angleDiff(r.heading, Math.atan2(dx, dz)) * Math.min(1, dt * 1.4);
-		if (!(r.heals <= 0 && r.hp < r.maxHp * .3) && r.hp < r.maxHp * .35) want *= .6;
+		if (r.hp < r.maxHp * .35) want *= .6;
 		r.speed += (want - r.speed) * Math.min(1, dt * 5);
 		const px = r.pos.x, pz = r.pos.z;
 		const steppedR = agentSteer.step(r, {
@@ -1282,7 +1125,6 @@ export function updateRaiders(dt, player) {
 			}
 		}
 		settleAgentY(r.pos, dt, 0, 0, false);
-		pushOffTrunks(r.pos);
 		r.obj.rotation.y = r.heading;
 		const aiming = gun && r.state === "chase" && travelR.actual < .3 && r.aim > -1.2;
 		const axeReady = r.weapon === "axe" && r.state === "chase" && dist < 2.6 && travelR.actual < .4;
@@ -1317,7 +1159,6 @@ export function updateRaiders(dt, player) {
 			if (!(names as readonly string[]).includes(pose)) pose = dominantClip(r.anim, names, "Idle");
 			applyFit(r.obj, r.weaponObj, "enemy", r.weapon, pose, dt);
 		}
-		if (r.coverPose) applyCoverPose(r.obj, "raider", r.coverPose, 1, travelR.actual > .4);
 		r.stepD += movedR;
 		if (r.stepD > .75) {
 			r.stepD = 0;
