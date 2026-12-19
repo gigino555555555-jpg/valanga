@@ -9,7 +9,7 @@ export type FitWho = 'player' | 'enemy';
 export type FitTool = 'rifle' | 'axe' | 'bow' | 'arrow';
 export const AXE_ANIMS = ['Idle', 'Walk', 'Aim', 'AimWalk', 'Jog', 'Sprint', 'Axe', 'Chop', 'Attack'] as const;
 export const ENEMY_RIFLE_ANIMS = ['Idle', 'Walk', 'Jog', 'Aim', 'Shoot'] as const;
-export const ENEMY_AXE_ANIMS = ['Idle', 'Walk', 'Jog', 'Attack'] as const;
+export const ENEMY_AXE_ANIMS = ['Idle', 'Walk', 'Jog', 'Aim', 'Shoot', 'Attack'] as const;
 const RIFLE_CLIPS = ['Idle', 'Walk', 'Aim', 'AimWalk', 'Jog', 'Sprint', 'Shoot'] as const;
 const LS = 'valanga_gear';
 
@@ -37,6 +37,10 @@ export function gripAt(w: FitWho, t: FitTool, clip: string): RifleGrip {
   if (slot?.[clip]) return slot[clip];
   if (clip === 'AimWalk' && slot?.Aim) return slot.Aim;
   return base[w + ':' + t] ?? defaultRifleGrip();
+}
+export function hasGrip(w: FitWho, t: FitTool, clip: string) {
+  const slot = bag(w)[t];
+  return !!(slot && slot[clip]);
 }
 export function putGrip(clip: string, g: RifleGrip) { slot()[clip] = g; }
 export function putGripAt(w: FitWho, t: FitTool, clip: string, g: RifleGrip) {
@@ -113,6 +117,18 @@ export async function loadGear() {
       if (raw) mergeBook(JSON.parse(raw));
     } catch { /* ignore */ }
   }
+  // A pose edited on Nemici can sit in the browser while gear.json still has an empty enemy book.
+  try {
+    const raw = localStorage.getItem(LS);
+    if (raw) {
+      const extra = JSON.parse(raw) as GearBook;
+      for (const t of ['rifle', 'axe'] as const) {
+        const m = extra.enemy?.[t];
+        if (!m) continue;
+        for (const k in m) if (!book.enemy[t][k]) book.enemy[t][k] = copyGrip(m[k]);
+      }
+    }
+  } catch { /* ignore */ }
   level.gear = book;
   level.rifle = book.player.rifle;
 }

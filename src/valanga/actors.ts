@@ -4,8 +4,8 @@ import { G, notify } from './state';
 import { heightAt, POI, PLAY, MAPK, normalAt, snowThick, waterDepth } from './terrain';
 import { navMaskOn, navSpawnRank, navOffCamera, navLineBlocked, navFlowAt, navChase, navMayChase, navShoreDir, navRedStuck, NAV_FAR } from './nav';
 import { agentSteer, settleAgentY, getWalkableSurfaceY, matchIdleClip, pinIdleFrame } from './steer';
-import { applyFit, dominantClip, ENEMY_AXE_ANIMS, ENEMY_RIFLE_ANIMS } from './gear';
-import { spawnChar, gltfs, clips, Anim, findBone } from './models';
+import { applyFit, dominantClip, ENEMY_AXE_ANIMS, ENEMY_RIFLE_ANIMS, hasGrip } from './gear';
+import { spawnChar, gltfs, clips, Anim, findBone, makeRifleMesh, makeAxeMesh } from './models';
 import { blocked, query, moveCircle } from './collide';
 import { bloodDrop, bloodPool } from './blood';
 import { angleDiff, clamp, mulberry32 } from './util';
@@ -764,19 +764,27 @@ const steel = new THREE.MeshStandardMaterial({
 function weaponMesh(w) {
 	const g = new THREE.Group();
 	if (w === "rifle") {
-		const stock = new THREE.Mesh(new THREE.BoxGeometry(.06, .12, .55), wood);
-		stock.position.set(0, -.02, -.12);
-		const barrel = new THREE.Mesh(new THREE.CylinderGeometry(.018, .018, .75, 6), steel);
-		barrel.rotation.x = Math.PI / 2;
-		barrel.position.set(0, .03, .48);
-		g.add(stock, barrel);
-		g.rotation.set(0, 0, Math.PI / 2);
+		const m = makeRifleMesh();
+		if (m) g.add(m);
+		else {
+			const stock = new THREE.Mesh(new THREE.BoxGeometry(.06, .12, .55), wood);
+			stock.position.set(0, -.02, -.12);
+			const barrel = new THREE.Mesh(new THREE.CylinderGeometry(.018, .018, .75, 6), steel);
+			barrel.rotation.x = Math.PI / 2;
+			barrel.position.set(0, .03, .48);
+			g.add(stock, barrel);
+			g.rotation.set(0, 0, Math.PI / 2);
+		}
 	} else if (w === "axe") {
-		const h = new THREE.Mesh(new THREE.CylinderGeometry(.025, .03, .75, 6), wood);
-		h.position.y = .3;
-		const head = new THREE.Mesh(new THREE.BoxGeometry(.03, .14, .2), steel);
-		head.position.set(0, .6, .08);
-		g.add(h, head);
+		const m = makeAxeMesh("raider");
+		if (m) g.add(m);
+		else {
+			const h = new THREE.Mesh(new THREE.CylinderGeometry(.025, .03, .75, 6), wood);
+			h.position.y = .3;
+			const head = new THREE.Mesh(new THREE.BoxGeometry(.03, .14, .2), steel);
+			head.position.set(0, .6, .08);
+			g.add(h, head);
+		}
 	} else if (w === "club") {
 		const club = new THREE.Mesh(new THREE.CylinderGeometry(.03, .05, .8, 6), wood);
 		club.position.set(0, .35, .02);
@@ -989,12 +997,9 @@ export function updateRaiders(dt, player) {
 		const dx = player.pos.x - r.pos.x, dz = player.pos.z - r.pos.z, dist = Math.hypot(dx, dz);
 		if (dist > 150 && !r.bleed) continue;
 		r.anim.update(dt);
-		if (r.weaponObj && (r.weapon === "rifle" || r.weapon === "axe")) {
-			const names = r.weapon === "rifle" ? ENEMY_RIFLE_ANIMS : ENEMY_AXE_ANIMS;
-			applyFit(r.obj, r.weaponObj, "enemy", r.weapon, dominantClip(r.anim, names, "Idle"), dt);
-		}
 		if (r.dead) {
 			r.deadT += dt;
+			if (r.weaponObj && (r.weapon === "rifle" || r.weapon === "axe")) applyFit(r.obj, r.weaponObj, "enemy", r.weapon, "Idle", dt);
 			continue;
 		}
 		r.cool -= dt;
@@ -1136,15 +1141,24 @@ export function updateRaiders(dt, player) {
 		settleAgentY(r.pos, dt, 0, 0, false);
 		r.obj.rotation.y = r.heading;
 		const aiming = gun && r.state === "chase" && travelR.actual < .3 && r.aim > -1.2;
-		if (aiming && r.anim.acts.Aim) {
+		const axeReady = r.weapon === "axe" && r.state === "chase" && dist < 2.6 && travelR.actual < .4;
+		let pose = "Idle";
+		if (r.anim.busy()) {
+			const shot = r.anim.one?.getClip()?.name || "";
+			if (/Shoot/i.test(shot)) pose = "Shoot";
+			else if (/Axe/i.test(shot)) pose = "Axe";
+			else if (/Attack/i.test(shot)) pose = r.weapon === "axe" && hasGrip("enemy", "axe", "Shoot") && !hasGrip("enemy", "axe", "Attack") ? "Shoot" : "Attack";
+		} else if ((aiming || axeReady) && r.anim.acts.Aim) {
 			r.anim.play("Aim", .2, 1);
 			r.anim.acts.Aim.timeScale = 1;
+			pose = "Aim";
 		} else if (travelR.idle) {
 			const fromGltf = matchIdleClip(gltfs.raider?.animations?.map((c) => c.name));
 			const idle = fromGltf && r.anim.acts[fromGltf] ? fromGltf : matchIdleClip(Object.keys(r.anim.acts));
 			if (idle && r.anim.acts[idle]) {
 				r.anim.play(idle, .2, 1);
 				r.anim.acts[idle].timeScale = 1;
+				pose = idle === "Idle" || hasGrip("enemy", r.weapon, idle) ? idle : "Idle";
 			} else pinIdleFrame(r.anim.acts[r.anim.base] || r.anim.acts.Walk || r.anim.acts.Jog);
 		} else {
 			const gait = travelR.actual > 2.5 ? "Jog" : "Walk";
@@ -1152,6 +1166,12 @@ export function updateRaiders(dt, player) {
 			r.anim.play(gait, .2, speed);
 			const act = r.anim.acts[gait];
 			if (act) act.timeScale = speed;
+			pose = gait;
+		}
+		if (r.weaponObj && (r.weapon === "rifle" || r.weapon === "axe")) {
+			const names = r.weapon === "rifle" ? ENEMY_RIFLE_ANIMS : ENEMY_AXE_ANIMS;
+			if (!(names as readonly string[]).includes(pose)) pose = dominantClip(r.anim, names, "Idle");
+			applyFit(r.obj, r.weaponObj, "enemy", r.weapon, pose, dt);
 		}
 		r.stepD += movedR;
 		if (r.stepD > .75) {

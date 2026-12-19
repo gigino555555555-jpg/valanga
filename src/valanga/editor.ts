@@ -26,7 +26,7 @@ import { addCircle, moveCircle, addBox } from './collide';
 import { inp } from './input';
 import { level, adopt, snapshot, readStore, writeStore, PRESET_KEYS, PresetKey, LightPreset, defaultLight, defaultPost, defaultGameCam, PostLook, TreeEdit, TreeAdd, PropEdit, PropAdd, ModelDef, ModelPlace, defaultOpts, EntPlace, EntKind, ENT_KINDS, defaultPackFit, RIFLE_BONES, ARM_BONES, TORSO_BONES, cargoScale, BED_LOGS, BED_CRATES, type VehicleSpawn, type RockWall, type GateWall, type ShelterZone, type FixtureEdit } from './leveldata';
 import { P, poseIdleForPack, setPackEditing, setPackPreview, touchPack, commitPackFit, movePackBone, applyPackFit, exitCar, seatForVehicleTest, giveItem, setHeld, setRifleEditing, setRiflePreview, showRifleClip, stepRifleEditor, rememberRifleGrip, commitRifleGrips, readRifleGrip, moveRifleBone, resetRifleGrip, rifleEditorClip, setRiflePaused, rememberArmBone, clearArmPose, setArmFreeze, armFreezeState, releaseEditorWeapon, riflePreviewOn, poseYawDeg, setPoseYaw } from './player';
-import { fitWeapon, fitAnim, useFit, placeEnemy, clearEnemy, copyCurrentPose, pasteCurrentPose, resetAnimPose } from './fitbridge';
+import { fitWeapon, fitAnim, fitModel, useFit, placeEnemy, clearEnemy, copyCurrentPose, pasteCurrentPose, resetAnimPose } from './fitbridge';
 import { clipNames } from './gear';
 import { RIFLE_ANIMS, findBone } from './models';
 import { car, poseVehicle, readVehicle, commitVehicle, resetVehicleSpawn, touchVehicle, ensureBed, resetBed, setTestDrive, isTestDrive, layoutLogs } from './vehicle';
@@ -2143,7 +2143,8 @@ function pickArm(name: string) {
     if (held) tc.attach(held);
     setMode('translate');
   } else {
-    const bone = findBone(P.model, name);
+    const model = fitModel();
+    const bone = model && findBone(model, name);
     if (!bone) { status('Osso non trovato.', true); armPick = ''; renderArmButtons(); return; }
     setRiflePaused(true);
     markRiflePlay(false);
