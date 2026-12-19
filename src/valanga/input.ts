@@ -32,6 +32,7 @@ export function initInput(canvas: HTMLElement) {
     const a = MAP[e.code];
     if (a === 'close' && escOwner.busy()) return;
     if (a && !e.repeat) { press(a); if (e.code === 'Tab' || e.code === 'Space') e.preventDefault(); }
+    if (e.code === 'KeyF' && !e.repeat) press('stealth');
   });
   window.addEventListener('keyup', (e) => inp.keys.delete(e.code));
   window.addEventListener('blur', () => { inp.keys.clear(); inp.mouse.right = false; inp.mouse.buttons = 0; });

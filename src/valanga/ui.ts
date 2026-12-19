@@ -6,6 +6,7 @@ import { car, carReady } from './vehicle';
 import { noteOpen, closeNote, survivalPhase } from './objectives';
 import { gateLine } from './gate';
 import { sfx } from './audio';
+import { treeCoverOn, setTreeCover } from './cover';
 import type { Container } from './entities';
 import { shackPlacing, cancelShackPlace, insideFinishedShack } from './shack';
 import { saveGame, saveInfo } from './save';
@@ -106,7 +107,7 @@ export function updateHUD() {
   const wallMsg = gateLine();
   const wallEsc = wallMsg.replace(/[&<>]/g, (c) => c === '&' ? '&' : c === '<' ? '<' : '>');
   const wallHtml = wallMsg ? `<div class="p2 wallmsg">${wallEsc}</div>` : '';
-  hud.prompt.innerHTML = wallHtml + (P.prompt ? `<div><span class="key">${key}</span>${P.prompt}</div>` : '') + (P.prompt3 ? `<div><span class="key">B</span>${P.prompt3}</div>` : '') + (P.prompt2 ? `<div class="p2">${G.isTouch ? P.prompt2.replace('Spazio / clic', 'Attacca').replace('Spazio', 'Attacca') : P.prompt2}</div>` : '');
+  hud.prompt.innerHTML = wallHtml + (P.promptF ? `<div><span class="key">F</span>${P.promptF}</div>` : '') + (P.prompt ? `<div><span class="key">${key}</span>${P.prompt}</div>` : '') + (P.prompt3 ? `<div><span class="key">B</span>${P.prompt3}</div>` : '') + (P.prompt2 ? `<div class="p2">${G.isTouch ? P.prompt2.replace('Spazio / clic', 'Attacca').replace('Spazio', 'Attacca') : P.prompt2}</div>` : '');
   hud.prompt.style.display = G.mode === 'play' && !G.uiOpen && !noteOpen() ? 'block' : 'none';
   // objectives — one step at a time until the letter is closed
   const F = G.flags, o: [string, boolean][] = [];
@@ -573,12 +574,15 @@ function optionChoices(group: 'ao' | 'res', items: [string, string][], pause: bo
   return `<div class="opt-k">${group === 'res' ? 'Risoluzione 3D (Upscaling)' : 'Occlusione ambientale (AO)'}</div><div class="opt-choices${pause ? '' : ' menu-col'}" data-opt="${group}">${items.map(([v, n]) => `<button type="button"${btn} data-v="${v}">${n}</button>`).join('')}</div>`;
 }
 function optionsHtml(pause: boolean) {
-  return `${optionChoices('res', RES_CHOICES, pause)}${optionChoices('ao', AO_CHOICES, pause)}`;
+  return `${optionChoices('res', RES_CHOICES, pause)}${optionChoices('ao', AO_CHOICES, pause)}<label class="opt-k" style="display:flex;gap:8px;align-items:center;margin-top:10px"><input type="checkbox" data-tree-cover> Copertura alberi per nemici</label>`;
 }
 function markOption(b: HTMLButtonElement, on: boolean) {
   b.classList.toggle('on', on);
 }
 function bindOptions(root: ParentNode, sound: boolean) {
+  const box = root.querySelector<HTMLInputElement>('[data-tree-cover]');
+  if (box) box.checked = treeCoverOn();
+  box?.addEventListener('change', () => { setTreeCover(box.checked); if (sound) sfx.click(); });
   const paint = () => {
     const ao = readAo(), res = readRes();
     root.querySelectorAll<HTMLButtonElement>('[data-opt="ao"] button').forEach((b) => markOption(b, b.dataset.v === ao));
