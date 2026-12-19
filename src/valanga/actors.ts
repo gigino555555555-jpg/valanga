@@ -739,19 +739,6 @@ export function breath(x, y, z, heading) {
 	});
 }
 export const raiders: any[] = [];
-let heroBits = null;
-/** the rifle stance and shot, taken from the hero's moves (same skeleton), without the hips drifting */
-function borrowed() {
-	if (heroBits) return heroBits;
-	heroBits = {};
-	for (const n of ["Aim", "Shoot"]) {
-		const c = clips.hero?.[n];
-		if (!c) continue;
-		const k = new THREE.AnimationClip("r" + n, c.duration, c.tracks.filter((t) => !t.name.endsWith(".position")));
-		heroBits[n] = k;
-	}
-	return heroBits;
-}
 const wood = new THREE.MeshStandardMaterial({
 	color: 4864554,
 	roughness: .9
@@ -800,7 +787,6 @@ export function spawnRaider(x, z, o = {}) {
 	G.scene.add(obj);
 	const weapon = o.weapon ?? "club";
 	const set = { ...clips.raider ?? {} };
-	if (weapon === "rifle") Object.assign(set, borrowed());
 	const anim = new Anim(obj, set);
 	anim.play("Idle");
 	anim.mixer.setTime(R() * 2);
