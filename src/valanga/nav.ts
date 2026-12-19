@@ -38,6 +38,11 @@ let acc = 0;
 let sig = -1;
 let qh = 0;
 let qt = 0;
+let navPX = 0;
+let navPZ = 0;
+const mouthSeen = new Uint8Array(CELLS);
+let mouthList: { x: number; z: number }[] = [];
+let mouthKey = Number.NaN;
 
 let mesh: THREE.Mesh | null = null;
 let geo: THREE.BufferGeometry | null = null;
@@ -504,6 +509,7 @@ function rebuild(px: number, pz: number, fx: number | null, fz: number | null) {
 
 /** player or the nearest lit fire changed cell, the mask changed, or 0.25s elapsed */
 export function tickNav(dt: number, px: number, pz: number) {
+  navPX = px; navPZ = pz;
   if (nzCount === 0) { flowBuilt = false; return; }
   acc += dt;
   let fx: number | null = null, fz: number | null = null, best = 1e18;
@@ -641,6 +647,55 @@ function flowSample(kind: NavKind, x: number, z: number) {
 
 export function navFlowAt(kind: NavKind, x: number, z: number) {
   return flowSample(kind, x, z);
+}
+
+function cellPos(i: number) {
+  const cell = (WORLD * 2 || 1) / NAV;
+  const ix = i % NAV, iz = (i / NAV) | 0;
+  return { x: -WORLD + (ix + 0.5) * cell, z: -WORLD + (iz + 0.5) * cell };
+}
+function collectMouths(start: number, bit: number) {
+  mouthSeen.fill(0);
+  const q = [start];
+  mouthSeen[start] = 1;
+  const out: { x: number; z: number }[] = [];
+  const seenM = new Set<number>();
+  let qi = 0, guard = 0;
+  while (qi < q.length && guard < 2500) {
+    guard++;
+    const c = q[qi++];
+    const ix = c % NAV, iz = (c / NAV) | 0;
+    for (let k = 0; k < 4; k++) {
+      const jx = ix + D4[k][0], jz = iz + D4[k][1];
+      if (jx < 0 || jz < 0 || jx >= NAV || jz >= NAV) continue;
+      const n = jz * NAV + jx;
+      if (mask[n] & bit) {
+        if (!mouthSeen[n]) { mouthSeen[n] = 1; q.push(n); }
+      } else if (!seenM.has(n)) {
+        seenM.add(n);
+        out.push(cellPos(n));
+      }
+    }
+  }
+  return out;
+}
+/** nearest legal cell on the edge of the forbidden pocket the player is standing in. Null when the player is not in one. */
+export function raiderMouth(x: number, z: number): { x: number; z: number } | null {
+  if (!flowBuilt || nzCount === 0) return null;
+  const bit = bitOf('raider');
+  const pc = indexAt(navPX, navPZ);
+  if ((mask[pc] & bit) === 0) return null;
+  const key = sig + pc * 0.001;
+  if (key !== mouthKey) {
+    mouthKey = key;
+    mouthList = collectMouths(pc, bit);
+  }
+  let best: { x: number; z: number } | null = null, bd = 1e9;
+  for (const m of mouthList) {
+    const d = (m.x - x) * (m.x - x) + (m.z - z) * (m.z - z);
+    if (d < bd) { bd = d; best = m; }
+  }
+  return best;
 }
 
 /**

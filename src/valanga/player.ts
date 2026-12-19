@@ -10,7 +10,7 @@ import { resolve, query, moveCircle } from './collide';
 import { ITEMS, RECIPES, carrySize } from './items';
 import { felled, buildings, setCutaway, treeAssets } from './world';
 import { pickups, removePickup, logs, spawnLog, containers, fires, spawnFire, shelters, spawnShelter, snares, spawnSnare, spawnPickup } from './entities';
-import { animals, damageAnimal, ACFG, raiders, damageRaider, alertRaiders, breath, spawnWolfPack, rollZone, lineClear } from './actors';
+import { animals, damageAnimal, ACFG, raiders, damageRaider, alertRaiders, breath, spawnWolfPack, rollZone, lineClear, executeRaider } from './actors';
 import { faunaSuspended, blizzardLocksWeather } from './blizzard';
 import { bloodDrop } from './blood';
 import { floorAt } from './terrain';
@@ -27,6 +27,7 @@ import { stampOval, trailAt, surfaceY, focusSnow, tossClumps } from './snowlayer
 import { snowThick } from './terrain';
 import { shackPlacing, updateShackPlace, refreshShackOffer, shackLine, shackUseR, updateShackCutaway, shackHeatKeep } from './shack';
 import { shelterKeepsFire } from './shelter';
+import { clipShot, bulletImpact } from './cover';
 import { firePlacing, startFirePlacing, updateFirePlace } from './fireplace';
 import { pushOutOfWalls, deckAt, pushOutOfFills } from './rockwall';
 import { beginGateFrame, pushGateBody, holdGateBody } from './gate';
@@ -71,6 +72,7 @@ export const P: any = {
 	prompt: "",
 	prompt2: "",
 	prompt3: "",
+	promptKey: "",
 	aim: new THREE.Vector3(),
 	wolfT: 70,
 	ice: new THREE.Vector2(),
@@ -702,6 +704,31 @@ export function startFireGame(cost, x, z, onSuccess) {
 		}
 	} }));
 }
+function stealthVictim() {
+	if (P.inCar || P.dead || climbMode() !== "ground" || !G.inv.count("axe")) return null;
+	let best = null, bd = 2.1;
+	for (const r of raiders) {
+		if (!r || r.dead || (r.alert ?? 0) >= 2) continue;
+		const d = Math.hypot(r.pos.x - P.pos.x, r.pos.z - P.pos.z);
+		if (d <= bd) { bd = d; best = r; }
+	}
+	return best;
+}
+function stealthKill(r) {
+	if (!r || r.dead) return;
+	const prev = G.held;
+	const ang = Math.atan2(r.pos.x - P.pos.x, r.pos.z - P.pos.z);
+	P.heading = ang;
+	if (P.obj) P.obj.rotation.y = ang;
+	setHeld("axe");
+	if (P.anim) P.anim.oneShot("Attack", .06, 1.35);
+	P.lock = .38;
+	executeRaider(r);
+	if (prev && prev !== "axe") {
+		P.stealthPrev = prev;
+		P.stealthT = .42;
+	}
+}
 function findInteraction() {
 	const best = [];
 	const p = P.pos;
@@ -805,6 +832,13 @@ function findInteraction() {
 			run: dropLog
 		});
 	} else {
+		const sneak = stealthVictim();
+		if (sneak) best.push({
+			label: "Uccisione furtiva",
+			d: -6,
+			key: "F",
+			run: () => stealthKill(sneak)
+		});
 		if (nearAxe(p.x, p.z) && level.axe) best.push({
 			label: "Raccogli la tua ascia",
 			d: score(level.axe.x, level.axe.z) - 1,
@@ -1661,6 +1695,17 @@ function shoot(target) {
 		drag: 2
 	});
 	if (target) {
+		const tx = target.pos.x, ty = (target.pos.y || P.pos.y) + 1.2, tz = target.pos.z;
+		const wall = clipShot(mx, my, mz, tx, ty, tz, 0.04, 0.92);
+		if (wall) {
+			bulletImpact(wall.x, wall.y, wall.z);
+			target = null;
+		}
+	} else {
+		const wall = clipShot(mx, my, mz, mx + fx * 48, my, mz + fz * 48, 0.04, 1);
+		if (wall) bulletImpact(wall.x, wall.y, wall.z);
+	}
+	if (target) {
 		const head = Math.random() < (P.speed < .25 ? .35 : .3);
 		const max = "type" in target ? ACFG[target.type].hp : target.maxHp || 90;
 		if (head) {
@@ -1785,7 +1830,7 @@ function stepBolts(dt) {
 		b.v.y -= 11 * dt;
 		const x0 = b.obj.position.x, y0 = b.obj.position.y, z0 = b.obj.position.z;
 		const x1 = x0 + b.v.x * dt, y1 = y0 + b.v.y * dt, z1 = z0 + b.v.z * dt;
-		let hit = null, hy = 1.2, hr = 0.7, hd = 1e9;
+		let hit = null, hy = 1.2, hr = 0.7, hd = 1e9, ht = 1;
 		const test = (o, y, rad) => {
 			if (!o || o.dead) return;
 			const cx = o.pos.x, cy = (o.pos.y || P.pos.y) + y, cz = o.pos.z;
@@ -1796,10 +1841,16 @@ function stepBolts(dt) {
 			t = Math.max(0, Math.min(1, t));
 			const dx = x0 + abx * t - cx, dy = y0 + aby * t - cy, dz = z0 + abz * t - cz;
 			const d = Math.hypot(dx, dy, dz);
-			if (d < rad && d < hd) { hd = d; hit = o; hy = y; hr = rad; }
+			if (d < rad && d < hd) { hd = d; hit = o; hy = y; hr = rad; ht = t; }
 		};
 		for (const a of animals) if (!a.dead) test(a, .75, .85);
 		for (const r of raiders) if (!r.dead) test(r, 1, .9);
+		const wall = clipShot(x0, y0, z0, x1, y1, z1, 0.02, 0.98);
+		if (wall && (!hit || wall.t < ht)) {
+			bulletImpact(wall.x, wall.y, wall.z);
+			stickBolt(b, wall.x, wall.y, wall.z);
+			continue;
+		}
 		if (hit) {
 			const head = (y1 > (hit.pos.y || P.pos.y) + 1.35) && Math.random() < .28;
 			const max = "type" in hit ? ACFG[hit.type].hp : hit.maxHp || 90;
@@ -2246,6 +2297,15 @@ export function updatePlayer(dt) {
 	}
 	// ---- actions ----
 	P.prompt3 = "";
+	P.promptKey = "";
+	if (P.stealthT > 0) {
+		P.stealthT -= dt;
+		if (P.stealthT <= 0 && P.stealthPrev) {
+			const back = P.stealthPrev;
+			P.stealthPrev = "";
+			setHeld(back);
+		}
+	}
 	if (shackPlacing()) {
 		P.prompt = "";
 		P.prompt2 = updateShackPlace(dt);
@@ -2307,6 +2367,7 @@ export function updatePlayer(dt) {
 		refreshShackOffer();
 		const act = findInteraction();
 		P.prompt = act ? act.label : "";
+		P.promptKey = act && act.key ? act.key : "";
 		P.prompt2 = "";
 		take("build");
 		if (take("interact") && act && P.lock <= .05) act.run();
