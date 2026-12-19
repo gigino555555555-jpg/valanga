@@ -179,11 +179,12 @@ export function wantsContainer(pr: Prop) {
   return !!pr.def.opts.container;
 }
 /** map props use the mesh itself. Pines and dead trees placed with + Abete / + Albero secco keep the trunk circle.
- *  Crates do not: their triangle soup (closed box, many degenerate edges) pulls the player and the wolves inside and traps them. */
+ *  A crate with physics keeps one circle, because the mesh has to move with it. */
 function wantsPoly(pr: Prop) {
   if (pr.place.noCol || pr.taken || !pr.obj.parent || pr.place.explorable) return false;
-  if (pr.def.opts.tree || pr.def.opts.physics) return false;
-  if (NO_POLY.has(pr.def.id) || pr.def.id === 'lib_cassa' || pr.def.id === 'lib_casse') return false;
+  if (pr.def.opts.tree || pr.def.opts.physics || pr.place.physics) return false;
+  if (NO_POLY.has(pr.def.id)) return false;
+  if ((pr.def.id === 'lib_cassa' || pr.def.id === 'lib_casse') && !pr.def.opts.solid) return false;
   return pr.def.id.startsWith('lib_') || pr.def.id.startsWith('ed_');
 }
 function bakePoly(pr: Prop, local: Float32Array) {
@@ -196,23 +197,23 @@ function bakePoly(pr: Prop, local: Float32Array) {
     e[1] * x + e[5] * y + e[9] * z + e[13],
     e[2] * x + e[6] * y + e[10] * z + e[14],
   ];
+  let w = 0;
   for (let i = 0; i < n; i++) {
     const s = i * 9;
     const a = tx(local[s], local[s + 1], local[s + 2]);
     const b = tx(local[s + 3], local[s + 4], local[s + 5]);
     const c = tx(local[s + 6], local[s + 7], local[s + 8]);
-    const o = i * 9;
-    data[o] = a[0]; data[o + 1] = a[2];
-    data[o + 2] = b[0]; data[o + 3] = b[2];
-    data[o + 4] = c[0]; data[o + 5] = c[2];
-    data[o + 6] = Math.min(a[1], b[1], c[1]);
-    data[o + 7] = Math.max(a[1], b[1], c[1]);
     const e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2];
     const e2x = c[0] - a[0], e2y = c[1] - a[1], e2z = c[2] - a[2];
     const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
-    data[o + 8] = ny / (Math.hypot(nx, ny, nz) || 1);
+    if (nx * nx + ny * ny + nz * nz < 1e-10) continue;
+    const o = w * 9;
+    data[o] = a[0]; data[o + 1] = a[1]; data[o + 2] = a[2];
+    data[o + 3] = b[0]; data[o + 4] = b[1]; data[o + 5] = b[2];
+    data[o + 6] = c[0]; data[o + 7] = c[1]; data[o + 8] = c[2];
+    w++;
   }
-  return addPoly(data, n, 'prop');
+  return addPoly(w === n ? data : data.subarray(0, w * 9), w, 'prop');
 }
 export function refreshCol(pr: Prop) {
   dropCols(pr);
@@ -227,24 +228,26 @@ export function refreshCol(pr: Prop) {
     t.x = p.x; t.z = p.z; t.h = p.y + 0.1; t.s = s;
     t.col = addCircle(p.x, p.z, 0.3 * s + 0.15, 'tree', t);
     pr.treeRef = t; pr.col = t.col;
+    pokeSteer();
     return;
   }
-  if (pr.place.explorable || pr.place.noCol || !pr.obj.parent || pr.taken) { bindCratePhysics(pr); return; }
-  // one circle, nothing else: drag, move, rotate, scale. Never a mesh that swallows a body.
+  if (pr.place.explorable || pr.place.noCol || !pr.obj.parent || pr.taken) { bindCratePhysics(pr); pokeSteer(); return; }
+  if (wantsPoly(pr)) {
+    const local = collisionOf(pr.def.id);
+    if (local && local.length >= 9) { pr.col = bakePoly(pr, local); pokeSteer(); return; }
+  }
+  // a loose crate has to slide, so it keeps one circle. A static crate already used its triangles above.
   if (pr.def.id === 'lib_cassa' || pr.def.id === 'lib_casse') {
-    if (!o.solid) { bindCratePhysics(pr); return; }
+    if (!o.solid) { bindCratePhysics(pr); pokeSteer(); return; }
     const p = pr.obj.position;
     const hx = pr.size.x * Math.abs(pr.obj.scale.x) * 0.5;
     const hz = pr.size.z * Math.abs(pr.obj.scale.z) * 0.5;
     pr.col = addCircle(p.x, p.z, Math.max(0.22, Math.hypot(hx, hz) * 0.55), 'prop');
     bindCratePhysics(pr);
+    pokeSteer();
     return;
   }
-  if (wantsPoly(pr)) {
-    const local = collisionOf(pr.def.id);
-    if (local && local.length >= 9) { pr.col = bakePoly(pr, local); return; }
-  }
-  if (!o.solid || o.physics || o.pickable || pr.taken || !pr.obj.parent) return;
+  if (!o.solid || o.physics || o.pickable || pr.taken || !pr.obj.parent) { pokeSteer(); return; }
   if (pr.shape && !o.house) {
     const e = new THREE.Euler().setFromQuaternion(pr.obj.quaternion, 'YXZ'), c = Math.cos(e.y), sn = Math.sin(e.y);
     const sx = pr.obj.scale.x, sz = pr.obj.scale.z, k = Math.sqrt(sx * sz), top = pr.obj.position.y + pr.size.y * pr.obj.scale.y;
@@ -253,10 +256,12 @@ export function refreshCol(pr: Prop) {
       pr.extra.push(addCircle(pr.obj.position.x + lx * c + lz * sn, pr.obj.position.z - lx * sn + lz * c, q.r * k, 'prop'));
     }
     pr.col = pr.extra[0] ?? null;
+    pokeSteer();
     return;
   }
   const f = footprint(pr);
   pr.col = addBox(pr.obj.position.x, pr.obj.position.z, f.hx * 2, f.hz * 2, pr.obj.position.y + f.top, 'prop');
+  pokeSteer();
 }
 
 export async function spawnProp(place: ModelPlace): Promise<Prop | null> {
@@ -328,12 +333,22 @@ export function bindCratePhysics(pr: Prop) {
   else c.col = undefined;
 }
 export function dropCols(pr: Prop) { if (pr.col) pr.col.active = false; for (const c of pr.extra) c.active = false; pr.extra = []; pr.col = null; }
+let steerKick: (() => void) | null = null;
+let steerTimer = 0;
+/** agents rebuild their obstacle map after a prop is placed, moved or removed */
+export function bindPropSteer(fn: () => void) { steerKick = fn; }
+function pokeSteer() {
+  if (!steerKick) return;
+  window.clearTimeout(steerTimer);
+  steerTimer = window.setTimeout(() => steerKick?.(), 60);
+}
 export function removeProp(pr: Prop) {
   pr.obj.removeFromParent();
   dropCols(pr);
   if (pr.cont) { const i = containers.indexOf(pr.cont); if (i >= 0) containers.splice(i, 1); }
   const i = props.indexOf(pr); if (i >= 0) props.splice(i, 1);
   if (pr.place.explorable) syncBuildingCollision();
+  pokeSteer();
 }
 /** the player takes a pickable model: it leaves the map and goes into the backpack */
 export function takeProp(pr: Prop): number {

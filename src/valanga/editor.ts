@@ -833,6 +833,10 @@ export function initEditor(scene: THREE.Scene, cam: THREE.PerspectiveCamera, can
   });
   tc.addEventListener('dragging-changed', (e) => { if (!(e as unknown as { value: boolean }).value) { flushBounds(); sel?.done?.(); if (mainTab === 'baracca') renderHutPanel(); } });
   const helper = tc.getHelper(); helper.visible = false; scene.add(helper);
+  // The drag plane is 100 km wide and only hidden via material.visible. The AO
+  // pass swaps in its own material, so that plane was blacking out part of the view
+  // as soon as a placed object got the gizmo.
+  helper.traverse((o) => { o.userData.noAO = true; });
   ring = new THREE.Mesh(new THREE.TorusGeometry(1, 0.06, 6, 40), new THREE.MeshBasicMaterial({ color: 0xffd84a, fog: false, depthTest: false, transparent: true }));
   ring.rotation.x = Math.PI / 2; ring.visible = false; ring.renderOrder = 9; scene.add(ring);
   const cg = new THREE.BufferGeometry(); cg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(64 * 3), 3));

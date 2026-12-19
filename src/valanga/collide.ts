@@ -1,7 +1,17 @@
-// Spatial hash of static colliders (circles + axis aligned boxes).
+// Spatial hash of static colliders: circles, boxes, and the real triangles of scene props.
 export interface Circle { kind: 'c'; x: number; z: number; r: number; tag?: string; ref?: unknown; active: boolean }
 export interface Box { kind: 'b'; minX: number; maxX: number; minZ: number; maxZ: number; maxY: number; tag?: string; active: boolean }
-export interface Poly { kind: 'p'; minX: number; maxX: number; minZ: number; maxZ: number; data: Float32Array; n: number; tag?: string; active: boolean }
+export interface Poly {
+  kind: 'p';
+  minX: number; maxX: number; minZ: number; maxZ: number;
+  tris: Float32Array; n: number;
+  bmin: Float32Array; bmax: Float32Array;
+  left: Int32Array; right: Int32Array;
+  start: Int32Array; count: Int32Array;
+  idx: Uint32Array; nn: number;
+  y0: number; y1: number;
+  tag?: string; active: boolean;
+}
 export type Col = Circle | Box | Poly;
 const CELL = 8;
 const grid = new Map<number, Col[]>();
@@ -38,61 +48,244 @@ export function moveCircle(c: Circle, x: number, z: number, r = c.r) {
     a.push(c);
   });
 }
-/** triangles already in world space: 9 floats each, x z x z x z minY maxY ny */
-export function addPoly(data: Float32Array, n: number, tag?: string) {
-  let minX = 1e9, maxX = -1e9, minZ = 1e9, maxZ = -1e9;
-  for (let i = 0; i < n; i++) {
+/** world-space triangles, 9 floats each: ax ay az bx by bz cx cy cz. Not a box. */
+export function addPoly(tris: Float32Array, n: number, tag?: string) {
+  let minX = 1e9, maxX = -1e9, minZ = 1e9, maxZ = -1e9, y0 = 1e9, y1 = -1e9;
+  const use = Math.max(0, Math.min(n, Math.floor(tris.length / 9)));
+  for (let i = 0; i < use; i++) {
     const o = i * 9;
-    for (let k = 0; k < 6; k += 2) {
-      const x = data[o + k], z = data[o + k + 1];
+    for (let k = 0; k < 9; k += 3) {
+      const x = tris[o + k], y = tris[o + k + 1], z = tris[o + k + 2];
       if (x < minX) minX = x; if (x > maxX) maxX = x;
       if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+      if (y < y0) y0 = y; if (y > y1) y1 = y;
     }
   }
-  if (!isFinite(minX)) { minX = maxX = minZ = maxZ = 0; }
-  minX -= 1.5; maxX += 1.5; minZ -= 1.5; maxZ += 1.5;
-  return addCol({ kind: 'p', minX, maxX, minZ, maxZ, data, n, tag, active: true }) as Poly;
+  if (!isFinite(minX)) { minX = maxX = minZ = maxZ = y0 = y1 = 0; }
+  const tree = buildBvh(tris, use);
+  return addCol({
+    kind: 'p', minX, maxX, minZ, maxZ, tris, n: use,
+    bmin: tree.bmin, bmax: tree.bmax, left: tree.left, right: tree.right,
+    start: tree.start, count: tree.count, idx: tree.idx, nn: tree.nn,
+    y0, y1, tag, active: true,
+  }) as Poly;
 }
-/** closest point on a triangle, then push the circle out. Returns whether it touched. */
-function pushTri(p: { x: number; z: number }, r: number, ax: number, az: number, bx: number, bz: number, cx: number, cz: number) {
-  const abx = bx - ax, abz = bz - az, acx = cx - ax, acz = cz - az;
-  const apx = p.x - ax, apz = p.z - az;
-  const d1 = abx * apx + abz * apz, d2 = acx * apx + acz * apz;
-  let qx = ax, qz = az;
-  if (d1 <= 0 && d2 <= 0) { qx = ax; qz = az; }
-  else {
-    const bpx = p.x - bx, bpz = p.z - bz;
-    const d3 = abx * bpx + abz * bpz, d4 = acx * bpx + acz * bpz;
-    const vc = d1 * d4 - d3 * d2;
-    if (d3 >= 0 && d4 <= d3) { qx = bx; qz = bz; }
-    else if (vc <= 0 && d1 >= 0 && d3 <= 0) { const v = d1 / (d1 - d3); qx = ax + abx * v; qz = az + abz * v; }
-    else {
-      const cpx = p.x - cx, cpz = p.z - cz;
-      const d5 = abx * cpx + abz * cpz, d6 = acx * cpx + acz * cpz;
-      const vb = d5 * d2 - d1 * d6;
-      const va = d3 * d6 - d5 * d4;
-      if (d6 >= 0 && d5 <= d6) { qx = cx; qz = cz; }
-      else if (vb <= 0 && d2 >= 0 && d6 <= 0) { const w = d2 / (d2 - d6); qx = ax + acx * w; qz = az + acz * w; }
-      else if (va <= 0 && d4 >= d3 && d5 >= d6) { const w = (d4 - d3) / ((d4 - d3) + (d5 - d6)); qx = bx + (cx - bx) * w; qz = bz + (cz - bz) * w; }
-      else { const den = va + vb + vc || 1; const v = vb / den, w = vc / den; qx = ax + abx * v + acx * w; qz = az + abz * v + acz * w; }
+function buildBvh(tris: Float32Array, n: number) {
+  const idx = new Uint32Array(Math.max(0, n));
+  for (let i = 0; i < n; i++) idx[i] = i;
+  const cap = Math.max(1, n * 2 + 2);
+  const bmin = new Float32Array(cap * 3), bmax = new Float32Array(cap * 3);
+  const left = new Int32Array(cap), right = new Int32Array(cap), start = new Int32Array(cap), count = new Int32Array(cap);
+  let nn = 0;
+  const cen = (t: number, a: number) => (tris[t * 9 + a] + tris[t * 9 + 3 + a] + tris[t * 9 + 6 + a]) / 3;
+  const bounds = (s: number, c: number, node: number) => {
+    let x0 = 1e9, y0 = 1e9, z0 = 1e9, x1 = -1e9, y1 = -1e9, z1 = -1e9;
+    for (let i = 0; i < c; i++) {
+      const t = idx[s + i] * 9;
+      for (let k = 0; k < 9; k += 3) {
+        const x = tris[t + k], y = tris[t + k + 1], z = tris[t + k + 2];
+        if (x < x0) x0 = x; if (x > x1) x1 = x;
+        if (y < y0) y0 = y; if (y > y1) y1 = y;
+        if (z < z0) z0 = z; if (z > z1) z1 = z;
+      }
+    }
+    const o = node * 3;
+    bmin[o] = x0; bmin[o + 1] = y0; bmin[o + 2] = z0;
+    bmax[o] = x1; bmax[o + 1] = y1; bmax[o + 2] = z1;
+  };
+  const rec = (s: number, c: number, depth: number): number => {
+    const node = nn++;
+    if (c <= 0) { count[node] = 0; left[node] = right[node] = -1; return node; }
+    bounds(s, c, node);
+    if (c <= 8 || depth > 18) { start[node] = s; count[node] = c; left[node] = right[node] = -1; return node; }
+    const o = node * 3;
+    const ax = bmax[o] - bmin[o], ay = bmax[o + 1] - bmin[o + 1], az = bmax[o + 2] - bmin[o + 2];
+    const axis = ax >= ay && ax >= az ? 0 : ay >= az ? 1 : 2;
+    const slice = Array.from(idx.subarray(s, s + c));
+    slice.sort((a, b) => cen(a, axis) - cen(b, axis));
+    idx.set(slice, s);
+    const mid = c >> 1;
+    count[node] = 0; start[node] = 0;
+    left[node] = rec(s, mid, depth + 1);
+    right[node] = rec(s + mid, c - mid, depth + 1);
+    return node;
+  };
+  if (n > 0) rec(0, n, 0);
+  return { bmin, bmax, left, right, start, count, idx, nn };
+}
+function closestOnTri(px: number, py: number, pz: number, tris: Float32Array, t: number) {
+  const i = t * 9;
+  const ax = tris[i], ay = tris[i + 1], az = tris[i + 2];
+  const bx = tris[i + 3], by = tris[i + 4], bz = tris[i + 5];
+  const cx = tris[i + 6], cy = tris[i + 7], cz = tris[i + 8];
+  const abx = bx - ax, aby = by - ay, abz = bz - az;
+  const acx = cx - ax, acy = cy - ay, acz = cz - az;
+  const apx = px - ax, apy = py - ay, apz = pz - az;
+  const d1 = abx * apx + aby * apy + abz * apz;
+  const d2 = acx * apx + acy * apy + acz * apz;
+  if (d1 <= 0 && d2 <= 0) return { x: ax, y: ay, z: az };
+  const bpx = px - bx, bpy = py - by, bpz = pz - bz;
+  const d3 = abx * bpx + aby * bpy + abz * bpz;
+  const d4 = acx * bpx + acy * bpy + acz * bpz;
+  if (d3 >= 0 && d4 <= d3) return { x: bx, y: by, z: bz };
+  const vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) { const v = d1 / (d1 - d3); return { x: ax + abx * v, y: ay + aby * v, z: az + abz * v }; }
+  const cpx = px - cx, cpy = py - cy, cpz = pz - cz;
+  const d5 = abx * cpx + aby * cpy + abz * cpz;
+  const d6 = acx * cpx + acy * cpy + acz * cpz;
+  if (d6 >= 0 && d5 <= d6) return { x: cx, y: cy, z: cz };
+  const vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) { const w = d2 / (d2 - d6); return { x: ax + acx * w, y: ay + acy * w, z: az + acz * w }; }
+  const va = d3 * d6 - d5 * d4;
+  if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) {
+    const w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+    return { x: bx + (cx - bx) * w, y: by + (cy - by) * w, z: bz + (cz - bz) * w };
+  }
+  const den = 1 / (va + vb + vc);
+  const v = vb * den, w = vc * den;
+  return { x: ax + abx * v + acx * w, y: ay + aby * v + acy * w, z: az + abz * v + acz * w };
+}
+function sphereNode(c: Poly, node: number, x: number, y: number, z: number, r2: number) {
+  const i = node * 3;
+  const qx = Math.max(c.bmin[i], Math.min(x, c.bmax[i]));
+  const qy = Math.max(c.bmin[i + 1], Math.min(y, c.bmax[i + 1]));
+  const qz = Math.max(c.bmin[i + 2], Math.min(z, c.bmax[i + 2]));
+  const dx = x - qx, dy = y - qy, dz = z - qz;
+  return dx * dx + dy * dy + dz * dz <= r2;
+}
+interface Shove { nx: number; nz: number; pen: number }
+/** nearest triangle under a body sample. A floor does not shove the body sideways. */
+function deepest(c: Poly, x: number, y: number, z: number, r: number): Shove | null {
+  if (c.nn < 1 || c.n < 1) return null;
+  const r2 = r * r;
+  const stack = [0];
+  let best: Shove | null = null;
+  while (stack.length) {
+    const node = stack.pop()!;
+    if (node < 0 || !sphereNode(c, node, x, y, z, r2)) continue;
+    const cnt = c.count[node];
+    if (cnt > 0) {
+      const s = c.start[node];
+      for (let k = 0; k < cnt; k++) {
+        const q = closestOnTri(x, y, z, c.tris, c.idx[s + k]);
+        const dx = x - q.x, dy = y - q.y, dz = z - q.z;
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 >= r2 || d2 < 1e-8) continue;
+        const horiz = Math.hypot(dx, dz);
+        if (horiz < 0.045 && Math.abs(dy) > horiz) continue;
+        const pen = r - horiz;
+        if (pen <= 0) continue;
+        const nx = horiz > 1e-5 ? dx / horiz : 1;
+        const nz = horiz > 1e-5 ? dz / horiz : 0;
+        if (!best || pen > best.pen) best = { nx, nz, pen };
+      }
+    } else {
+      if (c.left[node] >= 0) stack.push(c.left[node]);
+      if (c.right[node] >= 0) stack.push(c.right[node]);
     }
   }
-  let dx = p.x - qx, dz = p.z - qz, dist = Math.hypot(dx, dz);
-  if (dist >= r) return false;
-  if (dist > 1e-5) { p.x = qx + (dx / dist) * r; p.z = qz + (dz / dist) * r; return true; }
-  // the centre sits on the triangle: leave through the nearest edge
-  const edges: [number, number, number, number][] = [[ax, az, bx, bz], [bx, bz, cx, cz], [cx, cz, ax, az]];
-  let best = 1e9, ex = 1, ez = 0, px = ax, pz = az;
-  for (const [x0, z0, x1, z1] of edges) {
-    const ux = x1 - x0, uz = z1 - z0, L2 = ux * ux + uz * uz || 1e-9;
-    const t = Math.max(0, Math.min(1, ((p.x - x0) * ux + (p.z - z0) * uz) / L2));
-    const x = x0 + ux * t, z = z0 + uz * t, d = Math.hypot(p.x - x, p.z - z);
-    if (d < best) { best = d; px = x; pz = z; const L = Math.hypot(ux, uz) || 1; ex = -uz / L; ez = ux / L; }
+  return best;
+}
+/** shove a circle out of the mesh itself. A hole between polygons stays open. */
+function pushPoly(p: { x: number; z: number; y?: number }, r: number, c: Poly): boolean {
+  if (!c.active || c.n < 1) return false;
+  const feet = p.y;
+  if (feet != null && (feet > c.y1 + 0.15 || feet + 1.8 < c.y0 - 0.2)) return false;
+  const base = feet ?? c.y0;
+  let hit = false;
+  for (let pass = 0; pass < 2; pass++) {
+    for (const hy of feet != null ? [0.38, 0.95, 1.5] : [0.35, 0.9]) {
+      const s = deepest(c, p.x, base + hy, p.z, r);
+      if (!s) continue;
+      p.x += s.nx * (s.pen + 0.01);
+      p.z += s.nz * (s.pen + 0.01);
+      hit = true;
+    }
   }
-  const mx = (ax + bx + cx) / 3, mz = (az + bz + cz) / 3;
-  if ((mx - px) * ex + (mz - pz) * ez > 0) { ex = -ex; ez = -ez; }
-  p.x = px + ex * r; p.z = pz + ez * r;
-  return true;
+  return hit;
+}
+/** how far a standing body overlaps this prop. Used by steering, so agents follow the mesh. */
+export function polyShove(c: Poly, x: number, z: number, r: number, feet: number): Shove | null {
+  if (!c.active || c.n < 1) return null;
+  if (x < c.minX - r || x > c.maxX + r || z < c.minZ - r || z > c.maxZ + r) return null;
+  if (feet > c.y1 + 0.15 || feet + 1.8 < c.y0 - 0.2) return null;
+  let best: Shove | null = null;
+  for (const hy of [0.4, 1.05]) {
+    const s = deepest(c, x, feet + hy, z, r);
+    if (s && (!best || s.pen > best.pen)) best = s;
+  }
+  return best;
+}
+function rayTri(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, tris: Float32Array, t: number): number | null {
+  const i = t * 9;
+  const ax = tris[i], ay = tris[i + 1], az = tris[i + 2];
+  const e1x = tris[i + 3] - ax, e1y = tris[i + 4] - ay, e1z = tris[i + 5] - az;
+  const e2x = tris[i + 6] - ax, e2y = tris[i + 7] - ay, e2z = tris[i + 8] - az;
+  const pvx = dy * e2z - dz * e2y, pvy = dz * e2x - dx * e2z, pvz = dx * e2y - dy * e2x;
+  const det = e1x * pvx + e1y * pvy + e1z * pvz;
+  if (det > -1e-8 && det < 1e-8) return null;
+  const inv = 1 / det;
+  const tx = ox - ax, ty = oy - ay, tz = oz - az;
+  const u = (tx * pvx + ty * pvy + tz * pvz) * inv;
+  if (u < 0 || u > 1) return null;
+  const qx = ty * e1z - tz * e1y, qy = tz * e1x - tx * e1z, qz = tx * e1y - ty * e1x;
+  const v = (dx * qx + dy * qy + dz * qz) * inv;
+  if (v < 0 || u + v > 1) return null;
+  const dist = (e2x * qx + e2y * qy + e2z * qz) * inv;
+  if (dist < 0 || dist > 1) return null;
+  return dist;
+}
+function rayNode(c: Poly, node: number, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number) {
+  const i = node * 3;
+  let t0 = 0, t1 = 1;
+  const slab = (mn: number, mx: number, o: number, d: number) => {
+    if (Math.abs(d) < 1e-8) return o >= mn - 1e-3 && o <= mx + 1e-3;
+    let a = (mn - 1e-3 - o) / d, b = (mx + 1e-3 - o) / d;
+    if (a > b) { const s = a; a = b; b = s; }
+    if (a > t0) t0 = a;
+    if (b < t1) t1 = b;
+    return t0 <= t1;
+  };
+  return slab(c.bmin[i], c.bmax[i], ox, dx)
+    && slab(c.bmin[i + 1], c.bmax[i + 1], oy, dy)
+    && slab(c.bmin[i + 2], c.bmax[i + 2], oz, dz);
+}
+/** first hit on the real triangles, 0 at the start and 1 at the end. Both sides count. */
+export function shotPoly(c: Poly, ax: number, ay: number, az: number, bx: number, by: number, bz: number): number | null {
+  if (!c.active || c.n < 1 || c.nn < 1) return null;
+  const dx = bx - ax, dy = by - ay, dz = bz - az;
+  const stack = [0];
+  let best: number | null = null;
+  while (stack.length) {
+    const node = stack.pop()!;
+    if (node < 0 || !rayNode(c, node, ax, ay, az, dx, dy, dz)) continue;
+    const cnt = c.count[node];
+    if (cnt > 0) {
+      const s = c.start[node];
+      for (let k = 0; k < cnt; k++) {
+        const dist = rayTri(ax, ay, az, dx, dy, dz, c.tris, c.idx[s + k]);
+        if (dist == null) continue;
+        if (best == null || dist < best) best = dist;
+      }
+    } else {
+      if (c.left[node] >= 0) stack.push(c.left[node]);
+      if (c.right[node] >= 0) stack.push(c.right[node]);
+    }
+  }
+  return best;
+}
+function polyBlocksSegment(c: Poly, ax: number, az: number, bx: number, bz: number) {
+  const len = Math.hypot(bx - ax, bz - az);
+  if (len < 1e-4) return false;
+  for (const h of [0.28, 0.85, 1.4]) {
+    const y = c.y0 + h;
+    if (y > c.y1 + 0.08) continue;
+    const t = shotPoly(c, ax, y, az, bx, y, bz);
+    if (t == null) continue;
+    const d = t * len;
+    if (d > 0.12 && d < len - 0.08) return true;
+  }
+  return false;
 }
 export function addBox(cx: number, cz: number, w: number, d: number, maxY = 99, tag?: string) {
   return addCol({ kind: 'b', minX: cx - w / 2, maxX: cx + w / 2, minZ: cz - d / 2, maxZ: cz + d / 2, maxY, tag, active: true }) as Box;
@@ -125,7 +318,7 @@ const tmp: Col[] = [];
 /** pushes a circle (x,z,r) out of colliders; returns corrected position + whether it hit */
 export function resolve(p: { x: number; z: number; y?: number }, r: number): boolean {
   let hit = false;
-  query(p.x, p.z, r + 1, tmp);
+  query(p.x, p.z, r + 1.2, tmp);
   for (const c of tmp) {
     if (c.kind === 'c') {
       const dx = p.x - c.x, dz = p.z - c.z, d = Math.hypot(dx, dz), m = r + c.r;
@@ -135,15 +328,7 @@ export function resolve(p: { x: number; z: number; y?: number }, r: number): boo
         else { p.x = c.x + m; p.z = c.z; }
       }
     } else if (c.kind === 'p') {
-      const y = p.y, head = (y ?? 0) + 1.75;
-      for (let i = 0; i < c.n; i++) {
-        const o = i * 9;
-        const minY = c.data[o + 6], maxY = c.data[o + 7];
-        if (y != null && (head < minY - 0.05 || y > maxY + 0.3)) continue;
-        // a floor (normal pointing up): stand on it, don't get shoved off the polygon
-        if (y != null && c.data[o + 8] > 0.62 && y >= minY - 0.28) continue;
-        if (pushTri(p, r, c.data[o], c.data[o + 1], c.data[o + 2], c.data[o + 3], c.data[o + 4], c.data[o + 5])) hit = true;
-      }
+      if (pushPoly(p, r, c)) hit = true;
     } else {
       const qx = Math.max(c.minX, Math.min(p.x, c.maxX)), qz = Math.max(c.minZ, Math.min(p.z, c.maxZ));
       const dx = p.x - qx, dz = p.z - qz, d = Math.hypot(dx, dz);
@@ -151,7 +336,6 @@ export function resolve(p: { x: number; z: number; y?: number }, r: number): boo
         hit = true;
         if (d > 1e-5) { p.x = qx + (dx / d) * r; p.z = qz + (dz / d) * r; }
         else {
-          // inside the box: push out along the smallest axis
           const l = p.x - c.minX, rr = c.maxX - p.x, t = p.z - c.minZ, b = c.maxZ - p.z, m = Math.min(l, rr, t, b);
           if (m === l) p.x = c.minX - r; else if (m === rr) p.x = c.maxX + r; else if (m === t) p.z = c.minZ - r; else p.z = c.maxZ + r;
         }
@@ -172,13 +356,21 @@ export function forEachCol(fn: (c: Col) => void) {
   }
 }
 
-/** segment blocked test (line of sight) against boxes only */
+const polySeen = new Set<Poly>();
+/** segment blocked by a box or by the real triangles of a scene prop */
 export function blocked(ax: number, az: number, bx: number, bz: number) {
-  const steps = Math.ceil(Math.hypot(bx - ax, bz - az) / 0.7);
-  for (let s = 1; s < steps; s++) {
+  const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / 0.7));
+  polySeen.clear();
+  for (let s = 0; s <= steps; s++) {
     const x = ax + ((bx - ax) * s) / steps, z = az + ((bz - az) * s) / steps;
-    query(x, z, 0.1, tmp);
-    for (const c of tmp) if (c.kind === 'b' && x > c.minX && x < c.maxX && z > c.minZ && z < c.maxZ) return true;
+    query(x, z, 1.15, tmp);
+    for (const c of tmp) {
+      if (c.kind === 'b' && x > c.minX && x < c.maxX && z > c.minZ && z < c.maxZ) return true;
+      if (c.kind === 'p' && !polySeen.has(c)) {
+        polySeen.add(c);
+        if (polyBlocksSegment(c, ax, az, bx, bz)) return true;
+      }
+    }
   }
   return false;
 }

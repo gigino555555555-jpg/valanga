@@ -5,7 +5,8 @@ import { G } from './state';
 import { level, type CoverZone } from './leveldata';
 import { trees } from './world';
 import { heightAt } from './terrain';
-import { query, type Col } from './collide';
+import { query, shotPoly, type Col } from './collide';
+import { wallAxes, WALL_THICK } from './rockwall';
 
 const TREE_KEY = 'valanga_tree_cover';
 let treeOn = true;
@@ -87,6 +88,7 @@ function build(s: CoverZone) {
     obj = new THREE.Group();
     const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), slabMat);
     box.name = 'cover';
+    box.raycast = () => {};
     const edges = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1)), edgeMat);
     const front = new THREE.Mesh(new THREE.PlaneGeometry(0.96, 0.96), faceMat);
     front.position.z = 0.502;
@@ -180,14 +182,23 @@ function segCircle(ax: number, az: number, bx: number, bz: number, cx: number, c
   if (t < 0 || t > 1) return null;
   return t;
 }
-function segSeg2(ax: number, az: number, bx: number, bz: number, cx: number, cz: number, dx: number, dz: number) {
-  const rx = bx - ax, rz = bz - az, sx = dx - cx, sz = dz - cz;
-  const den = rx * sz - rz * sx;
-  if (Math.abs(den) < 1e-8) return null;
-  const t = ((cx - ax) * sz - (cz - az) * sx) / den;
-  const u = ((cx - ax) * rz - (cz - az) * rx) / den;
-  if (t < 0 || t > 1 || u < 0 || u > 1) return null;
-  return t;
+function wallT(ax: number, ay: number, az: number, bx: number, by: number, bz: number) {
+  let best: number | null = null;
+  for (const w of level.walls) {
+    if (w.deck) continue;
+    const a = wallAxes(w);
+    const cx = w.x + a.ux * w.h * 0.5, cy = w.y + a.uy * w.h * 0.5, cz = w.z + a.uz * w.h * 0.5;
+    const into = (x: number, y: number, z: number) => ({
+      x: (x - cx) * a.rx + (y - cy) * a.ux + (z - cz) * a.nx,
+      y: (x - cx) * a.ry + (y - cy) * a.uy + (z - cz) * a.ny,
+      z: (x - cx) * a.rz + (y - cy) * a.uz + (z - cz) * a.nz,
+    });
+    const A = into(ax, ay, az), B = into(bx, by, bz);
+    const hx = w.w * 0.5, hy = w.h * 0.5, hz = Math.max(WALL_THICK * 0.5, 0.2);
+    const t = segAabb(A.x, A.y, A.z, B.x, B.y, B.z, -hx, -hy, -hz, hx, hy, hz);
+    if (t != null && (best == null || t < best)) best = t;
+  }
+  return best;
 }
 function cylTop(c: Col) {
   if (c.kind !== 'c') return 1.4;
@@ -227,25 +238,24 @@ export function clipShot(ax: number, ay: number, az: number, bx: number, by: num
       const t = segAabb(ax, ay, az, bx, by, bz, c.minX, minY, c.minZ, c.maxX, c.maxY, c.maxZ);
       if (t != null && (best == null || t < best)) best = t;
     } else {
-      for (let i = 0; i < c.n; i++) {
-        const o = i * 9;
-        if (c.data[o + 8] > 0.62) continue;
-        const minY = c.data[o + 6], maxY = c.data[o + 7];
-        const xs = [c.data[o], c.data[o + 2], c.data[o + 4]];
-        const zs = [c.data[o + 1], c.data[o + 3], c.data[o + 5]];
-        let t: number | null = null;
-        for (let e = 0; e < 3; e++) {
-          const h = segSeg2(ax, az, bx, bz, xs[e], zs[e], xs[(e + 1) % 3], zs[(e + 1) % 3]);
-          if (h != null && (t == null || h < t)) t = h;
-        }
-        if (t == null) continue;
-        const y = ay + dy * t;
-        if (y < minY - 0.05 || y > maxY + 0.05) continue;
-        if (best == null || t < best) best = t;
-      }
+      const t = shotPoly(c, ax, ay, az, bx, by, bz);
+      if (t != null && (best == null || t < best)) best = t;
     }
   }
-  if (best == null || best < tMin || best > tMax) return null;
+  const ridge = Math.max(4, Math.ceil(len / 0.9));
+  for (let s = 1; s < ridge; s++) {
+    const t = s / ridge;
+    const y = ay + dy * t;
+    if (heightAt(ax + dx * t, az + dz * t) > y + 0.55 && (best == null || t < best)) best = t;
+  }
+  const slab = wallT(ax, ay, az, bx, by, bz);
+  if (slab != null && (best == null || slab < best)) best = slab;
+  if (best == null) return null;
+  const span = Math.max(len, 0.01);
+  const nearM = best <= 0.0008 ? 0 : Math.min(0.12, tMin * span);
+  const farM = tMax >= 0.995 ? Math.min(0.05, span * 0.02) : Math.min(0.28, Math.max(0.12, (1 - tMax) * span));
+  const dist = best * span;
+  if (dist < nearM || dist > span - farM) return null;
   return { x: ax + dx * best, y: ay + dy * best, z: az + dz * best, t: best };
 }
 

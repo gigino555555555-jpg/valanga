@@ -630,14 +630,16 @@ export function layoutPost(cssW: number, cssH: number, pr: number) {
 function skipAo(object: THREE.Object3D) {
   const u = object.userData;
   if (u?.noAO || u?.objOutline || u?.xray || object.name === 'obj-outline') return true;
+  const tagged = object as THREE.Object3D & { isTransformControlsPlane?: boolean; isTransformControlsRoot?: boolean; isTransformControlsGizmo?: boolean };
+  if (tagged.isTransformControlsPlane || tagged.isTransformControlsRoot || tagged.isTransformControlsGizmo) return true;
   const o = object as THREE.Object3D & { isPoints?: boolean; isLine?: boolean; isLine2?: boolean; isSprite?: boolean; material?: THREE.Material | THREE.Material[] };
   if (o.isPoints || o.isLine || o.isLine2 || o.isSprite) return true;
   const mat = o.material;
   if (!mat) return false;
   const list = Array.isArray(mat) ? mat : [mat];
-  // alpha-cutout cards (pine, poplar and bush leaves, dry grass) must not enter the
-  // normal/depth buffer: MeshNormalMaterial would draw them as solid rectangles.
-  return list.some((m) => !!m && (m.alphaTest > 0 || (m.transparent && m.depthWrite === false)));
+  // material.visible is ignored once the AO pass overrides the material, so a
+  // hidden helper (the editor's 100 km drag plane) would draw as a black slab.
+  return list.some((m) => !!m && (m.visible === false || m.alphaTest > 0 || (m.transparent && m.depthWrite === false)));
 }
 
 /** AO darkens RGB only. Alpha stays 1 so SMAA and the upscale never see a hole. */
