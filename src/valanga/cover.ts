@@ -411,6 +411,7 @@ const pins: Record<string, THREE.Vector3> = { LeftFoot: new THREE.Vector3(), Rig
 const pivot = new THREE.Object3D();
 const grabP = new THREE.Vector3();
 const grabQ = new THREE.Quaternion();
+const _pt = new THREE.Vector2();
 
 function dummyOf(name: 'hero' | 'raider') {
   let o = dummies[name];
@@ -593,7 +594,21 @@ export function setCoverGizmoMode(m: 'translate' | 'rotate' | 'scale') {
   pivot.userData.mode = m;
   boneTc?.setMode(m);
 }
+export function coverGizmoActive() {
+  return !!(shown && boneTc && (boneTc.dragging || boneTc.axis));
+}
 export function coverBoneNow() { return boneId; }
+/** True when this press is on the bone gizmo, so the volume gizmo and the camera stay put. */
+export function coverClaimPointer(clientX: number, clientY: number, dom: HTMLElement): boolean {
+  if (!shown || !boneTc || !poseCam) return false;
+  const rect = dom.getBoundingClientRect();
+  if (rect.width < 1 || rect.height < 1) return false;
+  (boneTc.pointerHover as unknown as (p: THREE.Vector2) => void)(_pt.set(
+    ((clientX - rect.left) / rect.width) * 2 - 1,
+    -((clientY - rect.top) / rect.height) * 2 + 1,
+  ));
+  return boneTc.axis !== null;
+}
 export function showCoverPose(at: THREE.Vector3, face: number) {
   shown = true;
   for (const k of ['hero', 'raider'] as const) {
@@ -677,8 +692,21 @@ function paintMarkers() {
     (mesh.material as THREE.MeshBasicMaterial).color.set(m.name === boneId ? 0x7ec8ff : 0xffe08a);
   }
 }
-export function stepCoverPose() {
+export function stepCoverPose(x: number, z: number, hold = false) {
   if (!shown) return;
+  const model = activeDummy();
+  const dragging = hold || !!(boneTc && boneTc.dragging);
+  if (model && !dragging) {
+    const ny = heightAt(x, z);
+    const dx = x - model.position.x, dy = ny - model.position.y, dz = z - model.position.z;
+    if (dx * dx + dy * dy + dz * dz > 1e-6) {
+      model.position.set(x, ny, z);
+      pins.LeftFoot.x += dx; pins.LeftFoot.y = ny; pins.LeftFoot.z += dz;
+      pins.RightFoot.x += dx; pins.RightFoot.y = ny; pins.RightFoot.z += dz;
+      model.updateMatrixWorld(true);
+      snapPivot();
+    }
+  }
   paintMarkers();
 }
 export function coverClick(cx: number, cy: number, camera: THREE.Camera, dom: HTMLElement) {

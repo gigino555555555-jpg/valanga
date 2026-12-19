@@ -11,7 +11,7 @@ import { repaintMinimap } from './minimap';
 import { addWall, removeWall, syncWall, wallAxes } from './rockwall';
 import { addGate, removeGate, syncGate, setGateEditor, gateObject } from './gate';
 import { addShelter, removeShelter, syncShelter, setShelterEditor, shelterObject } from './shelter';
-import { addCover, removeCover, syncCover, coverObject, initCoverEditor, setCoverEditor, showCoverPose, hidePose, setCoverWho, setCoverPoseName, selectCoverBone, copyCoverPose, pasteCoverPose, resetCoverBone, setCoverIk, coverIk, coverBoneNow, stepCoverPose, coverClick, setCoverGizmoMode, BONES, coverPoseName } from './cover';
+import { addCover, removeCover, syncCover, coverObject, initCoverEditor, setCoverEditor, showCoverPose, hidePose, setCoverWho, setCoverPoseName, selectCoverBone, copyCoverPose, pasteCoverPose, resetCoverBone, setCoverIk, coverIk, coverBoneNow, stepCoverPose, coverClick, setCoverGizmoMode, coverGizmoActive, coverClaimPointer, BONES, coverPoseName } from './cover';
 import { showHutEditor, hideHutEditor, applyHutGizmo, hutUnderRay, selectHut, hutRows, hutSelection, addHutSlot, removeHutSelection, toggleHutBench, hutShelter, patchHutShelter, editObject, hutEditorOn, hutTune, tuneHut, placeHutPreview } from './shack';
 import { beginSculpt, extendSculpt, endSculpt, undoSculpt, clearSculpt, placeRamp, undoRamp, SHAPES, onSculptChanged, brushOutline } from './terraform';
 import { rampOutline, rampTooSteep, rampBlendSteep } from './ramp';
@@ -846,6 +846,12 @@ export function initEditor(scene: THREE.Scene, cam: THREE.PerspectiveCamera, can
   onSculptChanged(() => { repaintMinimap(); refreshNavGround(); });
   mountNav(scene);
   initCoverEditor(scene, cam, canvas);
+  canvas.addEventListener('pointerdown', (e) => {
+    if (!dbg.on || e.button !== 0) return;
+    tc.enabled = !(mainTab === 'cover' && coverClaimPointer(e.clientX, e.clientY, canvas));
+  }, true);
+  canvas.addEventListener('pointerup', () => { tc.enabled = true; }, true);
+  canvas.addEventListener('pointercancel', () => { tc.enabled = true; }, true);
   buildUI();
   window.addEventListener('keydown', onKey, true);
   window.addEventListener('keyup', (e) => keys.delete(e.code));
@@ -859,7 +865,7 @@ export function initEditor(scene: THREE.Scene, cam: THREE.PerspectiveCamera, can
       fillGameCam(); markDirty();
       return;
     }
-    const min = mainTab === 'pack' || mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy' ? 1.5 : mainTab === 'vehicle' ? 4 : 6;
+    const min = mainTab === 'pack' || mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy' || mainTab === 'cover' ? 1.5 : mainTab === 'vehicle' ? 4 : 6;
     dbg.dist = THREE.MathUtils.clamp(dbg.dist * (e.deltaY > 0 ? 1.12 : 0.89), min, 900);
   }, { passive: true });
   if (sessionStorage.getItem('valanga_dbg_reopen')) { sessionStorage.removeItem('valanga_dbg_reopen'); setTimeout(() => toggle(true), 300); }
@@ -1261,7 +1267,9 @@ function onDown(e: PointerEvent) {
     if (!rampA && g) rampA = { x: g.x, z: g.z };
     return;
   }
-  down = { x: e.clientX, y: e.clientY, b: e.button, moved: false, gizmo: e.button === 0 && tc.axis !== null && (!!sel || mainTab === 'pack' || mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy' || mainTab === 'vehicle' || mainTab === 'baracca') };
+  const bone = mainTab === 'cover' && coverGizmoActive();
+  const tool = tc.axis !== null && (!!sel || mainTab === 'pack' || mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy' || mainTab === 'vehicle' || mainTab === 'baracca' || mainTab === 'cover');
+  down = { x: e.clientX, y: e.clientY, b: e.button, moved: false, gizmo: e.button === 0 && (bone || tool || tc.dragging) };
 }
 function onMove(e: PointerEvent) {
   if (dbg.on && e.target === dom) moveCursor(e.clientX, e.clientY, e.shiftKey);
@@ -1289,7 +1297,7 @@ function onMove(e: PointerEvent) {
   }
   if (down.b === 2 || e.shiftKey) {
     dbg.yaw -= e.movementX * 0.005;
-    dbg.pitch = THREE.MathUtils.clamp(dbg.pitch + e.movementY * 0.004, mainTab === 'pack' || mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy' ? -0.4 : mainTab === 'vehicle' ? 0.05 : 0.25, 1.5);
+    dbg.pitch = THREE.MathUtils.clamp(dbg.pitch + e.movementY * 0.004, mainTab === 'pack' || mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy' || mainTab === 'cover' ? -0.4 : mainTab === 'vehicle' ? 0.05 : 0.25, 1.5);
   } else {
     // drag the ground under the cursor
     const k = dbg.dist * 0.0016;
@@ -1975,7 +1983,7 @@ export function updateEditor(dt: number) {
   if (keys.has('KeyE') && !mapPlace()) dbg.yaw -= dt * 1.4;
   dbg.target.y += (heightAt(dbg.target.x, dbg.target.z) + 1 - dbg.target.y) * Math.min(1, dt * 6);
   if (mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy') stepRifleEditor(dt);
-  if (mainTab === 'cover') stepCoverPose();
+  if (mainTab === 'cover') stepCoverPose(dbg.target.x, dbg.target.z, tc.dragging);
   if (mainTab === 'baracca' && !tc.dragging) placeHutPreview(dbg.target.x, dbg.target.z);
   const D = dbg.dist;
   camera.position.set(dbg.target.x + Math.cos(dbg.pitch) * D * Math.sin(dbg.yaw), dbg.target.y + Math.sin(dbg.pitch) * D, dbg.target.z + Math.cos(dbg.pitch) * D * Math.cos(dbg.yaw));
@@ -2705,7 +2713,7 @@ function buildUI() {
           <label class="dz-check"><input type="checkbox" id="dz-covc" checked> Alzati dal centro <small>(dal 28% al 72%)</small></label>
         </div>
         <div id="dz-covlist"></div>
-        <div class="dz-help">Pose statiche, senza timeline. Il pallino sull'osso e la voce in lista selezionano lo stesso giunto. Con i piedi bloccati, bacino e mani piegano le gambe e le braccia da soli.</div>
+        <div class="dz-help">Pose statiche, senza timeline. Trascina il vuoto per spostare player o predone: restano al centro. Il gizmo muove solo l'osso, la visuale sta ferma. Tasto destro per girare intorno. Il pallino e la lista selezionano lo stesso giunto. Con i piedi bloccati, bacino e mani piegano gambe e braccia da soli.</div>
         <label class="dz-row"><span>Modello</span><select id="dz-covwho"><option value="hero">Player (hero)</option><option value="raider">Predone (raider)</option></select></label>
         <div class="dz-btns" id="dz-covposes"><button type="button" data-pose="crouch" class="on">Accucciata</button><button type="button" data-pose="leanL">Lean sinistra</button><button type="button" data-pose="leanR">Lean destra</button></div>
         <div class="dz-btns"><button type="button" id="dz-covcopy">Copia posa</button><button type="button" id="dz-covpaste">Incolla posa</button><button type="button" id="dz-covreset">Reset osso</button></div>
@@ -2895,7 +2903,7 @@ function buildUI() {
     const prevTab = mainTab;
     mainTab = b.dataset.t ?? 'map';
     if (prevTab === 'baracca' && mainTab !== 'baracca') leaveHutTab();
-    if (prevTab === 'cover' && mainTab !== 'cover') hidePose();
+    if (prevTab === 'cover' && mainTab !== 'cover') { hidePose(); tc.enabled = true; }
     if (mainTab === 'cover') { showCoverPose(dbg.target, dbg.yaw); renderCoverPanel(); }
     if (mainTab === 'pack') enterPackEdit();
     else if (mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy') enterRifleEdit();
