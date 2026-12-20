@@ -12,6 +12,7 @@ import { fires } from './entities';
 import { car } from './vehicle';
 import { raiders } from './actors';
 import { visionReach } from './cover';
+import { angleDiff } from './util';
 
 let EXT = 300, SZ = 768, MPP = (EXT * 2) / SZ; // world metres per map pixel (set from the valley size)
 let world: HTMLCanvasElement;
@@ -153,13 +154,24 @@ function drawCones(ctx: CanvasRenderingContext2D, cx: number, cy: number, s: num
     if (sx * sx + sy * sy > far * far) continue;
     const h = r.heading || 0;
     const y = (r.pos.y || 0) + 1.5;
+    const steps = 4;
+    let lens: number[] = r.coneLens;
+    if (!lens || lens.length !== steps + 1 || (r.coneT ?? 0) <= G.t || Math.abs(angleDiff(r.coneH || 0, h)) > 0.35) {
+      lens = [];
+      for (let i = 0; i <= steps; i++) {
+        const a = h - half + (half * 2 * i) / steps;
+        lens.push(visionReach(r.pos.x, y, r.pos.z, Math.sin(a), Math.cos(a), reach));
+      }
+      r.coneLens = lens;
+      r.coneH = h;
+      r.coneT = G.t + 0.35;
+    }
     ctx.beginPath();
     ctx.moveTo(cx + sx, cy + sy);
-    const steps = 9;
     for (let i = 0; i <= steps; i++) {
       const a = h - half + (half * 2 * i) / steps;
       const dx = Math.sin(a), dz = Math.cos(a);
-      const len = visionReach(r.pos.x, y, r.pos.z, dx, dz, reach);
+      const len = lens[i];
       const [ex, ey] = toScreen(r.pos.x + dx * len - px, r.pos.z + dz * len - pz, s);
       ctx.lineTo(cx + ex, cy + ey);
     }
