@@ -2,6 +2,7 @@
 // Both are turned like the isometric camera: what is up on the screen is up on the map,
 // and the player stays in the centre of the small one.
 import { G } from './state';
+import * as THREE from 'three';
 import { axePoint } from './worldaxe';
 import { isHudEditing, applyHudLayout, hudMapZoom } from './hudlayout';
 import { survivalPhase } from './objectives';
@@ -144,11 +145,12 @@ function north(ctx: CanvasRenderingContext2D, cx: number, cy: number, rad: numbe
 function drawCones(ctx: CanvasRenderingContext2D, cx: number, cy: number, s: number, px: number, pz: number, rad: number) {
   for (const r of raiders) {
     if (!r || r.dead || r.stormHide) continue;
-    const [sx, sy] = toScreen(r.pos.x - px, r.pos.z - pz, s);
-    if (sx * sx + sy * sy > (rad + 8) * (rad + 8)) continue;
     const rifle = r.weapon === 'rifle';
     const half = (rifle ? 48 : 44) * Math.PI / 180;
     const reach = rifle ? 21 : 12;
+    const [sx, sy] = toScreen(r.pos.x - px, r.pos.z - pz, s);
+    const far = rad + reach * s + 6;
+    if (sx * sx + sy * sy > far * far) continue;
     const h = r.heading || 0;
     const y = (r.pos.y || 0) + 1.5;
     ctx.beginPath();
@@ -165,6 +167,9 @@ function drawCones(ctx: CanvasRenderingContext2D, cx: number, cy: number, s: num
     const alert = r.alert ?? 0;
     ctx.fillStyle = alert >= 2 ? 'rgba(220,42,36,0.34)' : alert === 1 ? 'rgba(240,196,48,0.32)' : 'rgba(70,196,214,0.30)';
     ctx.fill();
+    // the body dot comes later: the cone can already be on the map while the raider is still outside it
+    const dot = rad * 0.46;
+    if (sx * sx + sy * sy > dot * dot) continue;
     ctx.fillStyle = '#e23b3b';
     ctx.beginPath();
     ctx.arc(cx + sx, cy + sy, 3.2, 0, Math.PI * 2);
@@ -264,6 +269,61 @@ export function updateVitalRing(s: { hp: number; warmth: number; stamina: number
 }
 
 let tick = 0;
+const _threat = new THREE.Vector3();
+let threatHost: HTMLDivElement | null = null;
+const threatEls: HTMLDivElement[] = [];
+function paintThreats(px: number, pz: number, show: boolean) {
+  if (!threatHost) {
+    threatHost = document.createElement('div');
+    threatHost.className = 'threats';
+    (document.getElementById('ui') ?? document.body).appendChild(threatHost);
+  }
+  const cam = G.camera;
+  const canvas = G.renderer?.domElement;
+  if (!show || !cam || !canvas || G.mode !== 'play') {
+    threatHost.style.display = 'none';
+    return;
+  }
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (w < 8 || h < 8) { threatHost.style.display = 'none'; return; }
+  const near: { d: number; ang: number }[] = [];
+  for (const r of raiders) {
+    if (!r || r.dead || r.stormHide || r.obj?.visible === false) continue;
+    const d = Math.hypot(r.pos.x - px, r.pos.z - pz);
+    if (d > 40 || d < 0.4) continue;
+    _threat.set(r.pos.x, (r.pos.y || 0) + 1.45, r.pos.z).project(cam);
+    const behind = _threat.z > 1;
+    let x = _threat.x, y = -_threat.y;
+    if (behind) { x = -x; y = -y; }
+    const on = !behind && _threat.x > -0.9 && _threat.x < 0.9 && _threat.y > -0.86 && _threat.y < 0.86;
+    if (on) continue;
+    const ang = Math.atan2(y, x);
+    near.push({ d, ang });
+  }
+  near.sort((a, b) => a.d - b.d);
+  if (near.length > 6) near.length = 6;
+  threatHost.style.display = near.length ? 'block' : 'none';
+  const rx = w * 0.5 - 30, ry = h * 0.5 - 30;
+  for (let i = 0; i < near.length; i++) {
+    let el = threatEls[i];
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'threat';
+      el.innerHTML = '<i></i>';
+      threatHost.appendChild(el);
+      threatEls.push(el);
+    }
+    const cos = Math.cos(near[i].ang), sin = Math.sin(near[i].ang);
+    const t = 1 / Math.sqrt((cos * cos) / (rx * rx) + (sin * sin) / (ry * ry));
+    const x = w * 0.5 + cos * t, y = h * 0.5 + sin * t;
+    const hot = Math.max(0.5, Math.min(1, (40 - near[i].d) / 26));
+    const pulse = 0.78 + Math.sin(G.t * 5 + near[i].d) * 0.22;
+    el.style.display = 'block';
+    el.style.opacity = (hot * pulse).toFixed(2);
+    el.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px) rotate(${(near[i].ang * 180 / Math.PI).toFixed(1)}deg)`;
+  }
+  for (let i = near.length; i < threatEls.length; i++) threatEls[i].style.display = 'none';
+}
 export function updateMinimap(px: number, pz: number, heading: number, show: boolean) {
   if (!mini) return;
   const wrap = mini.parentElement as HTMLElement;
@@ -272,7 +332,7 @@ export function updateMinimap(px: number, pz: number, heading: number, show: boo
   const vis = show || editing;
   wrap.style.display = vis ? 'block' : 'none';
   if (ring) ring.style.display = vis ? 'block' : 'none';
-  if (!show && !editing) return;
+  if (!show && !editing) { paintThreats(px, pz, false); return; }
   if ((tick++ & 1) === 0) {
     const W = 200, c = W / 2, rad = W / 2 - 4, s = rad / (62 / hudMapZoom());
     mctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -304,4 +364,5 @@ export function updateMinimap(px: number, pz: number, heading: number, show: boo
     arrow(bctx, c + sx, c + sy, heading, 11);
     north(bctx, c, c, W / 2 - 4);
   }
+  paintThreats(px, pz, show && !bigOn && !G.uiOpen && !editing);
 }

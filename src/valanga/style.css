@@ -440,6 +440,9 @@ body:not(.in-game) .bigmap{display:none !important}
 .opt-choices{display:flex;flex-wrap:wrap;gap:6px}
 .opt-choices .btn{flex:1 1 calc(50% - 6px);opacity:.72}
 .opt-choices .btn.on{opacity:1;outline:1px solid #e7c27a}
+.threats{position:fixed;inset:0;pointer-events:none;z-index:5;overflow:hidden}
+.threat{position:absolute;left:0;top:0;width:14px;height:14px;margin:-7px 0 0 -7px;filter:drop-shadow(0 1px 2px rgba(0,0,0,.9))}
+.threat i{display:block;width:0;height:0;border-top:4px solid transparent;border-bottom:4px solid transparent;border-left:9px solid #e22626}
 @media (max-width:720px){
   .boot-screen.menu{justify-content:center;padding-left:0;padding-right:0}
 }

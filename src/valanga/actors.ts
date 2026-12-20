@@ -1092,11 +1092,18 @@ const R_GAIT = {
 	NativeRun: { nat: 4.8, cyc: 1 }
 };
 const SPD_WALK = 1.6, SPD_JOG = 3.2, SPD_SPRINT = 4.8;
-function gaitOf(speed) {
-	if (speed >= 4) return 'Sprint';
-	if (speed >= 2.35) return 'Jog';
-	if (speed >= 0.45) return 'Walk';
-	return 'Idle';
+/** keep the clip until the speed has clearly left its band, so the body does not pop at the edge */
+function gaitOf(r, speed) {
+	let g = r.gaitName || 'Idle';
+	if (g === 'Sprint') g = speed < 3.35 ? 'Jog' : 'Sprint';
+	else if (g === 'Jog') g = speed >= 4.25 ? 'Sprint' : speed < 1.9 ? 'Walk' : 'Jog';
+	else if (g === 'Walk') g = speed >= 2.75 ? 'Jog' : speed < 0.18 ? 'Idle' : 'Walk';
+	else g = speed >= 0.46 ? 'Walk' : 'Idle';
+	if (g === 'Jog' && speed < 1.9) g = speed < 0.18 ? 'Idle' : 'Walk';
+	if (g === 'Walk' && speed < 0.18) g = 'Idle';
+	if (g === 'Jog' && speed >= 4.25) g = 'Sprint';
+	r.gaitName = g;
+	return g;
 }
 function driveLegs(anim, name, speed) {
 	const act = anim.acts[name];
@@ -1119,37 +1126,46 @@ function holdAimUpper(anim) {
 	if (!up.isRunning()) up.play();
 	up.setEffectiveWeight(0.985 / 0.015);
 }
-function raiderMove(anim, s) {
+function raiderMove(anim, r, s) {
 	dropAimUpper(anim);
-	let name = gaitOf(s);
+	let name = gaitOf(r, s);
 	if (!anim.acts[name]) name = 'Idle';
-	anim.blend({ [name]: 1 }, s < 0.3 ? 0.28 : 0.16);
+	anim.blend({ [name]: 1 }, 0.38);
 	if (anim.acts.Aim) anim.acts.Aim.paused = false;
 	if (name === 'Idle') anim.phaseRate = 0;
-	else driveLegs(anim, name, Math.max(s, 0.2));
+	else driveLegs(anim, name, Math.max(s, 0.32));
 	return name;
 }
 /** Aim stays held on the torso. Legs are the native walk under 3 m/s and the native run above it. */
-function raiderAim(anim, s, shootUpper) {
+function raiderAim(anim, r, s, shootUpper) {
 	const aim = anim.acts.Aim;
-	if (!aim) return raiderMove(anim, s);
+	if (!aim) return raiderMove(anim, r, s);
 	if (aim.time < 0.02) aim.time = Math.min(0.12, aim.getClip().duration);
 	aim.paused = true;
 	aim.timeScale = 0;
-	if (s < 0.45) {
+	let moving = r.aimMove === true;
+	if (s >= 0.55) moving = true;
+	else if (s < 0.26) moving = false;
+	r.aimMove = moving;
+	if (!moving) {
 		dropAimUpper(anim);
-		anim.blend({ Aim: 1 }, 0.14);
+		r.aimRun = false;
+		anim.blend({ Aim: 1 }, 0.28);
 		anim.phaseRate = 0;
 		return 'Aim';
 	}
-	const legs = s >= 3 && anim.acts.NativeRun ? 'NativeRun' : anim.acts.NativeWalk ? 'NativeWalk' : anim.acts.Walk ? 'Walk' : '';
+	let run = r.aimRun === true;
+	if (s >= 3.25) run = true;
+	else if (s < 2.4) run = false;
+	r.aimRun = run;
+	const legs = run && anim.acts.NativeRun ? 'NativeRun' : anim.acts.NativeWalk ? 'NativeWalk' : anim.acts.Walk ? 'Walk' : '';
 	if (!legs) {
 		dropAimUpper(anim);
-		anim.blend({ Aim: 1 }, 0.14);
+		anim.blend({ Aim: 1 }, 0.28);
 		anim.phaseRate = 0;
 		return 'Aim';
 	}
-	anim.blend({ [legs]: 1 }, 0.12);
+	anim.blend({ [legs]: 1 }, 0.28);
 	driveLegs(anim, legs, s);
 	if (shootUpper) dropAimUpper(anim);
 	else holdAimUpper(anim);
@@ -1175,8 +1191,8 @@ export function updateRaiders(dt, player) {
 			if (r.stormHide) continue;
 		}
 		if (dist > 150 && !r.bleed && !r.stormHide) continue;
-		r.anim.update(dt);
 		if (r.dead) {
+			r.anim.update(dt);
 			r.deadT += dt;
 			hideLaser(r);
 			if (r.weaponObj && (r.weapon === "rifle" || r.weapon === "axe")) applyFit(r.obj, r.weaponObj, "enemy", r.weapon, "Idle", dt, true);
@@ -1289,9 +1305,12 @@ export function updateRaiders(dt, player) {
 				want = 0;
 				if (r.timer <= 0) { r.state = "patrol"; r.timer = 4 + R() * 4; }
 			} else {
-				const a = (G.t * .15 + r.home.x) % 6.28;
-				tx = r.home.x + Math.cos(a) * (r.roam || 4);
-				tz = r.home.z + Math.sin(a) * (r.roam || 4);
+				const roam = r.roam || 4;
+				const ang = Math.atan2(r.pos.x - r.home.x, r.pos.z - r.home.z);
+				const ring = Math.hypot(r.pos.x - r.home.x, r.pos.z - r.home.z);
+				const ahead = (ring < 0.4 ? (r.face || 0) : ang) + 0.9;
+				tx = r.home.x + Math.sin(ahead) * roam;
+				tz = r.home.z + Math.cos(ahead) * roam;
 				want = SPD_WALK;
 				r.state = "patrol";
 				if (r.timer <= 0) { r.state = "idle"; r.timer = 3 + R() * 3; }
@@ -1416,18 +1435,25 @@ export function updateRaiders(dt, player) {
 		if (r.anim.busy() && !upperShot && !healing) want = 0;
 		const prevFace = r.face ?? r.heading;
 		const ox = r.pos.x, oz = r.pos.z;
-		if (Math.hypot(tx - r.pos.x, tz - r.pos.z) <= 0.4) want = 0;
-		const moveYaw = Math.atan2(tx - r.pos.x, tz - r.pos.z);
-		const toX = tx - r.pos.x, toZ = tz - r.pos.z;
-		const follow = sees && want > 0.2 && (toX * dx + toZ * dz) > 0 && navLineBlocked("raider", r.pos.x, r.pos.z, tx, tz);
+		const goalD = Math.hypot(tx - r.pos.x, tz - r.pos.z);
+		if (want > 0 && goalD < 1.45) want *= Math.max(0, (goalD - 0.2) / 1.25);
+		const cruise = r.cruise || 0;
+		const rate = (want > cruise ? 6.4 : want < 0.05 ? 14 : 8.2) * dt;
+		r.cruise = cruise + Math.max(-rate, Math.min(rate, want - cruise));
+		if (r.cruise < 0.05) r.cruise = 0;
+		const desired = Math.atan2(tx - r.pos.x, tz - r.pos.z);
+		if (r.moveFace == null || !Number.isFinite(r.moveFace)) r.moveFace = prevFace;
+		const aimingNow = gun && r.holdAim && !healing;
+		r.moveFace = goalD < 1.15 ? desired : yawStep(r.moveFace, desired, dt, aimingNow ? 8 : 4.4);
+		const follow = sees && r.cruise > 0.2 && ((tx - r.pos.x) * dx + (tz - r.pos.z) * dz) > 0 && navLineBlocked("raider", r.pos.x, r.pos.z, tx, tz);
 		const steppedR = agentSteer.step(r, {
-			kind: "raider", heading: moveYaw, wishSpeed: want, dt, radius: .35, footOffset: 0,
-			pressing: want > .2, followFlow: follow,
+			kind: "raider", heading: r.moveFace, wishSpeed: r.cruise, dt, radius: .35, footOffset: 0,
+			pressing: r.cruise > .2, followFlow: follow,
 		});
-		const travelR = agentSteer.commit(r, "raider", ox, oz, dt, want > .2, .35);
+		const travelR = agentSteer.commit(r, "raider", ox, oz, dt, r.cruise > .2, .35);
 		pushOffTrunks(r.pos, 0.35);
 		const movedR = Math.hypot(r.pos.x - ox, r.pos.z - oz);
-		const stuckR = navRedStuck(r, "raider", r.pos.x, r.pos.z, dt, movedR, follow && want > 1);
+		const stuckR = navRedStuck(r, "raider", r.pos.x, r.pos.z, dt, movedR, follow && r.cruise > 1);
 		if (stuckR === "giveup") {
 			r.navCool = 6;
 			r.state = "patrol";
@@ -1441,18 +1467,22 @@ export function updateRaiders(dt, player) {
 			}
 		}
 		settleAgentY(r.pos, dt, 0, 0, false);
-		const aiming = gun && r.holdAim && !healing;
-		if (aiming && r.aimAt) r.face = yawStep(prevFace, Math.atan2(r.aimAt.x - r.pos.x, r.aimAt.z - r.pos.z), dt, 9);
-		else if (movedR > 0.02) r.face = yawStep(prevFace, Math.atan2(r.pos.x - ox, r.pos.z - oz), dt, 6.5);
-		else r.face = yawStep(prevFace, steppedR.heading, dt, 6.5);
+		if (r.holdAim) r.aimPose = 0.24;
+		else r.aimPose = Math.max(0, (r.aimPose || 0) - dt);
+		const aiming = gun && !healing && (r.holdAim || (sees && r.aimPose > 0));
+		if (aiming && r.aimAt) r.face = yawStep(prevFace, Math.atan2(r.aimAt.x - r.pos.x, r.aimAt.z - r.pos.z), dt, 7.2);
+		else if (r.cruise > 0.18) r.face = yawStep(prevFace, r.moveFace, dt, 4.6);
+		else r.face = yawStep(prevFace, steppedR.heading, dt, 3.2);
 		r.heading = r.face;
 		const yawVel = angleDiff(prevFace, r.face) / Math.max(dt, 0.001);
-		const bankTo = aiming ? 0 : Math.max(-0.122, Math.min(0.122, -yawVel * 0.012));
-		r.bank += (bankTo - (r.bank || 0)) * Math.min(1, dt * 6);
+		const bankTo = aiming ? 0 : Math.max(-0.09, Math.min(0.09, -yawVel * 0.008));
+		r.bank += (bankTo - (r.bank || 0)) * Math.min(1, dt * 4);
 		if (r.obj.rotation.order !== 'YXZ') r.obj.rotation.order = 'YXZ';
 		r.obj.rotation.y = r.face;
 		r.obj.rotation.z = r.bank || 0;
-		r.speed += (travelR.actual - r.speed) * Math.min(1, dt * 5);
+		const movedSpd = dt > 1e-4 ? movedR / dt : 0;
+		r.animSpd = (r.animSpd || 0) + (movedSpd - (r.animSpd || 0)) * (1 - Math.exp(-dt * 5));
+		r.speed += (r.animSpd - r.speed) * Math.min(1, dt * 4);
 		let pose = "Idle", skipFit = false;
 		if (r.anim.busy() && !upperShot) {
 			dropAimUpper(r.anim);
@@ -1462,13 +1492,14 @@ export function updateRaiders(dt, player) {
 			else if (/Attack/i.test(shot)) pose = "Attack";
 			else if (/Hit/i.test(shot) || /Death/i.test(shot)) skipFit = true;
 		} else if (healing) {
-			pose = raiderMove(r.anim, 0);
+			pose = raiderMove(r.anim, r, 0);
 		} else if (aiming && r.anim.acts.Aim) {
-			pose = raiderAim(r.anim, travelR.idle ? 0 : travelR.actual, upperShot);
+			pose = raiderAim(r.anim, r, r.animSpd, upperShot);
 		} else {
-			pose = raiderMove(r.anim, travelR.idle ? 0 : travelR.actual);
+			pose = raiderMove(r.anim, r, r.animSpd);
 		}
 		if (upperShot) pose = "Shoot";
+		r.anim.update(dt);
 		if (r.weaponObj && (r.weapon === "rifle" || r.weapon === "axe") && !skipFit) {
 			const names = r.weapon === "rifle" ? ENEMY_RIFLE_ANIMS : ENEMY_AXE_ANIMS;
 			if (pose !== "Attack" && !(names as readonly string[]).includes(pose)) pose = dominantClip(r.anim, names, "Idle");
