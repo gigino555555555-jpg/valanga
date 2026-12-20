@@ -307,18 +307,39 @@ export interface CoverSpot {
   x: number; z: number;
   lx: number; lz: number;
   rx: number; rz: number;
+  /** the way the cover faces, on the ground */
+  fx: number; fz: number;
   d: number;
 }
 
-function spotOf(id: string, x: number, z: number, lx: number, lz: number, rx2: number, rz2: number, rx: number, rz: number): CoverSpot {
-  return { id, x, z, lx, lz, rx: rx2, rz: rz2, d: Math.hypot(x - rx, z - rz) };
+function spotOf(id: string, x: number, z: number, lx: number, lz: number, rx2: number, rz2: number, fx: number, fz: number, rx: number, rz: number): CoverSpot {
+  const fl = Math.hypot(fx, fz) || 1;
+  return { id, x, z, lx, lz, rx: rx2, rz: rz2, fx: fx / fl, fz: fz / fl, d: Math.hypot(x - rx, z - rz) };
+}
+
+/** the player has to be in front of the cover, not behind it or too far to the side */
+export function coverFaces(s: CoverSpot, px: number, pz: number) {
+  const dx = px - s.x, dz = pz - s.z;
+  const l = Math.hypot(dx, dz) || 1;
+  return s.fx * (dx / l) + s.fz * (dz / l) >= 0.35;
+}
+
+/** the thing in front of the pocket has to stop a shot. An open flank is not cover. */
+function blocksShot(s: CoverSpot, px: number, pz: number) {
+  const eye = heightAt(s.x, s.z) + 1.45;
+  const py = heightAt(px, pz) + 1.15;
+  return !losClear(s.x, eye, s.z, px, py, pz);
+}
+
+function usable(s: CoverSpot, px: number, pz: number) {
+  return coverFaces(s, px, pz) && blocksShot(s, px, pz);
 }
 
 /** pockets and, if the option is on, the safe side of every standing trunk. */
 export function bestCover(rx: number, rz: number, px: number, pz: number): CoverSpot | null {
   let best: CoverSpot | null = null;
   const consider = (s: CoverSpot) => {
-    if (s.d > 42) return;
+    if (s.d > 42 || !usable(s, px, pz)) return;
     if (!best || s.d < best.d) best = s;
   };
   for (const z of level.covers ?? []) {
@@ -326,7 +347,7 @@ export function bestCover(rx: number, rz: number, px: number, pz: number): Cover
     const x = z.x - a.nx * z.d * 0.22;
     const zz = z.z - a.nz * z.d * 0.22;
     const side = Math.min(z.w * 0.38, z.w * 0.5 - 0.25);
-    consider(spotOf(z.id, x, zz, x + a.rx * side, zz + a.rz * side, x - a.rx * side, zz - a.rz * side, rx, rz));
+    consider(spotOf(z.id, x, zz, x + a.rx * side, zz + a.rz * side, x - a.rx * side, zz - a.rz * side, a.nx, a.nz, rx, rz));
   }
   if (treeOn) {
     for (const t of trees) {
@@ -338,7 +359,7 @@ export function bestCover(rx: number, rz: number, px: number, pz: number): Cover
       const x = t.x - dirx * gap, zz = t.z - dirz * gap;
       const pxr = -dirz, pzr = dirx;
       const side = Math.max(0.45, t.col.r);
-      consider(spotOf('tree:' + t.x.toFixed(1) + ':' + t.z.toFixed(1), x, zz, x + pxr * side, zz + pzr * side, x - pxr * side, zz - pzr * side, rx, rz));
+      consider(spotOf('tree:' + t.x.toFixed(1) + ':' + t.z.toFixed(1), x, zz, x + pxr * side, zz + pzr * side, x - pxr * side, zz - pzr * side, dirx, dirz, rx, rz));
     }
   }
   return best;
@@ -350,20 +371,53 @@ export function secondCover(rx: number, rz: number, px: number, pz: number, skip
     const a = axes(z);
     const x = z.x - a.nx * z.d * 0.22;
     const zz = z.z - a.nz * z.d * 0.22;
-    const s = spotOf(z.id, x, zz, x, zz, x, zz, rx, rz);
-    if (s.d <= 42) all.push(s);
+    const s = spotOf(z.id, x, zz, x, zz, x, zz, a.nx, a.nz, rx, rz);
+    if (s.d <= 42 && usable(s, px, pz)) all.push(s);
   }
   if (treeOn) {
     for (const t of trees) {
       if (!t.alive || !t.col?.active) continue;
       const dx = px - t.x, dz = pz - t.z, len = Math.hypot(dx, dz) || 1;
       const x = t.x - (dx / len) * (t.col.r + 0.6), zz = t.z - (dz / len) * (t.col.r + 0.6);
-      const s = spotOf('tree:' + t.x.toFixed(1) + ':' + t.z.toFixed(1), x, zz, x, zz, x, zz, rx, rz);
-      if (s.d <= 42) all.push(s);
+      const s = spotOf('tree:' + t.x.toFixed(1) + ':' + t.z.toFixed(1), x, zz, x, zz, x, zz, dx / len, dz / len, rx, rz);
+      if (s.d <= 42 && usable(s, px, pz)) all.push(s);
     }
   }
   all.sort((a, b) => a.d - b.d);
   return all.find((s) => s.id !== skip) ?? null;
+}
+
+/** a legal pocket that is closer to the player than the one already held, so an axe raider can bound in */
+export function advanceCover(rx: number, rz: number, px: number, pz: number, cur: CoverSpot): CoverSpot | null {
+  const curP = Math.hypot(cur.x - px, cur.z - pz);
+  let best: CoverSpot | null = null;
+  let bestP = curP - 1.15;
+  const consider = (s: CoverSpot) => {
+    if (s.id === cur.id || s.d > 34 || !usable(s, px, pz)) return;
+    const pd = Math.hypot(s.x - px, s.z - pz);
+    if (pd < bestP) { bestP = pd; best = s; }
+  };
+  for (const z of level.covers ?? []) {
+    const a = axes(z);
+    const x = z.x - a.nx * z.d * 0.22;
+    const zz = z.z - a.nz * z.d * 0.22;
+    const side = Math.min(z.w * 0.38, z.w * 0.5 - 0.25);
+    consider(spotOf(z.id, x, zz, x + a.rx * side, zz + a.rz * side, x - a.rx * side, zz - a.rz * side, a.nx, a.nz, rx, rz));
+  }
+  if (treeOn) {
+    for (const t of trees) {
+      if (!t.alive || !t.col?.active) continue;
+      const dx = px - t.x, dz = pz - t.z;
+      const len = Math.hypot(dx, dz) || 1;
+      const dirx = dx / len, dirz = dz / len;
+      const gap = t.col.r + 0.6;
+      const x = t.x - dirx * gap, zz = t.z - dirz * gap;
+      const pxr = -dirz, pzr = dirx;
+      const side = Math.max(0.45, t.col.r);
+      consider(spotOf('tree:' + t.x.toFixed(1) + ':' + t.z.toFixed(1), x, zz, x + pxr * side, zz + pzr * side, x - pxr * side, zz - pzr * side, dirx, dirz, rx, rz));
+    }
+  }
+  return best;
 }
 
 export function atSpot(x: number, z: number, s: CoverSpot, rad = 0.85) {

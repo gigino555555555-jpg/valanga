@@ -142,26 +142,28 @@ function north(ctx: CanvasRenderingContext2D, cx: number, cy: number, rad: numbe
 }
 
 function drawCones(ctx: CanvasRenderingContext2D, cx: number, cy: number, s: number, px: number, pz: number, rad: number) {
-  const half = 34 * Math.PI / 180;
   for (const r of raiders) {
-    if (!r || r.dead) continue;
+    if (!r || r.dead || r.stormHide) continue;
     const [sx, sy] = toScreen(r.pos.x - px, r.pos.z - pz, s);
     if (sx * sx + sy * sy > (rad + 8) * (rad + 8)) continue;
+    const rifle = r.weapon === 'rifle';
+    const half = (rifle ? 48 : 44) * Math.PI / 180;
+    const reach = rifle ? 21 : 12;
     const h = r.heading || 0;
     const y = (r.pos.y || 0) + 1.5;
     ctx.beginPath();
     ctx.moveTo(cx + sx, cy + sy);
-    const steps = 7;
+    const steps = 9;
     for (let i = 0; i <= steps; i++) {
       const a = h - half + (half * 2 * i) / steps;
       const dx = Math.sin(a), dz = Math.cos(a);
-      const len = visionReach(r.pos.x, y, r.pos.z, dx, dz, 13);
+      const len = visionReach(r.pos.x, y, r.pos.z, dx, dz, reach);
       const [ex, ey] = toScreen(r.pos.x + dx * len - px, r.pos.z + dz * len - pz, s);
       ctx.lineTo(cx + ex, cy + ey);
     }
     ctx.closePath();
     const alert = r.alert ?? 0;
-    ctx.fillStyle = alert >= 2 ? 'rgba(220,42,36,0.34)' : alert === 1 ? 'rgba(240,196,48,0.32)' : 'rgba(70,210,170,0.28)';
+    ctx.fillStyle = alert >= 2 ? 'rgba(220,42,36,0.34)' : alert === 1 ? 'rgba(240,196,48,0.32)' : 'rgba(70,196,214,0.30)';
     ctx.fill();
     ctx.fillStyle = '#e23b3b';
     ctx.beginPath();
