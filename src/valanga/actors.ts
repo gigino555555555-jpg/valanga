@@ -4,8 +4,8 @@ import { G, notify } from './state';
 import { heightAt, POI, PLAY, MAPK, normalAt, snowThick, waterDepth } from './terrain';
 import { navMaskOn, navSpawnRank, navOffCamera, navLineBlocked, navFlowAt, navChase, navMayChase, navShoreDir, navRedStuck, raiderMouth, NAV_FAR } from './nav';
 import { agentSteer, settleAgentY, getWalkableSurfaceY, matchIdleClip, pinIdleFrame } from './steer';
-import { applyFit, dominantClip, ENEMY_AXE_ANIMS, ENEMY_RIFLE_ANIMS, hasGrip } from './gear';
-import { spawnChar, gltfs, clips, Anim, findBone, makeRifleMesh, makeAxeMesh } from './models';
+import { applyFit, dominantClip, ENEMY_AXE_ANIMS, ENEMY_RIFLE_ANIMS } from './gear';
+import { spawnChar, gltfs, clips, Anim, findBone, makeRifleMesh, makeAxeMesh, tuneRaiderAnim } from './models';
 import { blocked, query, moveCircle } from './collide';
 import { bloodDrop, bloodPool } from './blood';
 import { angleDiff, clamp, mulberry32 } from './util';
@@ -789,6 +789,7 @@ export function spawnRaider(x, z, o = {}) {
 	const weapon = o.weapon ?? "club";
 	const set = { ...clips.raider ?? {} };
 	const anim = new Anim(obj, set);
+	tuneRaiderAnim(anim);
 	anim.play("Idle");
 	anim.mixer.setTime(R() * 2);
 	const hand = findBone(obj, "RightHand");
@@ -1018,6 +1019,55 @@ function fireAt(r, player, dist, onMove) {
 	if (player.wound) player.wound(zone === "head" ? 95 : zone === "body" ? 42 : 16, zone === "head" ? 3 : zone === "body" ? 1.1 : .35, "Colpito da un fucile", zone);
 	else player.hurt(zone === "head" ? 95 : 40, "Colpito da un fucile");
 }
+const R_GAIT = {
+	Walk: { nat: 1.6, cyc: 1 },
+	Jog: { nat: 3.2, cyc: 1 },
+	Sprint: { nat: 4.8, cyc: 1 },
+	NativeWalk: { nat: 1.35, cyc: 1 },
+	NativeRun: { nat: 3.4, cyc: 1 }
+};
+function raiderMove(anim, s) {
+	const anchors = [["Idle", 0], ["Walk", 1.35], ["Jog", 3], ["Sprint", 5.2]];
+	let i = 0;
+	while (i < anchors.length - 2 && s > anchors[i + 1][1]) i++;
+	const [na, sa] = anchors[i], [nb, sb] = anchors[i + 1];
+	let t = (sb === sa) ? 0 : Math.min(1, Math.max(0, (s - sa) / (sb - sa)));
+	t = t * t * (3 - 2 * t);
+	const w = {};
+	if (anim.acts[na]) w[na] = (w[na] || 0) + 1 - t;
+	if (anim.acts[nb]) w[nb] = (w[nb] || 0) + t;
+	if (!Object.keys(w).length) w.Idle = 1;
+	let rate = 0, gw = 0;
+	for (const k of ["Walk", "Jog", "Sprint"]) {
+		const wk = w[k] || 0;
+		if (!wk || !anim.acts[k]) continue;
+		const clip = anim.acts[k].getClip();
+		const g = R_GAIT[k];
+		rate += wk * (Math.min(1.6, Math.max(.55, s / g.nat)) * g.cyc / clip.duration);
+		gw += wk;
+	}
+	anim.phaseRate = gw > 0 ? rate / gw : 0;
+	anim.blend(w, s < .3 ? .35 : .2);
+	let best = "Idle", bw = -1;
+	for (const k in w) if (w[k] > bw) { bw = w[k]; best = k; }
+	return best;
+}
+function raiderAim(anim, s) {
+	if (s < .12 || !anim.acts.Aim) {
+		anim.blend({ Aim: 1 }, .2);
+		anim.phaseRate = 0;
+		return "Aim";
+	}
+	const m = Math.min(1, s / 1.15);
+	const legs = s > 3 && anim.acts.NativeRun ? "NativeRun" : anim.acts.NativeWalk ? "NativeWalk" : "Walk";
+	const w = { Aim: 1 - m * .55 };
+	w[legs] = Math.max(.45, m);
+	anim.blend(w, .18);
+	const clip = anim.acts[legs]?.getClip();
+	const g = R_GAIT[legs] || R_GAIT.Walk;
+	anim.phaseRate = clip ? Math.min(1.6, Math.max(.55, s / g.nat)) * g.cyc / clip.duration : 0;
+	return "AimWalk";
+}
 export function updateRaiders(dt, player) {
 	for (const r of raiders) {
 		const dx = player.pos.x - r.pos.x, dz = player.pos.z - r.pos.z, dist = Math.hypot(dx, dz);
@@ -1155,7 +1205,8 @@ export function updateRaiders(dt, player) {
 							want = 0;
 							const w = r.weapon;
 							r.cool = w === "axe" ? 1.6 : w === "none" ? 1.1 : 1.5;
-							r.anim.oneShot("Attack", .1, w === "none" ? 1.5 : 1.2);
+							if (w === "axe" && r.anim.acts.Axe) r.anim.oneShot("Axe", .1, 1.15);
+							else r.anim.oneShot("Attack", .1, w === "none" ? 1.5 : 1.2);
 							setTimeout(() => {
 								if (r.dead || Math.hypot(player.pos.x - r.pos.x, player.pos.z - r.pos.z) > 2.3) return;
 								if (w === "axe") {
@@ -1265,32 +1316,16 @@ export function updateRaiders(dt, player) {
 		settleAgentY(r.pos, dt, 0, 0, false);
 		r.obj.rotation.y = r.heading;
 		const aiming = gun && r.holdAim && travelR.actual < 0.55 && (r.aim ?? 0) > 0.05;
-		const axeReady = r.weapon === "axe" && r.state === "chase" && dist < 2.6 && travelR.actual < .4;
 		let pose = "Idle";
 		if (r.anim.busy() && !upperShot) {
 			const shot = r.anim.one?.getClip()?.name || "";
 			if (/Shoot/i.test(shot)) pose = "Shoot";
 			else if (/Axe/i.test(shot)) pose = "Axe";
-			else if (/Attack/i.test(shot)) pose = r.weapon === "axe" && hasGrip("enemy", "axe", "Shoot") && !hasGrip("enemy", "axe", "Attack") ? "Shoot" : "Attack";
-		} else if ((aiming || axeReady) && r.anim.acts.Aim) {
-			r.anim.play("Aim", .2, 1);
-			r.anim.acts.Aim.timeScale = 1;
-			pose = "Aim";
-		} else if (travelR.idle) {
-			const fromGltf = matchIdleClip(gltfs.raider?.animations?.map((c) => c.name));
-			const idle = fromGltf && r.anim.acts[fromGltf] ? fromGltf : matchIdleClip(Object.keys(r.anim.acts));
-			if (idle && r.anim.acts[idle]) {
-				r.anim.play(idle, .2, 1);
-				r.anim.acts[idle].timeScale = 1;
-				pose = idle === "Idle" || hasGrip("enemy", r.weapon, idle) ? idle : "Idle";
-			} else pinIdleFrame(r.anim.acts[r.anim.base] || r.anim.acts.Walk || r.anim.acts.Jog);
+			else if (/Attack/i.test(shot)) pose = "Attack";
+		} else if (aiming && r.anim.acts.Aim) {
+			pose = raiderAim(r.anim, travelR.actual);
 		} else {
-			const gait = travelR.actual > 2.5 ? "Jog" : "Walk";
-			const speed = gait === "Jog" ? travelR.actual / 3.6 : Math.max(.7, travelR.actual / 1.4);
-			r.anim.play(gait, .2, speed);
-			const act = r.anim.acts[gait];
-			if (act) act.timeScale = speed;
-			pose = gait;
+			pose = raiderMove(r.anim, travelR.idle ? 0 : travelR.actual);
 		}
 		if (upperShot) pose = "Shoot";
 		if (r.weaponObj && (r.weapon === "rifle" || r.weapon === "axe")) {

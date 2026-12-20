@@ -1,15 +1,16 @@
-// Weapon poses (grip, arms, frozen upper body) for the player and the raiders.
-// Salva agganci writes public/assets/level/gear.json. It is the game, every new session.
+// Weapon poses (grip, arms, frozen upper body) for the player.
+// Raiders use the same rifle and axe book: Salva agganci and Salva il mondo keep one set.
+// The bow stays on the player. Salva agganci writes public/assets/level/gear.json.
 import * as THREE from 'three';
 import { G } from './state';
 import { level, emptyGear, defaultRifleGrip, type GearBook, type RifleGrip, ARM_BONES, RIFLE_BONES, TORSO_BONES } from './leveldata';
-import { spawnChar, clips, Anim, findBone, makeRifleMesh, makeAxeMesh, makeBowMesh, makeArrowMesh } from './models';
+import { spawnChar, clips, Anim, findBone, makeRifleMesh, makeAxeMesh, makeBowMesh, makeArrowMesh, tuneRaiderAnim, boneFromHero } from './models';
 
 export type FitWho = 'player' | 'enemy';
 export type FitTool = 'rifle' | 'axe' | 'bow' | 'arrow';
 export const AXE_ANIMS = ['Idle', 'Walk', 'Aim', 'AimWalk', 'Jog', 'Sprint', 'Axe', 'Chop', 'Attack'] as const;
-export const ENEMY_RIFLE_ANIMS = ['Idle', 'Walk', 'Jog', 'Aim', 'Shoot'] as const;
-export const ENEMY_AXE_ANIMS = ['Idle', 'Walk', 'Jog', 'Aim', 'Shoot', 'Attack'] as const;
+export const ENEMY_RIFLE_ANIMS = ['Idle', 'Walk', 'Jog', 'Sprint', 'Aim', 'AimWalk', 'Shoot'] as const;
+export const ENEMY_AXE_ANIMS = ['Idle', 'Walk', 'Jog', 'Sprint', 'Aim', 'AimWalk', 'Axe'] as const;
 const RIFLE_CLIPS = ['Idle', 'Walk', 'Aim', 'AimWalk', 'Jog', 'Sprint', 'Shoot'] as const;
 const LS = 'valanga_gear';
 
@@ -32,23 +33,41 @@ function bag(w: FitWho) {
   return book[w] as unknown as Record<FitTool, Record<string, RifleGrip>>;
 }
 function slot() { return bag(who)[tool]; }
+function sharedEnemy(w: FitWho, t: FitTool): t is 'rifle' | 'axe' {
+  return w === 'enemy' && (t === 'rifle' || t === 'axe');
+}
 export function gripAt(w: FitWho, t: FitTool, clip: string): RifleGrip {
-  const slot = bag(w)[t];
+  const slot = sharedEnemy(w, t) ? book.player[t] : bag(w)[t];
   if (slot?.[clip]) return slot[clip];
   if (clip === 'AimWalk' && slot?.Aim) return slot.Aim;
-  return base[w + ':' + t] ?? defaultRifleGrip();
+  return base[w + ':' + t] ?? base['player:' + t] ?? defaultRifleGrip();
 }
 export function hasGrip(w: FitWho, t: FitTool, clip: string) {
-  const slot = bag(w)[t];
+  const slot = sharedEnemy(w, t) ? book.player[t] : bag(w)[t];
   return !!(slot && slot[clip]);
 }
-export function putGrip(clip: string, g: RifleGrip) { slot()[clip] = g; }
+export function putGrip(clip: string, g: RifleGrip) {
+  if (sharedEnemy(who, tool)) { putGripAt('enemy', tool, clip, g); return; }
+  slot()[clip] = g;
+}
 export function putGripAt(w: FitWho, t: FitTool, clip: string, g: RifleGrip) {
+  if (sharedEnemy(w, t)) {
+    book.player[t][clip] = g;
+    book.enemy[t][clip] = copyGrip(g);
+    return;
+  }
   const side = book[w] as unknown as Record<string, Record<string, RifleGrip>>;
   if (!side[t]) side[t] = {};
   side[t][clip] = g;
 }
-export function dropGrip(clip: string) { delete slot()[clip]; }
+export function dropGrip(clip: string) {
+  if (sharedEnemy(who, tool)) {
+    delete book.player[tool][clip];
+    delete book.enemy[tool][clip];
+    return;
+  }
+  delete slot()[clip];
+}
 export function poseFallback() {
   if (tool === 'axe') return 'Idle';
   return who === 'enemy' ? 'Idle' : 'Aim';
@@ -131,6 +150,10 @@ export async function loadGear() {
   } catch { /* ignore */ }
   level.gear = book;
   level.rifle = book.player.rifle;
+  for (const t of ['rifle', 'axe'] as const) {
+    book.enemy[t] = {};
+    for (const k in book.player[t]) book.enemy[t][k] = copyGrip(book.player[t][k]);
+  }
 }
 
 export async function saveGear(): Promise<boolean> {
@@ -154,6 +177,7 @@ export function ensureEnemy() {
   const root = spawnChar('raider');
   root.visible = false;
   const anim = new Anim(root, { ...(clips.raider ?? {}) });
+  tuneRaiderAnim(anim);
   anim.play('Idle');
   const sc = handScale(root);
   const rifle = new THREE.Group();
@@ -222,8 +246,15 @@ export function applyFit(model: THREE.Object3D, weapon: THREE.Object3D, w: FitWh
     const b = findBone(model, bn);
     const a = g.arms[bn];
     if (!b) continue;
-    b.quaternion.set(a.q[0] || 0, a.q[1] || 0, a.q[2] || 0, a.q[3] ?? 1);
-    b.position.set(a.p[0] || 0, a.p[1] || 0, a.p[2] || 0);
+    let px = a.p[0] || 0, py = a.p[1] || 0, pz = a.p[2] || 0;
+    let qx = a.q[0] || 0, qy = a.q[1] || 0, qz = a.q[2] || 0, qw = a.q[3] ?? 1;
+    if (w === 'enemy') {
+      const m = boneFromHero(bn, [px, py, pz], [qx, qy, qz, qw]);
+      px = m.p[0]; py = m.p[1]; pz = m.p[2];
+      qx = m.q[0]; qy = m.q[1]; qz = m.q[2]; qw = m.q[3];
+    }
+    b.quaternion.set(qx, qy, qz, qw);
+    b.position.set(px, py, pz);
   }
 }
 export function upperBones() { return ARM_BONES; }

@@ -2183,7 +2183,8 @@ function renderRifleAnims() {
   const cur = rifleEditorClip();
   const names = clipNames();
   box.innerHTML = names.map((n) => {
-    const ok = n === 'AimWalk' ? !!(fitAnim()?.acts.Walk && fitAnim()?.acts.Aim) : !!fitAnim()?.acts[n];
+    const legs = fitAnim()?.acts.NativeWalk || fitAnim()?.acts.Walk;
+    const ok = n === 'AimWalk' ? !!(legs && fitAnim()?.acts.Aim) : !!fitAnim()?.acts[n];
     return `<button data-ra="${n}" class="${n === cur ? 'on' : ''}" ${ok ? '' : 'disabled'}>${RIFLE_LABEL[n] ?? n}${ok ? '' : ' (manca)'}</button>`;
   }).join('');
   box.querySelectorAll<HTMLButtonElement>('button[data-ra]').forEach((b) => (b.onclick = () => pickRifleAnim(b.dataset.ra!)));
@@ -2268,7 +2269,9 @@ function enterRifleEdit() {
   if (panel && host) host.appendChild(panel);
   const help = root.querySelector('#dz-gearhelp');
   if (help) help.textContent = who === 'enemy'
-    ? (tool === 'axe' ? 'Nemici con l\'ascia. Pose loro, non quelle del player.' : 'Nemici col fucile. Pose loro, non quelle del player.')
+    ? (tool === 'axe'
+      ? 'Nemici con l\'ascia. Stessi agganci e stesse pose del player (Mano destra), compresi Ferma arti. Salva il mondo li tiene. Niente arco.'
+      : 'Nemici col fucile. Stessi agganci e stesse pose del player (Mano destra), compresi Ferma arti. Salva il mondo li tiene. Niente arco.')
     : tool === 'axe' ? 'Ascia del player. Pose sue, non quelle del fucile.'
     : tool === 'arrow' ? 'Freccia del player. Posizione, rotazione e scala sue, per ogni animazione del fucile. Le braccia restano quelle dell\'arco.'
     : tool === 'bow' ? 'Arco del player. Stesse animazioni del fucile, pose sue, separate da ascia e fucile. La freccia si sistema a parte.'
@@ -2744,6 +2747,7 @@ function buildUI() {
         <div id="dz-axhost"></div>
       </section>
       <section data-p="enemy" style="display:none">
+        <div class="dz-help">Modello <b>Raider nuovo</b>, lo stesso scheletro del player. Solo <b>Fucile nemici</b> e <b>Ascia nemici</b>: clip, sfumature, Ferma arti e agganci su Mano destra sono quelli già salvati sul player e restano allineati. Poi <b>Salva il mondo</b>. L'arco non c'è.</div>
         <div class="dz-btns"><button id="dz-enrifle" class="on">Fucile nemici</button><button id="dz-enaxe">Ascia nemici</button></div>
         <div id="dz-enhost"></div>
       </section>

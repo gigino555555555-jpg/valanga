@@ -1,7 +1,7 @@
 {
   "characters": {
     "raider": {
-      "baseModel": "assets/characters/raider/raider.glb",
+      "baseModel": "assets nuovi/Raider nuovo.glb",
       "rigTaskId": "library:8d13332858b7f69069e6d60d66429beca4306742eae978098f6ade6746ebf5f7",
       "animations": {},
       "forward": "+z",

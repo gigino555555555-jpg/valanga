@@ -60,12 +60,181 @@ function aimFacesWalk() {
   if (hero.Aim) faceLike(hero.Aim, yaw);
   if (hero.Shoot) faceLike(hero.Shoot, yaw);
 }
+/** served from public/, same bytes as the file in `assets nuovi` */
+export const RAIDER_GLB = encodeURI('assets nuovi/Raider nuovo.glb');
+/**
+ * Mixamo names on Raider nuovo → the 28 hero joints.
+ * Extra fingers stay on their own names: the hero clips do not move them.
+ */
+const RAIDER_BONE: Record<string, string> = {
+  'mixamorig:Hips': 'Hips',
+  'mixamorig:Spine': 'Spine',
+  'mixamorig:Spine1': 'Chest',
+  'mixamorig:Spine2': 'UpperChest',
+  'mixamorig:Neck': 'Neck',
+  'mixamorig:Head': 'Head',
+  'mixamorig:HeadTop_End': 'HeadTop',
+  headfront: 'HeadFront',
+  'mixamorig:LeftShoulder': 'LeftShoulder',
+  'mixamorig:LeftArm': 'LeftUpperArm',
+  'mixamorig:LeftForeArm': 'LeftLowerArm',
+  'mixamorig:LeftHand': 'LeftHand',
+  'mixamorig:LeftHandMiddle1': 'LeftMiddleProximal',
+  'mixamorig:RightShoulder': 'RightShoulder',
+  'mixamorig:RightArm': 'RightUpperArm',
+  'mixamorig:RightForeArm': 'RightLowerArm',
+  'mixamorig:RightHand': 'RightHand',
+  'mixamorig:RightHandMiddle1': 'RightMiddleProximal',
+  'mixamorig:LeftUpLeg': 'LeftUpperLeg',
+  'mixamorig:LeftLeg': 'LeftLowerLeg',
+  'mixamorig:LeftFoot': 'LeftFoot',
+  'mixamorig:LeftToeBase': 'LeftToes',
+  'mixamorig:LeftToe_End': 'LeftToeEnd',
+  'mixamorig:RightUpLeg': 'RightUpperLeg',
+  'mixamorig:RightLeg': 'RightLowerLeg',
+  'mixamorig:RightFoot': 'RightFoot',
+  'mixamorig:RightToeBase': 'RightToes',
+  'mixamorig:RightToe_End': 'RightToeEnd',
+};
+type BoneRest = { p: THREE.Vector3; q: THREE.Quaternion };
+const heroRest = new Map<string, BoneRest>();
+const raiderRest = new Map<string, BoneRest>();
+function readRests(root: THREE.Object3D | null | undefined, into: Map<string, BoneRest>) {
+  into.clear();
+  if (!root) return;
+  root.traverse((o) => {
+    if (!o.name) return;
+    into.set(o.name, { p: o.position.clone(), q: o.quaternion.clone() });
+  });
+}
+/** same swing the hero clip makes, measured from each rig's own rest. Raw quaternions twist this body: the rests are not equal. */
+function retargetClip(src: THREE.AnimationClip): THREE.AnimationClip {
+  const tracks: THREE.KeyframeTrack[] = [];
+  for (const tr of src.tracks) {
+    const dot = tr.name.lastIndexOf('.');
+    if (dot < 0) continue;
+    const bone = tr.name.slice(0, dot);
+    const prop = tr.name.slice(dot + 1);
+    const h = heroRest.get(bone);
+    const r = raiderRest.get(bone);
+    if (!h || !r) continue;
+    const times = Array.from(tr.times);
+    if (prop === 'quaternion') {
+      const fix = r.q.clone().multiply(h.q.clone().invert());
+      const v = tr.values;
+      const out = new Float32Array(v.length);
+      const q = new THREE.Quaternion();
+      for (let i = 0; i < v.length; i += 4) {
+        q.set(v[i], v[i + 1], v[i + 2], v[i + 3]).premultiply(fix);
+        out[i] = q.x; out[i + 1] = q.y; out[i + 2] = q.z; out[i + 3] = q.w;
+      }
+      const nt = new THREE.QuaternionKeyframeTrack(bone + '.quaternion', times, out);
+      nt.setInterpolation(tr.getInterpolation());
+      tracks.push(nt);
+    } else if (prop === 'position') {
+      const v = tr.values;
+      const out = new Float32Array(v.length);
+      for (let i = 0; i < v.length; i += 3) {
+        out[i] = r.p.x + (v[i] - h.p.x);
+        out[i + 1] = r.p.y + (v[i + 1] - h.p.y);
+        out[i + 2] = r.p.z + (v[i + 2] - h.p.z);
+      }
+      const nt = new THREE.VectorKeyframeTrack(bone + '.position', times, out);
+      nt.setInterpolation(tr.getInterpolation());
+      tracks.push(nt);
+    } else if (prop === 'scale') {
+      const nt = new THREE.VectorKeyframeTrack(bone + '.scale', times, Array.from(tr.values));
+      nt.setInterpolation(tr.getInterpolation());
+      tracks.push(nt);
+    }
+  }
+  const clip = new THREE.AnimationClip(src.name, src.duration, tracks);
+  (clip as unknown as { uuid: string }).uuid = THREE.MathUtils.generateUUID();
+  return clip;
+}
+function renameNative(src: THREE.AnimationClip, name: string): THREE.AnimationClip {
+  const tracks: THREE.KeyframeTrack[] = [];
+  for (const tr of src.tracks) {
+    const dot = tr.name.lastIndexOf('.');
+    if (dot < 0) continue;
+    const bone = tr.name.slice(0, dot);
+    const prop = tr.name.slice(dot + 1);
+    const mapped = RAIDER_BONE[bone] ?? bone;
+    const nt = tr.clone();
+    nt.name = mapped + '.' + prop;
+    tracks.push(nt);
+  }
+  const clip = new THREE.AnimationClip(name, src.duration, tracks);
+  (clip as unknown as { uuid: string }).uuid = THREE.MathUtils.generateUUID();
+  return clip;
+}
+function dressRaider() {
+  const g = gltfs.raider;
+  if (!g) return;
+  g.scene.traverse((o) => {
+    const n = RAIDER_BONE[o.name];
+    if (n) o.name = n;
+  });
+  readRests(gltfs.hero?.scene ?? null, heroRest);
+  readRests(g.scene, raiderRest);
+  const hero = clips.hero ?? {};
+  const set: Record<string, THREE.AnimationClip> = {};
+  for (const n of ['Idle', 'Walk', 'Jog', 'Sprint', 'Aim', 'Shoot', 'Axe', 'Hit', 'Death', 'Attack']) {
+    const c = hero[n];
+    if (c) set[n] = retargetClip(c);
+  }
+  for (const c of g.animations ?? []) {
+    const key = /run/i.test(c.name) ? 'NativeRun' : /walk/i.test(c.name) ? 'NativeWalk' : '';
+    if (key && !set[key]) set[key] = renameNative(c, key);
+  }
+  clips.raider = set;
+}
+/** saved hero bone pose → this raider's rest. Unknown bones are left alone. */
+export function boneFromHero(name: string, p: number[], q: number[]) {
+  const h = heroRest.get(name);
+  const r = raiderRest.get(name);
+  if (!h || !r) return { p, q };
+  const qi = new THREE.Quaternion(q[0] || 0, q[1] || 0, q[2] || 0, q[3] ?? 1);
+  qi.premultiply(r.q.clone().multiply(h.q.clone().invert()));
+  return {
+    p: [r.p.x + ((p[0] || 0) - h.p.x), r.p.y + ((p[1] || 0) - h.p.y), r.p.z + ((p[2] || 0) - h.p.z)],
+    q: [qi.x, qi.y, qi.z, qi.w],
+  };
+}
+/** inverse of boneFromHero, so an edit on the raider is stored in hero space */
+export function boneToHero(name: string, p: number[], q: number[]) {
+  const h = heroRest.get(name);
+  const r = raiderRest.get(name);
+  if (!h || !r) return null;
+  const qi = new THREE.Quaternion(q[0] || 0, q[1] || 0, q[2] || 0, q[3] ?? 1);
+  qi.premultiply(h.q.clone().multiply(r.q.clone().invert()));
+  return {
+    p: [h.p.x + ((p[0] || 0) - r.p.x), h.p.y + ((p[1] || 0) - r.p.y), h.p.z + ((p[2] || 0) - r.p.z)],
+    q: [qi.x, qi.y, qi.z, qi.w],
+  };
+}
+const RAIDER_SYNC = ['Walk', 'Jog', 'Sprint', 'NativeWalk', 'NativeRun'];
+const RAIDER_PHASE: Record<string, { off: number; cyc: number }> = {
+  Walk: { off: .26, cyc: 1 },
+  Jog: { off: .9, cyc: 1 },
+  Sprint: { off: .21, cyc: 1 },
+  NativeWalk: { off: .26, cyc: 1 },
+  NativeRun: { off: .9, cyc: 1 },
+};
+export function tuneRaiderAnim(anim: Anim) {
+  anim.sync = RAIDER_SYNC.slice();
+  for (const k in RAIDER_PHASE) {
+    anim.syncOff[k] = RAIDER_PHASE[k].off;
+    anim.syncCyc[k] = RAIDER_PHASE[k].cyc;
+  }
+}
 export async function loadAll(onProgress: (f: number) => void) {
-  const chars = ['hero', 'raider', 'wolf', 'deer', 'bear', 'boar', 'rabbit'];
+  const chars = ['hero', 'wolf', 'deer', 'bear', 'boar', 'rabbit'];
   const jobs: Promise<void>[] = [];
-  let done = 0; const total = chars.length + 8;
+  let done = 0; const total = chars.length + 9;
   const tick = () => onProgress(++done / total);
   for (const c of chars) jobs.push(loader.loadAsync(`assets/characters/${c}/${c}.glb`).then((g) => { gltfs[c] = g; }).catch(() => { gltfs[c] = null; }).finally(tick));
+  jobs.push(loader.loadAsync(RAIDER_GLB).then((g) => { gltfs.raider = g; }).catch(() => { gltfs.raider = null; }).finally(tick));
   jobs.push(loader.loadAsync('assets/props/vehicles/offroad.glb').then((g) => { gltfs.offroad = g; }).catch(() => { gltfs.offroad = null; }).finally(tick));
   jobs.push(loader.loadAsync('assets/models/axe.glb').then((g) => { gltfs.axe = g; }).catch(() => { gltfs.axe = null; }).finally(tick));
   jobs.push(loader.loadAsync('assets/models/campfire.glb').then((g) => { gltfs.campfire = g; }).catch(() => { gltfs.campfire = null; }).finally(tick));
@@ -74,7 +243,6 @@ export async function loadAll(onProgress: (f: number) => void) {
   jobs.push(loader.loadAsync('assets/models/bow.glb').then((g) => { gltfs.bow = g; }).catch(() => { gltfs.bow = null; }).finally(tick));
   jobs.push(loader.loadAsync('assets/models/arrow.glb').then((g) => { gltfs.arrow = g; }).catch(() => { gltfs.arrow = null; }).finally(tick));
   const heroAnims = ['Idle', 'Walk', 'Jog', 'Sprint', 'Carry', 'Chop', 'Attack', 'Axe', 'Drive', 'PickUp', 'Death', 'Wake', 'Torch', 'Hit', 'Bandage', 'Eat', 'Fix', 'Tired', 'Aim', 'Shoot', 'Interact', 'Stagger', 'DeepWalk', 'ClimbUp', 'ClimbDown', 'ClimbTop'];
-  const raiderAnims = ['Idle', 'Walk', 'Jog', 'Attack', 'Hit', 'Death', 'Aim', 'Shoot'];
   const lj = async (who: string, names: string[]) => {
     clips[who] = {};
     await Promise.all(names.map(async (n) => {
@@ -86,8 +254,9 @@ export async function loadAll(onProgress: (f: number) => void) {
       } catch { /* missing clip: character just won't play it */ }
     }));
   };
-  jobs.push(Promise.all([lj('hero', heroAnims), lj('raider', raiderAnims)]).then(() => { aimFacesWalk(); aliasClimb(); }).finally(tick));
+  jobs.push(lj('hero', heroAnims).then(() => { aimFacesWalk(); aliasClimb(); }).finally(tick));
   await Promise.all(jobs);
+  dressRaider();
 }
 export function spawnChar(name: string): THREE.Object3D {
   const g = gltfs[name];
