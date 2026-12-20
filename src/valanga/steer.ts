@@ -536,8 +536,15 @@ export class AgentSteeringController {
         nz = pos.z + slide.z * stepLen;
         if (blockedPoint(opt.kind, pos.x, pos.z, nx, nz, pad)) { nx = pos.x; nz = pos.z; }
       }
+      const keptX = nx, keptZ = nz;
       const nav = steerNav(opt.kind, pos.x, pos.z, nx, nz);
-      nx = nav.x; nz = nav.z;
+      // a green cell does not cancel a wall or a prop: the baked footprint wins
+      if (overlap(nav.x, nav.z, pad)) {
+        nx = keptX; nz = keptZ;
+        if (overlap(nx, nz, pad)) { nx = pos.x; nz = pos.z; }
+      } else {
+        nx = nav.x; nz = nav.z;
+      }
       if (rampZone(nx, nz) === 'bank') {
         const esc = rampEscape(nx, nz);
         if (esc) { nx += esc.x; nz += esc.z; }

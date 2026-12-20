@@ -926,25 +926,12 @@ export function executeRaider(r) {
 	r.healT = 0;
 	killRaider(r);
 }
-export function alertRaiders(x, z, rad, shot = false) {
+export function alertRaiders(x, z, rad) {
 	for (const rd of raiders) {
 		if (rd.dead || Math.hypot(rd.pos.x - x, rd.pos.z - z) >= rad) continue;
 		if ((rd.alert ?? 0) >= 2) continue;
+		if (rd.onShot && (rd.susT ?? 0) > 0) continue;
 		rd.hostile = true;
-		if (shot) {
-			rd.alert = 1;
-			rd.hunt = true;
-			rd.susT = 40;
-			rd.searchX = x;
-			rd.searchZ = z;
-			rd.seenX = x;
-			rd.seenZ = z;
-			rd.sweepX = null;
-			rd.sweeping = false;
-			rd.holdAim = false;
-			rd.state = "search";
-			continue;
-		}
 		if (rd.hunt && (rd.susT ?? 0) > 0) continue;
 		rd.searchX = x;
 		rd.searchZ = z;
@@ -955,6 +942,70 @@ export function alertRaiders(x, z, rad, shot = false) {
 			rd.timer = 6;
 		}
 	}
+}
+/** one invisible gunshot mark. Replaced by the next shot, gone 50 real seconds after the last one. */
+let gunWp: { x: number; z: number; life: number } | null = null;
+function nearestOpen(x, z) {
+	if (!navMaskOn()) {
+		if (!blocked(x, z, x + 0.05, z + 0.05)) return { x, z };
+	} else {
+		const rank = navSpawnRank('raider', x, z);
+		const solid = blocked(x, z, x + 0.05, z + 0.05);
+		if (rank !== 0 && !solid) return { x, z };
+		for (let rad = 2; rad <= 80; rad += 2) {
+			const n = Math.max(8, Math.round(rad * 1.6));
+			for (let k = 0; k < n; k++) {
+				const a = (k / n) * 6.28;
+				const px = x + Math.sin(a) * rad, pz = z + Math.cos(a) * rad;
+				if (navSpawnRank('raider', px, pz) !== 2) continue;
+				if (blocked(px, pz, px + 0.05, pz)) continue;
+				return { x: px, z: pz };
+			}
+		}
+	}
+	for (let rad = 1.6; rad <= 8; rad += 1.6) {
+		for (let k = 0; k < 8; k++) {
+			const a = (k / 8) * 6.28;
+			const px = x + Math.sin(a) * rad, pz = z + Math.cos(a) * rad;
+			if (!spotOpen(px, pz)) continue;
+			if (blocked(px, pz, px + 0.05, pz)) continue;
+			return { x: px, z: pz };
+		}
+	}
+	return { x, z };
+}
+/** player rifle only. One invisible mark, replaced every shot, gone 50 real seconds after the last. */
+export function markGunshot(x, z) {
+	const spot = nearestOpen(x, z);
+	gunWp = { x: spot.x, z: spot.z, life: 50 };
+	for (const rd of raiders) {
+		if (rd.dead || (rd.alert ?? 0) >= 2) continue;
+		if (Math.hypot(rd.pos.x - x, rd.pos.z - z) >= 70) {
+			if (rd.onShot) calmShot(rd);
+			continue;
+		}
+		rd.hostile = true;
+		rd.alert = 1;
+		rd.hunt = true;
+		rd.onShot = true;
+		rd.susT = 40;
+		rd.searchX = spot.x;
+		rd.searchZ = spot.z;
+		rd.sweepX = null;
+		rd.sweeping = false;
+		rd.sweepLook = false;
+		rd.holdAim = false;
+		rd.state = "search";
+	}
+}
+function calmShot(rd) {
+	if (!rd.onShot || (rd.alert ?? 0) >= 2) return;
+	rd.onShot = false;
+	rd.hunt = false;
+	rd.alert = 0;
+	rd.searchX = null;
+	rd.sweepX = null;
+	rd.sweeping = false;
 }
 /** nothing solid (a wall, a tree trunk, a rock) between the two points */
 const _cols = [];
@@ -1239,6 +1290,13 @@ function pickSweep(r) {
 }
 export function updateRaiders(dt, player) {
 	frameFrustum();
+	if (gunWp) {
+		gunWp.life -= dt;
+		if (gunWp.life <= 0) {
+			gunWp = null;
+			for (const rd of raiders) calmShot(rd);
+		}
+	}
 	for (const r of raiders) {
 		const dx = player.pos.x - r.pos.x, dz = player.pos.z - r.pos.z, dist = Math.hypot(dx, dz);
 		if (r.stormHide && !r.dead) {
@@ -1298,6 +1356,7 @@ export function updateRaiders(dt, player) {
 			}
 			r.alert = 2;
 			r.hunt = false;
+			r.onShot = false;
 			r.seenX = player.pos.x;
 			r.seenZ = player.pos.z;
 			r.lose = 0.55;
@@ -1312,6 +1371,7 @@ export function updateRaiders(dt, player) {
 			if (r.susT <= 0) {
 				r.alert = 0;
 				r.hunt = false;
+				r.onShot = false;
 				r.searchX = null;
 				r.sweepX = null;
 				r.sweeping = false;
@@ -1339,74 +1399,82 @@ export function updateRaiders(dt, player) {
 			r.holdAim = false;
 			r.aim = 0;
 		} else if (!sees) {
-			const mouth = raiderMouth(r.pos.x, r.pos.z);
-			if (mouth) {
-				tx = mouth.x; tz = mouth.z;
-				want = Math.hypot(tx - r.pos.x, tz - r.pos.z) > 1.15 ? SPD_WALK : 0;
-				r.state = "patrol";
-			} else if (r.alert === 1 && r.searchX != null) {
-				let gx = r.searchX, gz = r.searchZ;
+			if (r.alert === 1 && r.onShot && r.searchX != null) {
+				const gx = r.searchX as number, gz = r.searchZ as number;
 				const at = Math.hypot(gx - r.pos.x, gz - r.pos.z);
-				if (r.hunt) {
-					if (!r.sweeping) {
-						if (at > 2.2 && pathOpen(r.pos.x, r.pos.z, gx, gz)) want = at > 12 ? SPD_JOG : SPD_WALK;
-						else { r.sweeping = true; r.sweepX = null; }
-					}
-					if (r.sweeping) {
-						const going = r.sweepX != null && !r.sweepLook;
-						const sd = going ? Math.hypot((r.sweepX as number) - r.pos.x, (r.sweepZ as number) - r.pos.z) : 99;
-						const lost = going && !pathOpen(r.pos.x, r.pos.z, r.sweepX, r.sweepZ);
-						if (r.sweepX == null || (r.sweepT ?? 0) <= 0 || (going && sd < 1.35) || lost) pickSweep(r);
-						r.sweepT -= dt;
-						gx = r.sweepX; gz = r.sweepZ;
-						if (r.sweepLook) want = 0;
-						else {
-							const left = Math.hypot((gx as number) - r.pos.x, (gz as number) - r.pos.z);
-							want = left < 1.2 ? 0 : left > 10 ? SPD_JOG : SPD_WALK;
-						}
-					}
-				} else want = at > 1.2 ? SPD_WALK : 0;
 				tx = gx; tz = gz;
+				want = at < 2.2 ? 0 : at > 8 ? SPD_JOG : SPD_WALK;
 				r.state = "search";
-			} else if (r.seeker) {
-				r.seekT = (r.seekT ?? 0) - dt;
-				const arrived = r.seekX != null && Math.hypot((r.seekX as number) - r.pos.x, (r.seekZ as number) - r.pos.z) < 1.7;
-				if (r.seekT <= 0 || r.seekX == null || arrived) {
-					if (r.backHome) {
-						let hx = r.home.x, hz = r.home.z, bd = 1e9;
-						for (const o of raiders) {
-							if (!o.home || o.dead) continue;
-							const d = Math.hypot(o.home.x - r.pos.x, o.home.z - r.pos.z);
-							if (d < bd) { bd = d; hx = o.home.x; hz = o.home.z; }
-						}
-						r.seekX = hx; r.seekZ = hz; r.backHome = false; r.seekT = 12;
-					} else {
-						let sx = r.home.x, sz = r.home.z;
-						for (let n = 0; n < 8; n++) {
-							const a = R() * 6.28, rad = 12 + R() * 22;
-							const px = r.home.x + Math.cos(a) * rad, pz = r.home.z + Math.sin(a) * rad;
-							if (navMaskOn() && !navSpawnRank('raider', px, pz)) continue;
-							sx = px; sz = pz; break;
-						}
-						r.seekX = sx; r.seekZ = sz; r.backHome = true; r.seekT = 12;
-					}
-				}
-				tx = r.seekX; tz = r.seekZ;
-				want = Math.hypot(tx - r.pos.x, tz - r.pos.z) > 1.4 ? SPD_WALK : 0;
-				r.state = "patrol";
-			} else if (r.state === "idle") {
-				want = 0;
-				if (r.timer <= 0) { r.state = "patrol"; r.timer = 4 + R() * 4; }
 			} else {
-				const roam = r.roam || 4;
-				const ang = Math.atan2(r.pos.x - r.home.x, r.pos.z - r.home.z);
-				const ring = Math.hypot(r.pos.x - r.home.x, r.pos.z - r.home.z);
-				const ahead = (ring < 0.4 ? (r.face || 0) : ang) + 0.9;
-				tx = r.home.x + Math.sin(ahead) * roam;
-				tz = r.home.z + Math.cos(ahead) * roam;
-				want = SPD_WALK;
-				r.state = "patrol";
-				if (r.timer <= 0) { r.state = "idle"; r.timer = 3 + R() * 3; }
+				const mouth = raiderMouth(r.pos.x, r.pos.z);
+				if (mouth) {
+					tx = mouth.x; tz = mouth.z;
+					want = Math.hypot(tx - r.pos.x, tz - r.pos.z) > 1.15 ? SPD_WALK : 0;
+					r.state = "patrol";
+				} else if (r.alert === 1 && r.searchX != null) {
+					let gx = r.searchX, gz = r.searchZ;
+					const at = Math.hypot(gx - r.pos.x, gz - r.pos.z);
+					if (r.hunt) {
+						if (!r.sweeping) {
+							if (at > 2.2 && pathOpen(r.pos.x, r.pos.z, gx, gz)) want = at > 12 ? SPD_JOG : SPD_WALK;
+							else { r.sweeping = true; r.sweepX = null; }
+						}
+						if (r.sweeping) {
+							const going = r.sweepX != null && !r.sweepLook;
+							const sd = going ? Math.hypot((r.sweepX as number) - r.pos.x, (r.sweepZ as number) - r.pos.z) : 99;
+							const lost = going && !pathOpen(r.pos.x, r.pos.z, r.sweepX, r.sweepZ);
+							if (r.sweepX == null || (r.sweepT ?? 0) <= 0 || (going && sd < 1.35) || lost) pickSweep(r);
+							r.sweepT -= dt;
+							gx = r.sweepX; gz = r.sweepZ;
+							if (r.sweepLook) want = 0;
+							else {
+								const left = Math.hypot((gx as number) - r.pos.x, (gz as number) - r.pos.z);
+								want = left < 1.2 ? 0 : left > 10 ? SPD_JOG : SPD_WALK;
+							}
+						}
+					} else want = at > 1.2 ? SPD_WALK : 0;
+					tx = gx; tz = gz;
+					r.state = "search";
+				} else if (r.seeker) {
+					r.seekT = (r.seekT ?? 0) - dt;
+					const arrived = r.seekX != null && Math.hypot((r.seekX as number) - r.pos.x, (r.seekZ as number) - r.pos.z) < 1.7;
+					if (r.seekT <= 0 || r.seekX == null || arrived) {
+						if (r.backHome) {
+							let hx = r.home.x, hz = r.home.z, bd = 1e9;
+							for (const o of raiders) {
+								if (!o.home || o.dead) continue;
+								const d = Math.hypot(o.home.x - r.pos.x, o.home.z - r.pos.z);
+								if (d < bd) { bd = d; hx = o.home.x; hz = o.home.z; }
+							}
+							r.seekX = hx; r.seekZ = hz; r.backHome = false; r.seekT = 12;
+						} else {
+							let sx = r.home.x, sz = r.home.z;
+							for (let n = 0; n < 8; n++) {
+								const a = R() * 6.28, rad = 12 + R() * 22;
+								const px = r.home.x + Math.cos(a) * rad, pz = r.home.z + Math.sin(a) * rad;
+								if (navMaskOn() && !navSpawnRank('raider', px, pz)) continue;
+								sx = px; sz = pz; break;
+							}
+							r.seekX = sx; r.seekZ = sz; r.backHome = true; r.seekT = 12;
+						}
+					}
+					tx = r.seekX; tz = r.seekZ;
+					want = Math.hypot(tx - r.pos.x, tz - r.pos.z) > 1.4 ? SPD_WALK : 0;
+					r.state = "patrol";
+				} else if (r.state === "idle") {
+					want = 0;
+					if (r.timer <= 0) { r.state = "patrol"; r.timer = 4 + R() * 4; }
+				} else {
+					const roam = r.roam || 4;
+					const ang = Math.atan2(r.pos.x - r.home.x, r.pos.z - r.home.z);
+					const ring = Math.hypot(r.pos.x - r.home.x, r.pos.z - r.home.z);
+					const ahead = (ring < 0.4 ? (r.face || 0) : ang) + 0.9;
+					tx = r.home.x + Math.sin(ahead) * roam;
+					tz = r.home.z + Math.cos(ahead) * roam;
+					want = SPD_WALK;
+					r.state = "patrol";
+					if (r.timer <= 0) { r.state = "idle"; r.timer = 3 + R() * 3; }
+				}
 			}
 		} else {
 			r.state = "chase";
@@ -1546,7 +1614,7 @@ export function updateRaiders(dt, player) {
 		const travelR = agentSteer.commit(r, "raider", ox, oz, dt, r.cruise > .2, .35);
 		pushOffTrunks(r.pos, 0.35);
 		const movedR = Math.hypot(r.pos.x - ox, r.pos.z - oz);
-		if (r.hunt && r.alert === 1 && want > 0.4 && movedR < 0.012) {
+		if (r.hunt && !r.onShot && r.alert === 1 && want > 0.4 && movedR < 0.012) {
 			r.stall = (r.stall || 0) + dt;
 			if (r.stall > 0.35) {
 				r.stall = 0;

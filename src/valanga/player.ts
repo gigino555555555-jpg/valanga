@@ -10,7 +10,7 @@ import { resolve, query, moveCircle } from './collide';
 import { ITEMS, RECIPES, carrySize } from './items';
 import { felled, buildings, setCutaway, treeAssets } from './world';
 import { pickups, removePickup, logs, spawnLog, containers, fires, spawnFire, shelters, spawnShelter, snares, spawnSnare, spawnPickup } from './entities';
-import { animals, damageAnimal, ACFG, raiders, damageRaider, alertRaiders, breath, spawnWolfPack, rollZone, lineClear, executeRaider } from './actors';
+import { animals, damageAnimal, ACFG, raiders, damageRaider, alertRaiders, markGunshot, breath, spawnWolfPack, rollZone, lineClear, executeRaider } from './actors';
 import { faunaSuspended, blizzardLocksWeather } from './blizzard';
 import { bloodDrop } from './blood';
 import { floorAt } from './terrain';
@@ -1784,7 +1784,7 @@ function shoot(target) {
 			a.timer = 6;
 		}
 	}
-	alertRaiders(P.pos.x, P.pos.z, 70, true);
+	markGunshot(P.pos.x, P.pos.z);
 }
 const bolts: { obj: THREE.Object3D; v: THREE.Vector3; life: number; stuck: boolean }[] = [];
 const _boltX = new THREE.Vector3();
