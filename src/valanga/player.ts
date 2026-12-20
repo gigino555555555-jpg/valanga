@@ -1347,7 +1347,7 @@ function attack() {
 		P.lock = dur;
 		const t = tree;
 		P.pendingHit = () => chopHit(t);
-		P.actT = dur * .58;
+		P.actT = chopHitIn;
 		return;
 	}
 	if (hasAxe && !clicked) {
@@ -1356,7 +1356,7 @@ function attack() {
 			const dur = playChop();
 			P.lock = dur;
 			P.pendingHit = () => wood.down ? chopDowned(wood.down) : chopLog(wood.log);
-			P.actT = dur * .58;
+			P.actT = chopHitIn;
 			return;
 		}
 	}
@@ -1390,15 +1390,50 @@ function attack() {
 	};
 	P.actT = .3 / ka;
 }
-/** Taglio played backwards: the Chop clip and the pose saved in the editor, from the last frame. */
+/** Taglio backwards. The first frames stay slow, then the swing speeds up so the strike has weight. */
+const CHOP_WIND = 0.14, CHOP_RAMP = 0.08, CHOP_SLOW = 0.75, CHOP_FAST = 2.7;
+let chopElapsed = 0, chopHitIn = 0;
+function chopSpeedAt(elapsed: number) {
+	if (elapsed <= CHOP_WIND) return CHOP_SLOW;
+	const u = Math.min(1, (elapsed - CHOP_WIND) / CHOP_RAMP);
+	const e = u * u * (3 - 2 * u);
+	return CHOP_SLOW + (CHOP_FAST - CHOP_SLOW) * e;
+}
+function chopRealFor(clip: number) {
+	const windClip = CHOP_WIND * CHOP_SLOW;
+	if (clip <= windClip) return clip / CHOP_SLOW;
+	const d = CHOP_FAST - CHOP_SLOW;
+	const rampClip = CHOP_SLOW * CHOP_RAMP + d * CHOP_RAMP * 0.5;
+	let left = clip - windClip;
+	if (left <= rampClip) {
+		let lo = 0, hi = CHOP_RAMP;
+		for (let i = 0; i < 14; i++) {
+			const mid = (lo + hi) / 2, s = mid / CHOP_RAMP;
+			const got = CHOP_SLOW * mid + d * CHOP_RAMP * (s * s * s - 0.5 * s * s * s * s);
+			if (got < left) lo = mid; else hi = mid;
+		}
+		return CHOP_WIND + (lo + hi) / 2;
+	}
+	left -= rampClip;
+	return CHOP_WIND + CHOP_RAMP + left / CHOP_FAST;
+}
+function stepChop(dt: number) {
+	if (P.anim?.holdClip !== "Chop") return;
+	const act = P.anim.acts.Chop;
+	if (!act) return;
+	chopElapsed += dt;
+	act.timeScale = -chopSpeedAt(chopElapsed);
+}
 function playChop() {
 	const act = P.anim?.acts?.Chop;
 	if (!act || !P.anim) return 0;
-	const dur = act.getClip().duration;
-	P.anim.crossFadeLocked("Chop", .1, false, -1, true);
-	act.time = dur;
-	act.timeScale = -1;
-	return dur;
+	const clip = act.getClip().duration;
+	P.anim.crossFadeLocked("Chop", .1, false, -CHOP_SLOW, true);
+	act.time = clip;
+	act.timeScale = -CHOP_SLOW;
+	chopElapsed = 0;
+	chopHitIn = chopRealFor(clip * .58);
+	return chopRealFor(clip);
 }
 function chopHit(t) {
 	if (!t.alive) return;
@@ -1958,6 +1993,7 @@ export function updatePlayer(dt) {
 	if (!firePlacing()) take("rclick");
 	tickCrate(dt);
 	const st = G.stats;
+	stepChop(dt);
 	P.anim.update(dt);
 	followGear(dt);
 	updateFalling(dt);
