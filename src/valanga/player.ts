@@ -1390,7 +1390,7 @@ function attack() {
 	};
 	P.actT = .3 / ka;
 }
-/** Taglio backwards. The first frames stay slow, then the swing speeds up so the strike has weight. */
+/** Taglio as saved on the axe in the editor. The first frames stay slow, then the swing speeds up. */
 const CHOP_WIND = 0.14, CHOP_RAMP = 0.08, CHOP_SLOW = 0.75, CHOP_FAST = 2.7;
 let chopElapsed = 0, chopHitIn = 0;
 function chopSpeedAt(elapsed: number) {
@@ -1422,17 +1422,17 @@ function stepChop(dt: number) {
 	const act = P.anim.acts.Chop;
 	if (!act) return;
 	chopElapsed += dt;
-	act.timeScale = -chopSpeedAt(chopElapsed);
+	act.timeScale = chopSpeedAt(chopElapsed);
 }
 function playChop() {
 	const act = P.anim?.acts?.Chop;
 	if (!act || !P.anim) return 0;
 	const clip = act.getClip().duration;
-	P.anim.crossFadeLocked("Chop", .1, false, -CHOP_SLOW, true);
-	act.time = clip;
-	act.timeScale = -CHOP_SLOW;
+	P.anim.crossFadeLocked("Chop", .08, false, CHOP_SLOW, true);
+	act.time = 0;
+	act.timeScale = CHOP_SLOW;
 	chopElapsed = 0;
-	chopHitIn = chopRealFor(clip * .58);
+	chopHitIn = chopRealFor(clip * .42);
 	return chopRealFor(clip);
 }
 function chopHit(t) {
