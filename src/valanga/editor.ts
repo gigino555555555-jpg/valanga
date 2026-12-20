@@ -2270,8 +2270,8 @@ function enterRifleEdit() {
   const help = root.querySelector('#dz-gearhelp');
   if (help) help.textContent = who === 'enemy'
     ? (tool === 'axe'
-      ? 'Nemici con l\'ascia. Stessi agganci e stesse pose del player (Mano destra), compresi Ferma arti. Salva il mondo li tiene. Niente arco.'
-      : 'Nemici col fucile. Stessi agganci e stesse pose del player (Mano destra), compresi Ferma arti. Salva il mondo li tiene. Niente arco.')
+      ? 'Nemici con l\'ascia. Partono dalle pose del player, ma salvarle qui non le modifica. Salva il mondo tiene solo i nemici. Niente arco.'
+      : 'Nemici col fucile. Partono dalle pose del player, ma salvarle qui non le modifica. Salva il mondo tiene solo i nemici. Niente arco.')
     : tool === 'axe' ? 'Ascia del player. Pose sue, non quelle del fucile.'
     : tool === 'arrow' ? 'Freccia del player. Posizione, rotazione e scala sue, per ogni animazione del fucile. Le braccia restano quelle dell\'arco.'
     : tool === 'bow' ? 'Arco del player. Stesse animazioni del fucile, pose sue, separate da ascia e fucile. La freccia si sistema a parte.'
@@ -2747,7 +2747,7 @@ function buildUI() {
         <div id="dz-axhost"></div>
       </section>
       <section data-p="enemy" style="display:none">
-        <div class="dz-help">Modello <b>Raider nuovo</b>, lo stesso scheletro del player. Solo <b>Fucile nemici</b> e <b>Ascia nemici</b>: clip, sfumature, Ferma arti e agganci su Mano destra sono quelli già salvati sul player e restano allineati. Poi <b>Salva il mondo</b>. L'arco non c'è.</div>
+        <div class="dz-help">Modello <b>Raider nuovo</b>. <b>Fucile nemici</b> e <b>Ascia nemici</b> partono dalle pose già salvate sul player. Modificarle non cambia il player. <b>Salva il mondo</b> tiene le pose dei nemici a parte. L'arco non c'è.</div>
         <div class="dz-btns"><button id="dz-enrifle" class="on">Fucile nemici</button><button id="dz-enaxe">Ascia nemici</button></div>
         <div id="dz-enhost"></div>
       </section>

@@ -1,6 +1,8 @@
-// Weapon poses (grip, arms, frozen upper body) for the player.
-// Raiders use the same rifle and axe book: Salva agganci and Salva il mondo keep one set.
-// The bow stays on the player. Salva agganci writes public/assets/level/gear.json.
+// Weapon poses (grip, arms, frozen upper body).
+// Player and raiders keep separate rifle/axe books. An enemy clip with no
+// save of its own still shows the player pose. Editing Nemici never writes
+// the player book. The bow stays on the player.
+// Salva agganci writes public/assets/level/gear.json.
 import * as THREE from 'three';
 import { G } from './state';
 import { level, emptyGear, defaultRifleGrip, type GearBook, type RifleGrip, ARM_BONES, RIFLE_BONES, TORSO_BONES } from './leveldata';
@@ -33,39 +35,34 @@ function bag(w: FitWho) {
   return book[w] as unknown as Record<FitTool, Record<string, RifleGrip>>;
 }
 function slot() { return bag(who)[tool]; }
-function sharedEnemy(w: FitWho, t: FitTool): t is 'rifle' | 'axe' {
-  return w === 'enemy' && (t === 'rifle' || t === 'axe');
+function enemyTool(t: FitTool): t is 'rifle' | 'axe' {
+  return t === 'rifle' || t === 'axe';
 }
 export function gripAt(w: FitWho, t: FitTool, clip: string): RifleGrip {
-  const slot = sharedEnemy(w, t) ? book.player[t] : bag(w)[t];
-  if (slot?.[clip]) return slot[clip];
-  if (clip === 'AimWalk' && slot?.Aim) return slot.Aim;
+  const own = bag(w)[t];
+  if (own?.[clip]) return own[clip];
+  if (clip === 'AimWalk' && own?.Aim) return own.Aim;
+  if (w === 'enemy' && enemyTool(t)) {
+    const shared = book.player[t];
+    if (shared?.[clip]) return shared[clip];
+    if (clip === 'AimWalk' && shared?.Aim) return shared.Aim;
+  }
   return base[w + ':' + t] ?? base['player:' + t] ?? defaultRifleGrip();
 }
 export function hasGrip(w: FitWho, t: FitTool, clip: string) {
-  const slot = sharedEnemy(w, t) ? book.player[t] : bag(w)[t];
-  return !!(slot && slot[clip]);
+  const own = bag(w)[t];
+  if (own?.[clip]) return true;
+  return w === 'enemy' && enemyTool(t) && !!book.player[t]?.[clip];
 }
 export function putGrip(clip: string, g: RifleGrip) {
-  if (sharedEnemy(who, tool)) { putGripAt('enemy', tool, clip, g); return; }
-  slot()[clip] = g;
+  putGripAt(who, tool, clip, g);
 }
 export function putGripAt(w: FitWho, t: FitTool, clip: string, g: RifleGrip) {
-  if (sharedEnemy(w, t)) {
-    book.player[t][clip] = g;
-    book.enemy[t][clip] = copyGrip(g);
-    return;
-  }
   const side = book[w] as unknown as Record<string, Record<string, RifleGrip>>;
   if (!side[t]) side[t] = {};
-  side[t][clip] = g;
+  side[t][clip] = copyGrip(g);
 }
 export function dropGrip(clip: string) {
-  if (sharedEnemy(who, tool)) {
-    delete book.player[tool][clip];
-    delete book.enemy[tool][clip];
-    return;
-  }
   delete slot()[clip];
 }
 export function poseFallback() {
@@ -150,10 +147,6 @@ export async function loadGear() {
   } catch { /* ignore */ }
   level.gear = book;
   level.rifle = book.player.rifle;
-  for (const t of ['rifle', 'axe'] as const) {
-    book.enemy[t] = {};
-    for (const k in book.player[t]) book.enemy[t][k] = copyGrip(book.player[t][k]);
-  }
 }
 
 export async function saveGear(): Promise<boolean> {
