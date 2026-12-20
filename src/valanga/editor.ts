@@ -36,7 +36,7 @@ import { addEnt, removeEnt, rebuildEnt, moveEnt, liveOf, showHelpers, KIND_NAMES
 import { HOUSE_KINDS } from './houses';
 import { attachFoliageShadow } from './foliagewind';
 import { WEATHERS } from './env';
-import { mountNav, setNavEditor, refreshNavGround, paintNavDisc, commitNav, clearNavMask, prefillNavRed, navCounts } from './nav';
+import { mountNav, setNavEditor, refreshNavGround, paintNavDisc, commitNav, clearNavMask, prefillNavRed, navCounts, setNavBlock } from './nav';
 import { mountHudEditor, setHudEditing } from './hudlayout';
 import { agentSteer } from './steer';
 
@@ -2634,6 +2634,8 @@ function buildUI() {
         <div class="dz-btns dz-nvtool"><button data-nv="1" class="on">Verde (Tutti)</button><button data-nv="8">Rosso (Tutti)</button><button data-nv="2">Solo No Lupi/Animali</button><button data-nv="4">Solo No Predoni</button><button data-nv="0">Gomma</button></div>
         ${row('Raggio pennello (m)', '<input type="range" id="dz-nvr" min="0.5" max="15" step="0.1" value="4"><em id="dz-nvrv">4</em>')}
         <div class="dz-btns"><button id="dz-nvfill">Pre-compila rosso automatico</button><button id="dz-nvclear" class="warn">Svuota maschera</button></div>
+        <label class="dz-check"><input type="checkbox" id="dz-nvblock" checked> Blocca percorso</label>
+        <div class="dz-help">Acceso di default. Pareti, pareti invisibili, rocce e oggetti solidi chiudono le celle sotto la loro sagoma. Il verde dipinto non le riapre e in partita non si vede nulla: il predone gira all'estremità. Le zone copertura restano i punti in cui si ferma, davanti alla faccia. Si salva con Salva il mondo.</div>
         <div class="dz-help" id="dz-nvstat"></div>
         <div class="dz-help">Verde: tutti ci passano e, se c'è del verde, gli spawn lo preferiscono. Rosso: vietato a tutti. Solo No Lupi/Animali: i predoni passano. Solo No Predoni: lupi e animali passano. Gomma torna neutro. Il rosso automatico segna acqua, montagne non valicabili (scarpate delle rampe sì, carreggiata no) e le rocce dell'editor. Se il player o il falò stanno nel rosso, lupi e predoni si fermano alle imboccature libere e le pattugliano, senza saltare dentro né teletrasportarsi.</div>
       </section>
@@ -3566,6 +3568,13 @@ function buildUI() {
   }));
   const nvr = q<HTMLInputElement>('#dz-nvr');
   nvr.oninput = () => { nv.r = Math.min(15, Math.max(0.5, parseFloat(nvr.value) || 4)); q('#dz-nvrv').textContent = String(Math.round(nv.r * 10) / 10); };
+  const nvBlock = q<HTMLInputElement>('#dz-nvblock');
+  nvBlock.checked = level.navBlock !== false;
+  nvBlock.onchange = () => {
+    setNavBlock(nvBlock.checked);
+    markDirty();
+    status(nvBlock.checked ? 'Gli oggetti chiudono il percorso. Il verde non li riapre.' : 'Oggetti liberi: vale solo il colore dipinto.');
+  };
   q('#dz-nvfill').onclick = () => {
     status('Segno acqua, montagne e rocce…');
     prefillNavRed();

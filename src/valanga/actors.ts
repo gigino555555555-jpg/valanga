@@ -3,10 +3,10 @@ import * as THREE from 'three';
 import { G, notify } from './state';
 import { heightAt, POI, PLAY, MAPK, normalAt, snowThick, waterDepth } from './terrain';
 import { navMaskOn, navSpawnRank, navOffCamera, navLineBlocked, navFlowAt, navChase, navMayChase, navShoreDir, navRedStuck, raiderMouth, NAV_FAR } from './nav';
-import { agentSteer, settleAgentY, getWalkableSurfaceY, matchIdleClip, pinIdleFrame } from './steer';
+import { agentSteer, settleAgentY, getWalkableSurfaceY, matchIdleClip, pinIdleFrame, steerAround } from './steer';
 import { applyFit, dominantClip, ENEMY_AXE_ANIMS, ENEMY_RIFLE_ANIMS } from './gear';
 import { spawnChar, gltfs, clips, Anim, findBone, makeRifleMesh, makeAxeMesh, tuneRaiderAnim } from './models';
-import { blocked, query, moveCircle } from './collide';
+import { blocked, query, moveCircle, blockingCol } from './collide';
 import { bloodDrop, bloodPool } from './blood';
 import { angleDiff, clamp, mulberry32 } from './util';
 import { sfx } from './audio';
@@ -1266,6 +1266,35 @@ function pathOpen(ax, az, bx, bz) {
 	if (blocked(ax, az, bx, bz)) return false;
 	return true;
 }
+/** a point just past the near end of the wall, rock or prop that stands between here and the goal. */
+function skirt(ax, az, gx, gz) {
+	const wall = steerAround(ax, az, gx, gz);
+	const col = blockingCol(ax, az, gx, gz);
+	if (!col) return wall;
+	const b = col.kind === 'c'
+		? { minX: col.x - col.r, maxX: col.x + col.r, minZ: col.z - col.r, maxZ: col.z + col.r }
+		: col;
+	if (b.maxX - b.minX > 70 || b.maxZ - b.minZ > 70) return wall;
+	const pad = 1.8;
+	const mx = (b.minX + b.maxX) * 0.5, mz = (b.minZ + b.maxZ) * 0.5;
+	const pts = [
+		{ x: b.minX - pad, z: mz },
+		{ x: b.maxX + pad, z: mz },
+		{ x: mx, z: b.minZ - pad },
+		{ x: mx, z: b.maxZ + pad },
+	];
+	let best = null, cost = 1e9;
+	for (const p of pts) {
+		if (blockingCol(ax, az, p.x, p.z)) continue;
+		if (navMaskOn() && navSpawnRank('raider', p.x, p.z) === 0) continue;
+		const c = Math.hypot(p.x - ax, p.z - az) + Math.hypot(gx - p.x, gz - p.z);
+		if (c < cost) { cost = c; best = p; }
+	}
+	if (!best) return wall;
+	if (!wall) return best;
+	const cw = Math.hypot(wall.x - ax, wall.z - az) + Math.hypot(gx - wall.x, gz - wall.z);
+	return cw < cost ? wall : best;
+}
 function pickLook(r) {
 	const a = (r.face || 0) + (R() < 0.5 ? -1 : 1) * (0.7 + R() * 1.5);
 	r.sweepX = r.pos.x + Math.sin(a) * 1.4;
@@ -1596,6 +1625,15 @@ export function updateRaiders(dt, player) {
 		}
 		const upperShot = !!(r.anim.ones && r.anim.ones.some((o) => o.active && o.upper));
 		if (r.anim.busy() && !upperShot && !healing) want = 0;
+		if (want > 0.15) {
+			const side = skirt(r.pos.x, r.pos.z, tx, tz);
+			if (side) {
+				const lost = r.skirtX == null || (r.skirtT ?? 0) <= 0 || blockingCol(r.pos.x, r.pos.z, r.skirtX, r.skirtZ);
+				if (lost) { r.skirtX = side.x; r.skirtZ = side.z; r.skirtT = 1.8; }
+				r.skirtT -= dt;
+				tx = r.skirtX; tz = r.skirtZ;
+			} else r.skirtT = 0;
+		}
 		const prevFace = r.face ?? r.heading;
 		const ox = r.pos.x, oz = r.pos.z;
 		const goalD = Math.hypot(tx - r.pos.x, tz - r.pos.z);

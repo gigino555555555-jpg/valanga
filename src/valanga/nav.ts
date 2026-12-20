@@ -4,8 +4,9 @@ import { WORLD, heightAt, waterDepth, liftAt, terrainFaceAt } from './terrain';
 import { rampZone, RAMP_WALK_NY } from './ramp';
 import { level } from './leveldata';
 import { layers } from './world';
-import { wallAxes } from './rockwall';
+import { wallAxes, WALL_THICK } from './rockwall';
 import { fires } from './entities';
+import { props } from './custom';
 import { G } from './state';
 
 export const NAV = 256;
@@ -14,6 +15,8 @@ const INF = 65535;
 
 /** 0 neutral, 1 green, 2 no fauna, 4 no raiders, 8 red. Brushes replace the cell. */
 const mask = new Uint8Array(CELLS);
+/** cells a solid prop, wall, gate or rock occupies. The paint brush cannot open these. */
+const occ = new Uint8Array(CELLS);
 const distF = new Uint16Array(CELLS);
 const distR = new Uint16Array(CELLS);
 const dxF = new Int8Array(CELLS);
@@ -59,6 +62,15 @@ const COL: Record<number, [number, number, number, number]> = {
 
 function bitOf(kind: NavKind) { return kind === 'fauna' ? (2 | 8) : (4 | 8); }
 function forbidden(kind: NavKind, v: number) { return (v & bitOf(kind)) !== 0; }
+function blocksNav() { return level.navBlock !== false; }
+/** painted red/forbidden, or a scene object sitting on the cell while Blocca percorso is on */
+function shut(i: number, bit: number) {
+  return ((mask[i] & bit) !== 0) || (blocksNav() && occ[i] !== 0);
+}
+export function setNavBlock(on: boolean) {
+  level.navBlock = on;
+  flowDirty = true;
+}
 
 function indexAt(x: number, z: number) {
   const span = WORLD * 2 || 1;
@@ -344,7 +356,7 @@ export function navOffCamera(x: number, z: number) {
 export function navSpawnRank(kind: NavKind, x: number, z: number): 0 | 1 | 2 {
   if (nzCount === 0) return 2;
   const i = indexAt(x, z);
-  if (forbidden(kind, mask[i])) return 0;
+  if (forbidden(kind, mask[i]) || (blocksNav() && occ[i] !== 0)) return 0;
   const dist = kind === 'fauna' ? distF : distR;
   if (flowBuilt && dist[i] >= INF) return 0;
   if (greenCount > 0) return (mask[i] & 1) ? 2 : 1;
@@ -364,7 +376,7 @@ function floodForbid(start: number, bit: number, into: number[]) {
       const jx = ix + D4[k][0], jz = iz + D4[k][1];
       if (jx < 0 || jz < 0 || jx >= NAV || jz >= NAV) continue;
       const n = jz * NAV + jx;
-      if (seen[n] || (mask[n] & bit) === 0) continue;
+      if (seen[n] || !shut(n, bit)) continue;
       seen[n] = 1;
       into.push(n);
       stack.push(n);
@@ -384,7 +396,7 @@ function buildKind(kind: NavKind, goals: number[]) {
   seen.fill(0);
   const comp: number[] = [];
   for (const g of goals) {
-    if ((mask[g] & bit) === 0) {
+    if (!shut(g, bit)) {
       if (dist[g] === INF) { dist[g] = 0; enq(g); }
       continue;
     }
@@ -400,7 +412,7 @@ function buildKind(kind: NavKind, goals: number[]) {
         const jx = ix + D4[k][0], jz = iz + D4[k][1];
         if (jx < 0 || jz < 0 || jx >= NAV || jz >= NAV) continue;
         const n = jz * NAV + jx;
-        if (mask[n] & bit) continue;
+        if (shut(n, bit)) continue;
         if (mask[n] & 1) greens.push(n); else anys.push(n);
       }
     }
@@ -420,10 +432,10 @@ function buildKind(kind: NavKind, goals: number[]) {
       if (jx < 0 || jz < 0 || jx >= NAV || jz >= NAV) continue;
       if (ox !== 0 && oz !== 0) {
         const a = iz * NAV + jx, b = jz * NAV + ix;
-        if ((mask[a] & bit) && (mask[b] & bit)) continue;
+        if (shut(a, bit) && shut(b, bit)) continue;
       }
       const n = jz * NAV + jx;
-      if (mask[n] & bit) continue;
+      if (shut(n, bit)) continue;
       if (dist[n] !== INF) continue;
       dist[n] = dist[c] + 1;
       dirX[n] = Math.sign(ix - jx);
@@ -439,12 +451,12 @@ function buildKind(kind: NavKind, goals: number[]) {
       for (let k = 0; k < 4; k++) {
         const jx = ix + D4[k][0], jz = iz + D4[k][1];
         if (jx < 0 || jz < 0 || jx >= NAV || jz >= NAV) continue;
-        if (mask[jz * NAV + jx] & bit) { inx += D4[k][0]; inz += D4[k][1]; }
+        if (shut(jz * NAV + jx, bit)) { inx += D4[k][0]; inz += D4[k][1]; }
       }
       let sx = Math.sign(-inz), sz = Math.sign(inx);
       if (sx === 0 && sz === 0) { sx = 1; sz = 0; }
       const jx = ix + sx, jz = iz + sz;
-      const ok = jx >= 0 && jz >= 0 && jx < NAV && jz < NAV && (mask[jz * NAV + jx] & bit) === 0;
+      const ok = jx >= 0 && jz >= 0 && jx < NAV && jz < NAV && !shut(jz * NAV + jx, bit);
       if (!ok) { sx = -sx || 1; sz = -sz; }
       dirX[i] = sx; dirZ[i] = sz;
     }
@@ -452,7 +464,7 @@ function buildKind(kind: NavKind, goals: number[]) {
   qh = 0; qt = 0;
   seen.fill(0);
   for (let i = 0; i < CELLS; i++) {
-    if (seen[i] || (mask[i] & bit) === 0) continue;
+    if (seen[i] || !shut(i, bit)) continue;
     comp.length = 0;
     floodForbid(i, bit, comp);
     let greens = 0;
@@ -464,7 +476,7 @@ function buildKind(kind: NavKind, goals: number[]) {
         const jx = ix + D4[k][0], jz = iz + D4[k][1];
         if (jx < 0 || jz < 0 || jx >= NAV || jz >= NAV) continue;
         const n = jz * NAV + jx;
-        if (mask[n] & bit) continue;
+        if (shut(n, bit)) continue;
         const g = (mask[n] & 1) !== 0;
         if (g) greens++;
         borders.push(c, D4[k][0], D4[k][1], g ? 1 : 0);
@@ -487,7 +499,7 @@ function buildKind(kind: NavKind, goals: number[]) {
       const jx = ix + D4[k][0], jz = iz + D4[k][1];
       if (jx < 0 || jz < 0 || jx >= NAV || jz >= NAV) continue;
       const n = jz * NAV + jx;
-      if ((mask[n] & bit) === 0) continue;
+      if (!shut(n, bit)) continue;
       if (dist[n] !== INF) continue;
       dist[n] = dist[c] + 1;
       dirX[n] = Math.sign(ix - jx);
@@ -497,7 +509,92 @@ function buildKind(kind: NavKind, goals: number[]) {
   }
 }
 
+function stampOcc(i: number) { if (i >= 0 && i < CELLS) occ[i] = 1; }
+function stampAabb(minX: number, maxX: number, minZ: number, maxZ: number) {
+  const span = WORLD * 2 || 1;
+  let ix0 = Math.floor(((minX + WORLD) / span) * NAV);
+  let ix1 = Math.floor(((maxX + WORLD) / span) * NAV);
+  let iz0 = Math.floor(((minZ + WORLD) / span) * NAV);
+  let iz1 = Math.floor(((maxZ + WORLD) / span) * NAV);
+  if (ix0 < 0) ix0 = 0; if (iz0 < 0) iz0 = 0;
+  if (ix1 >= NAV) ix1 = NAV - 1; if (iz1 >= NAV) iz1 = NAV - 1;
+  for (let iz = iz0; iz <= iz1; iz++) {
+    const z = -WORLD + (iz + 0.5) * (span / NAV);
+    if (z < minZ || z > maxZ) continue;
+    for (let ix = ix0; ix <= ix1; ix++) {
+      const x = -WORLD + (ix + 0.5) * (span / NAV);
+      if (x < minX || x > maxX) continue;
+      stampOcc(iz * NAV + ix);
+    }
+  }
+}
+function stampObb(cx: number, cz: number, ax: number, az: number, nx: number, nz: number, hx: number, hz: number) {
+  const span = WORLD * 2 || 1;
+  const cell = span / NAV;
+  const reach = Math.hypot(hx, hz) + cell;
+  let ix0 = Math.floor(((cx - reach + WORLD) / span) * NAV);
+  let ix1 = Math.floor(((cx + reach + WORLD) / span) * NAV);
+  let iz0 = Math.floor(((cz - reach + WORLD) / span) * NAV);
+  let iz1 = Math.floor(((cz + reach + WORLD) / span) * NAV);
+  if (ix0 < 0) ix0 = 0; if (iz0 < 0) iz0 = 0;
+  if (ix1 >= NAV) ix1 = NAV - 1; if (iz1 >= NAV) iz1 = NAV - 1;
+  const al = Math.hypot(ax, az) || 1, nl = Math.hypot(nx, nz) || 1;
+  const c = ax / al, s = az / al, nc = nx / nl, ns = nz / nl;
+  for (let iz = iz0; iz <= iz1; iz++) {
+    const z = -WORLD + (iz + 0.5) * cell;
+    for (let ix = ix0; ix <= ix1; ix++) {
+      const x = -WORLD + (ix + 0.5) * cell;
+      const dx = x - cx, dz = z - cz;
+      if (Math.abs(dx * c + dz * s) <= hx && Math.abs(dx * nc + dz * ns) <= hz) stampOcc(iz * NAV + ix);
+    }
+  }
+}
+function occCircle(x: number, z: number, r: number) {
+  stampAabb(x - r, x + r, z - r, z + r);
+}
+const _occE = new THREE.Euler();
+const _occQ = new THREE.Quaternion();
+const _occA = new THREE.Vector3();
+const _occN = new THREE.Vector3();
+function rebuildOcc() {
+  occ.fill(0);
+  if (!blocksNav()) return;
+  for (const w of level.walls) {
+    if (w.deck) continue;
+    const a = wallAxes(w);
+    stampObb(w.x, w.z, a.rx, a.rz, a.nx, a.nz, w.w * 0.5, Math.max(WALL_THICK * 0.5, 0.35));
+  }
+  for (const g of level.gates ?? []) {
+    _occE.set(g.rx || 0, g.yaw || 0, g.rz || 0, 'YXZ');
+    _occQ.setFromEuler(_occE);
+    _occA.set(1, 0, 0).applyQuaternion(_occQ);
+    _occN.set(0, 0, 1).applyQuaternion(_occQ);
+    stampObb(g.x, g.z, _occA.x, _occA.z, _occN.x, _occN.z, g.w * 0.5, Math.max(0.2, g.d * 0.5));
+  }
+  for (const c of layers.rockCols) {
+    if (!c.active || c.r < 0.35) continue;
+    occCircle(c.x, c.z, c.r);
+  }
+  for (const pr of props) {
+    if (pr.taken || pr.place.noCol || !pr.def.opts.solid || pr.def.opts.tree) continue;
+    const col = pr.col;
+    if (col && (col.kind === 'b' || col.kind === 'p')) stampAabb(col.minX, col.maxX, col.minZ, col.maxZ);
+    else if (col && col.kind === 'c') occCircle(col.x, col.z, Math.max(0.4, col.r));
+    else {
+      const hx = Math.max(0.4, pr.size.x * Math.abs(pr.obj.scale.x) * 0.5);
+      const hz = Math.max(0.4, pr.size.z * Math.abs(pr.obj.scale.z) * 0.5);
+      _occE.setFromQuaternion(pr.obj.quaternion, 'YXZ');
+      const yaw = _occE.y, c = Math.cos(yaw), s = Math.sin(yaw);
+      stampObb(pr.obj.position.x, pr.obj.position.z, c, -s, s, c, hx, hz);
+    }
+    for (const ex of pr.extra) {
+      if (ex.kind === 'c') occCircle(ex.x, ex.z, Math.max(0.35, ex.r));
+    }
+  }
+}
+
 function rebuild(px: number, pz: number, fx: number | null, fz: number | null) {
+  rebuildOcc();
   const goals = [indexAt(px, pz)];
   if (fx != null && fz != null) {
     const f = indexAt(fx, fz);
@@ -533,7 +630,7 @@ function stepOk(kind: NavKind, ox: number, oz: number, nx: number, nz: number, i
   if (!inside) {
     for (let s = 1; s <= 3; s++) {
       const t = s / 3;
-      if (mask[indexAt(ox + (nx - ox) * t, oz + (nz - oz) * t)] & bit) return false;
+      if (shut(indexAt(ox + (nx - ox) * t, oz + (nz - oz) * t), bit)) return false;
     }
     return true;
   }
@@ -542,10 +639,10 @@ function stepOk(kind: NavKind, ox: number, oz: number, nx: number, nz: number, i
   for (let s = 1; s <= 3; s++) {
     const t = s / 3;
     const j = indexAt(ox + (nx - ox) * t, oz + (nz - oz) * t);
-    if ((mask[j] & bit) && dist[j] > d0) return false;
+    if (shut(j, bit) && dist[j] > d0) return false;
   }
   const j1 = indexAt(nx, nz);
-  if ((mask[j1] & bit) === 0) return true;
+  if (!shut(j1, bit)) return true;
   return dist[j1] < d0 && dist[j1] < INF;
 }
 
@@ -585,7 +682,7 @@ export function steerNav(kind: NavKind, ox: number, oz: number, nx: number, nz: 
   if (step < 1e-5) return { x: nx, z: nz };
   const bit = bitOf(kind);
   const i0 = indexAt(ox, oz);
-  const inside = (mask[i0] & bit) !== 0;
+  const inside = shut(i0, bit);
   if (!inside) {
     if (stepOk(kind, ox, oz, nx, nz, false)) return { x: nx, z: nz };
     return slideAlong(kind, ox, oz, step, false) ?? { x: ox, z: oz };
@@ -605,7 +702,7 @@ export function navLineBlocked(kind: NavKind, x0: number, z0: number, x1: number
   const n = Math.max(1, Math.ceil(len / 0.5));
   for (let s = 0; s <= n; s++) {
     const t = s / n;
-    if (mask[indexAt(x0 + (x1 - x0) * t, z0 + (z1 - z0) * t)] & bit) return true;
+    if (shut(indexAt(x0 + (x1 - x0) * t, z0 + (z1 - z0) * t), bit)) return true;
   }
   return false;
 }
@@ -669,7 +766,7 @@ function collectMouths(start: number, bit: number) {
       const jx = ix + D4[k][0], jz = iz + D4[k][1];
       if (jx < 0 || jz < 0 || jx >= NAV || jz >= NAV) continue;
       const n = jz * NAV + jx;
-      if (mask[n] & bit) {
+      if (shut(n, bit)) {
         if (!mouthSeen[n]) { mouthSeen[n] = 1; q.push(n); }
       } else if (!seenM.has(n)) {
         seenM.add(n);
@@ -684,7 +781,7 @@ export function raiderMouth(x: number, z: number): { x: number; z: number } | nu
   if (!flowBuilt || nzCount === 0) return null;
   const bit = bitOf('raider');
   const pc = indexAt(navPX, navPZ);
-  if ((mask[pc] & bit) === 0) return null;
+  if (!shut(pc, bit)) return null;
   const key = sig + pc * 0.001;
   if (key !== mouthKey) {
     mouthKey = key;
@@ -736,7 +833,7 @@ export function navShoreDir(kind: NavKind, x: number, z: number) {
   for (let k = 0; k < 4; k++) {
     const jx = ix + D4[k][0], jz = iz + D4[k][1];
     if (jx < 0 || jz < 0 || jx >= NAV || jz >= NAV) continue;
-    if ((mask[jz * NAV + jx] & bit) === 0) continue;
+    if (!shut(jz * NAV + jx, bit)) continue;
     inx += D4[k][0];
     inz += D4[k][1];
     n++;
@@ -746,7 +843,7 @@ export function navShoreDir(kind: NavKind, x: number, z: number) {
     const len = Math.hypot(dx, dz);
     if (len < 1e-5) return null;
     const sx = x + (dx / len) * step, sz = z + (dz / len) * step;
-    if (mask[indexAt(sx, sz)] & bit) return null;
+    if (shut(indexAt(sx, sz), bit)) return null;
     const d1 = dist[indexAt(sx, sz)];
     if (d1 >= d0 || d1 >= INF) return null;
     return { x: dx / len, z: dz / len, dist: d1 };
@@ -760,7 +857,7 @@ export function navShoreDir(kind: NavKind, x: number, z: number) {
   }
   const flow = flowSample(kind, x, z);
   if (flow.x === 0 && flow.z === 0) return null;
-  if (mask[indexAt(x + flow.x * step, z + flow.z * step)] & bit) return null;
+  if (shut(indexAt(x + flow.x * step, z + flow.z * step), bit)) return null;
   return flow;
 }
 
