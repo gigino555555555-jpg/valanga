@@ -940,6 +940,7 @@ export function alertRaiders(x, z, rad, shot = false) {
 			rd.seenX = x;
 			rd.seenZ = z;
 			rd.sweepX = null;
+			rd.sweeping = false;
 			rd.holdAim = false;
 			rd.state = "search";
 			continue;
@@ -1200,9 +1201,41 @@ function beginSearch(r) {
 	r.searchX = r.seenX != null ? r.seenX : r.searchX;
 	r.searchZ = r.seenZ != null ? r.seenZ : r.searchZ;
 	r.sweepX = null;
+	r.sweeping = false;
 	r.holdAim = false;
 	r.aim = 0;
 	r.state = "search";
+}
+function spotOpen(x, z) {
+	return !navMaskOn() || navSpawnRank('raider', x, z) !== 0;
+}
+function pathOpen(ax, az, bx, bz) {
+	if (!spotOpen(bx, bz)) return false;
+	if (navLineBlocked('raider', ax, az, bx, bz)) return false;
+	if (blocked(ax, az, bx, bz)) return false;
+	return true;
+}
+function pickLook(r) {
+	const a = (r.face || 0) + (R() < 0.5 ? -1 : 1) * (0.7 + R() * 1.5);
+	r.sweepX = r.pos.x + Math.sin(a) * 1.4;
+	r.sweepZ = r.pos.z + Math.cos(a) * 1.4;
+	r.sweepT = 1.3 + R() * 0.9;
+	r.sweepLook = true;
+}
+function pickSweep(r) {
+	const sx = r.searchX as number, sz = r.searchZ as number;
+	for (let n = 0; n < 10; n++) {
+		const a = R() * 6.28, rad = 2 + R() * 4;
+		const x = sx + Math.sin(a) * rad, z = sz + Math.cos(a) * rad;
+		if (Math.hypot(x - r.pos.x, z - r.pos.z) < 1.5) continue;
+		if (!pathOpen(r.pos.x, r.pos.z, x, z)) continue;
+		r.sweepX = x;
+		r.sweepZ = z;
+		r.sweepT = 5 + R() * 2;
+		r.sweepLook = false;
+		return;
+	}
+	pickLook(r);
 }
 export function updateRaiders(dt, player) {
 	frameFrustum();
@@ -1281,6 +1314,7 @@ export function updateRaiders(dt, player) {
 				r.hunt = false;
 				r.searchX = null;
 				r.sweepX = null;
+				r.sweeping = false;
 			}
 		}
 		const sees = r.alert === 2 && !carSafe && !storm;
@@ -1314,17 +1348,23 @@ export function updateRaiders(dt, player) {
 				let gx = r.searchX, gz = r.searchZ;
 				const at = Math.hypot(gx - r.pos.x, gz - r.pos.z);
 				if (r.hunt) {
-					if (at < 2.4) {
-						if (r.sweepX == null || (r.sweepT ?? 0) <= 0 || Math.hypot((r.sweepX as number) - r.pos.x, (r.sweepZ as number) - r.pos.z) < 1.2) {
-							const a = R() * 6.28, rad = 3.2 + R() * 5.5;
-							r.sweepX = (r.searchX as number) + Math.sin(a) * rad;
-							r.sweepZ = (r.searchZ as number) + Math.cos(a) * rad;
-							r.sweepT = 2.8 + R() * 1.6;
-						}
+					if (!r.sweeping) {
+						if (at > 2.2 && pathOpen(r.pos.x, r.pos.z, gx, gz)) want = at > 12 ? SPD_JOG : SPD_WALK;
+						else { r.sweeping = true; r.sweepX = null; }
+					}
+					if (r.sweeping) {
+						const going = r.sweepX != null && !r.sweepLook;
+						const sd = going ? Math.hypot((r.sweepX as number) - r.pos.x, (r.sweepZ as number) - r.pos.z) : 99;
+						const lost = going && !pathOpen(r.pos.x, r.pos.z, r.sweepX, r.sweepZ);
+						if (r.sweepX == null || (r.sweepT ?? 0) <= 0 || (going && sd < 1.35) || lost) pickSweep(r);
 						r.sweepT -= dt;
 						gx = r.sweepX; gz = r.sweepZ;
-						want = SPD_WALK;
-					} else want = at > 12 ? SPD_JOG : SPD_WALK;
+						if (r.sweepLook) want = 0;
+						else {
+							const left = Math.hypot((gx as number) - r.pos.x, (gz as number) - r.pos.z);
+							want = left < 1.2 ? 0 : left > 10 ? SPD_JOG : SPD_WALK;
+						}
+					}
 				} else want = at > 1.2 ? SPD_WALK : 0;
 				tx = gx; tz = gz;
 				r.state = "search";
@@ -1506,6 +1546,16 @@ export function updateRaiders(dt, player) {
 		const travelR = agentSteer.commit(r, "raider", ox, oz, dt, r.cruise > .2, .35);
 		pushOffTrunks(r.pos, 0.35);
 		const movedR = Math.hypot(r.pos.x - ox, r.pos.z - oz);
+		if (r.hunt && r.alert === 1 && want > 0.4 && movedR < 0.012) {
+			r.stall = (r.stall || 0) + dt;
+			if (r.stall > 0.35) {
+				r.stall = 0;
+				r.sweeping = true;
+				r.sweepT = 0;
+				r.cruise = 0;
+				pickSweep(r);
+			}
+		} else r.stall = 0;
 		const stuckR = navRedStuck(r, "raider", r.pos.x, r.pos.z, dt, movedR, follow && r.cruise > 1);
 		if (stuckR === "giveup") {
 			r.navCool = 6;
@@ -1518,9 +1568,10 @@ export function updateRaiders(dt, player) {
 		else r.aimPose = Math.max(0, (r.aimPose || 0) - dt);
 		const aiming = gun && !healing && (r.holdAim || (sees && r.aimPose > 0));
 		if (aiming && r.aimAt) r.face = yawStep(prevFace, Math.atan2(r.aimAt.x - r.pos.x, r.aimAt.z - r.pos.z), dt, 8);
-		else if (movedR > 0.03) r.face = yawStep(prevFace, Math.atan2(r.pos.x - ox, r.pos.z - oz), dt, 12);
-		else if (r.cruise > 0.2) r.face = yawStep(prevFace, desired, dt, 6);
-		else r.face = yawStep(prevFace, steppedR.heading, dt, 3);
+		else if (movedR > 0.07) r.face = yawStep(prevFace, Math.atan2(r.pos.x - ox, r.pos.z - oz), dt, 8);
+		else if (r.cruise > 0.4 && movedR < 0.02) r.face = prevFace;
+		else if (want < 0.15) r.face = yawStep(prevFace, desired, dt, 1.6);
+		else r.face = yawStep(prevFace, desired, dt, 4);
 		r.heading = r.face;
 		const yawVel = angleDiff(prevFace, r.face) / Math.max(dt, 0.001);
 		const bankTo = aiming ? 0 : Math.max(-0.09, Math.min(0.09, -yawVel * 0.008));
