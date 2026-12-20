@@ -1343,22 +1343,20 @@ function attack() {
 		}
 	}
 	if (tree && hasAxe && !clicked) {
-		const k = 1 - .38 * P.fat;
-		const dur = P.anim.oneShot("Chop", .15, 1.5 * k);
-		P.lock = Math.min(dur, 1.1 / k);
+		const dur = playChop();
+		P.lock = dur;
 		const t = tree;
 		P.pendingHit = () => chopHit(t);
-		P.actT = .5 / k;
+		P.actT = dur * .42;
 		return;
 	}
 	if (hasAxe && !clicked) {
 		const wood = nearestWood();
 		if (wood) {
-			const k = 1 - .38 * P.fat;
-			const dur = P.anim.oneShot("Chop", .15, 1.5 * k);
-			P.lock = Math.min(dur, 1.1 / k);
+			const dur = playChop();
+			P.lock = dur;
 			P.pendingHit = () => wood.down ? chopDowned(wood.down) : chopLog(wood.log);
-			P.actT = .5 / k;
+			P.actT = dur * .42;
 			return;
 		}
 	}
@@ -1391,6 +1389,13 @@ function attack() {
 		if (G.axeDur <= 0 && hasAxe) notify("L'ascia è smussata e rotta: riparala!", "bad");
 	};
 	P.actT = .3 / ka;
+}
+/** Taglio, the Chop clip with the pose saved in the editor. Not the attack swing. */
+function playChop() {
+	const act = P.anim?.acts?.Chop;
+	if (!act || !P.anim) return 0;
+	P.anim.crossFadeLocked("Chop", .1, false, 1, true);
+	return act.getClip().duration;
 }
 function chopHit(t) {
 	if (!t.alive) return;
@@ -1959,6 +1964,7 @@ export function updatePlayer(dt) {
 	}
 	beginGateFrame();
 	P.lock = Math.max(0, P.lock - dt);
+	if (P.anim?.holdClip === "Chop" && P.lock <= .02) P.anim.holdRelease = true;
 	P.hitCool -= dt;
 	rifleCd = Math.max(0, rifleCd - dt);
 	stepBolts(dt);
@@ -2535,6 +2541,11 @@ function sprintStamina(eff: number) {
 /** procedural weight on top of the clips: lean into acceleration and turns, slump and sway when exhausted */
 function bodyLayer(dt) {
 	const b = P.bones, h = P.heading, s = P.speed, fat = P.fat;
+	if (P.anim?.holdClip === "Chop") {
+		const canvas = G.renderer?.domElement;
+		if (canvas) canvas.style.cursor = P.aiming && (G.held === "rifle" || G.held === "bow") ? "crosshair" : "";
+		return;
+	}
 	const busy = P.anim.busy();
 	const eff = Math.min(.55, G.snowEff ?? 0);
 	const pitchT = (busy ? 0 : Math.max(-.1, Math.min(.16, P.accel * .035)) + Math.min(1, s / 5.4) * .1 + eff * .35 * Math.min(1, s)) + fat * (.1 + Math.min(1, s / 3) * .1) + (P.carrying ? .06 : 0);

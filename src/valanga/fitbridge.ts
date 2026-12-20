@@ -523,7 +523,7 @@ export function followGear(dt: number) {
     const pose = gearPose(anim, ['Idle', 'Walk', 'Jog', 'Sprint', 'Shoot'], 'Idle');
     applyFit(model, rifle, 'player', 'rifle', pose, dt, pose === 'Shoot');
   } else if (axeOn && axe) {
-    const pose = gearPose(anim, ['Idle', 'Walk', 'Jog', 'Sprint', 'Axe', 'Chop', 'Attack'], 'Idle');
+    const pose = anim.holdClip === 'Chop' ? 'Chop' : gearPose(anim, ['Idle', 'Walk', 'Jog', 'Sprint', 'Axe', 'Chop', 'Attack'], 'Idle');
     applyFit(model, axe, 'player', 'axe', pose, dt);
   }
 }
