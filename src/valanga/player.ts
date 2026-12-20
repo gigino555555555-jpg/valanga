@@ -1784,7 +1784,7 @@ function shoot(target) {
 			a.timer = 6;
 		}
 	}
-	alertRaiders(P.pos.x, P.pos.z, 55);
+	alertRaiders(P.pos.x, P.pos.z, 70, true);
 }
 const bolts: { obj: THREE.Object3D; v: THREE.Vector3; life: number; stuck: boolean }[] = [];
 const _boltX = new THREE.Vector3();
@@ -1854,7 +1854,6 @@ function looseArrow(target) {
 	for (const a of animals) if (!a.dead && a.pos.distanceTo(P.pos) < 28) {
 		if (a.type === "rabbit" || a.type === "deer") { a.state = "flee"; a.timer = 3; }
 	}
-	alertRaiders(P.pos.x, P.pos.z, 22);
 }
 function stickBolt(b, x, y, z) {
 	b.stuck = true;

@@ -926,22 +926,32 @@ export function executeRaider(r) {
 	r.healT = 0;
 	killRaider(r);
 }
-export function alertRaiders(x, z, rad) {
-	for (const rd of raiders) if (!rd.dead && Math.hypot(rd.pos.x - x, rd.pos.z - z) < rad) {
+export function alertRaiders(x, z, rad, shot = false) {
+	for (const rd of raiders) {
+		if (rd.dead || Math.hypot(rd.pos.x - x, rd.pos.z - z) >= rad) continue;
+		if ((rd.alert ?? 0) >= 2) continue;
 		rd.hostile = true;
+		if (shot) {
+			rd.alert = 1;
+			rd.hunt = true;
+			rd.susT = 40;
+			rd.searchX = x;
+			rd.searchZ = z;
+			rd.seenX = x;
+			rd.seenZ = z;
+			rd.sweepX = null;
+			rd.holdAim = false;
+			rd.state = "search";
+			continue;
+		}
+		if (rd.hunt && (rd.susT ?? 0) > 0) continue;
 		rd.searchX = x;
 		rd.searchZ = z;
-		if ((rd.alert ?? 0) < 2) {
-			rd.alert = 1;
-			rd.susT = 7;
-			if (rd.state !== "chase") {
-				rd.state = "patrol";
-				rd.timer = 6;
-			}
-		} else {
-			rd.state = "chase";
-			rd.timer = 20;
-			rd.lose = Math.max(rd.lose ?? 0, 6);
+		rd.alert = 1;
+		rd.susT = 7;
+		if (rd.state !== "chase") {
+			rd.state = "patrol";
+			rd.timer = 6;
 		}
 	}
 }
@@ -1181,6 +1191,19 @@ function seenCone(r, player, los) {
 	const ang = Math.atan2(dx, dz);
 	return Math.abs(angleDiff(r.heading, ang)) <= half && los;
 }
+/** drop from combat into a yellow search of the last place the player was seen. 40s of real play, not the day clock. */
+function beginSearch(r) {
+	if (r.hunt && r.alert === 1 && (r.susT ?? 0) > 0) return;
+	r.alert = 1;
+	r.susT = 40;
+	r.hunt = true;
+	r.searchX = r.seenX != null ? r.seenX : r.searchX;
+	r.searchZ = r.seenZ != null ? r.seenZ : r.searchZ;
+	r.sweepX = null;
+	r.holdAim = false;
+	r.aim = 0;
+	r.state = "search";
+}
 export function updateRaiders(dt, player) {
 	frameFrustum();
 	for (const r of raiders) {
@@ -1241,22 +1264,24 @@ export function updateRaiders(dt, player) {
 				notify(gun ? "Un predone col fucile ti ha visto!" : "Predoni! Ti hanno visto.", "bad");
 			}
 			r.alert = 2;
+			r.hunt = false;
+			r.seenX = player.pos.x;
+			r.seenZ = player.pos.z;
 			r.lose = 0.55;
 			r.state = "chase";
 			r.timer = 12;
 		} else if (r.alert === 2 && !storm) {
 			r.lose = (r.lose ?? 0.4) - dt;
-			if (r.lose <= 0) {
-				r.alert = 1;
-				r.susT = 4.5;
-				r.searchX = player.pos.x;
-				r.searchZ = player.pos.z;
-				r.holdAim = false;
-			}
+			if (r.lose <= 0) beginSearch(r);
 		}
 		if (r.alert === 1) {
 			r.susT = (r.susT ?? 4) - dt;
-			if (r.susT <= 0) r.alert = 0;
+			if (r.susT <= 0) {
+				r.alert = 0;
+				r.hunt = false;
+				r.searchX = null;
+				r.sweepX = null;
+			}
 		}
 		const sees = r.alert === 2 && !carSafe && !storm;
 		let want = 0, tx = r.home.x, tz = r.home.z, healing = false;
@@ -1286,9 +1311,23 @@ export function updateRaiders(dt, player) {
 				want = Math.hypot(tx - r.pos.x, tz - r.pos.z) > 1.15 ? SPD_WALK : 0;
 				r.state = "patrol";
 			} else if (r.alert === 1 && r.searchX != null) {
-				tx = r.searchX; tz = r.searchZ;
-				want = Math.hypot(tx - r.pos.x, tz - r.pos.z) > 1.2 ? SPD_WALK : 0;
-				r.state = "patrol";
+				let gx = r.searchX, gz = r.searchZ;
+				const at = Math.hypot(gx - r.pos.x, gz - r.pos.z);
+				if (r.hunt) {
+					if (at < 2.4) {
+						if (r.sweepX == null || (r.sweepT ?? 0) <= 0 || Math.hypot((r.sweepX as number) - r.pos.x, (r.sweepZ as number) - r.pos.z) < 1.2) {
+							const a = R() * 6.28, rad = 3.2 + R() * 5.5;
+							r.sweepX = (r.searchX as number) + Math.sin(a) * rad;
+							r.sweepZ = (r.searchZ as number) + Math.cos(a) * rad;
+							r.sweepT = 2.8 + R() * 1.6;
+						}
+						r.sweepT -= dt;
+						gx = r.sweepX; gz = r.sweepZ;
+						want = SPD_WALK;
+					} else want = at > 12 ? SPD_JOG : SPD_WALK;
+				} else want = at > 1.2 ? SPD_WALK : 0;
+				tx = gx; tz = gz;
+				r.state = "search";
 			} else if (r.seeker) {
 				r.seekT = (r.seekT ?? 0) - dt;
 				const arrived = r.seekX != null && Math.hypot((r.seekX as number) - r.pos.x, (r.seekZ as number) - r.pos.z) < 1.7;
@@ -1441,9 +1480,7 @@ export function updateRaiders(dt, player) {
 				if (md < 1.3) want = 0;
 			}
 			if (dist > 48 || (player.inCar && dist > 12 && !gun)) {
-				r.state = "idle";
-				r.alert = 1;
-				r.susT = 3;
+				beginSearch(r);
 				r.aim = 0;
 				r.holdAim = false;
 				want = 0;
