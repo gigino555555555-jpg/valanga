@@ -640,7 +640,7 @@ export function adopt(src: unknown) {
       d.weather = { kind: w.kind.slice(0, 40), icon: typeof w.icon === 'string' ? w.icon.slice(0, 8) : '', wind: w.wind as number, snow: w.snow as number, fog: w.fog as number, tempOff: w.tempOff as number };
     }
   }
-  if (typeof j.nav === 'string' && j.nav.length < 400000) d.nav = j.nav;
+  if (typeof j.nav === 'string' && j.nav.length < 8000000) d.nav = j.nav;
   d.navBlock = j.navBlock === false ? false : true;
   d.hud = parseHud(j.hud);
   level.v = 1; level.light = d.light; level.post = d.post; level.hour = d.hour; level.weather = d.weather; level.cam = d.cam; level.spawn = d.spawn; level.axe = d.axe; level.pack = d.pack; level.rifle = d.rifle; level.gear = d.gear; level.vehicle = d.vehicle; level.bed = d.bed; level.trees = d.trees; level.clear = d.clear; level.mapScale = d.mapScale; level.props = d.props; level.models = d.models; level.roads = d.roads; level.sculpt = d.sculpt; level.ramps = d.ramps; level.caves = d.caves; level.waters = d.waters; level.grass = d.grass; level.snow = d.snow; level.walls = d.walls; level.gates = d.gates; level.shelters = d.shelters; level.covers = d.covers; level.hut = d.hut; level.ents = d.ents; level.entsInit = d.entsInit; level.sites = d.sites; level.fixtures = d.fixtures; level.nav = d.nav; level.navBlock = d.navBlock; level.hud = d.hud;

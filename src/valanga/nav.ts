@@ -9,7 +9,7 @@ import { fires } from './entities';
 import { props } from './custom';
 import { G } from './state';
 
-export const NAV = 256;
+export const NAV = 1024;
 const CELLS = NAV * NAV;
 const INF = 65535;
 
@@ -142,29 +142,48 @@ function encode(): string {
     const slice = raw.subarray(k, Math.min(raw.length, k + CH));
     s += String.fromCharCode.apply(null, slice as unknown as number[]);
   }
-  return btoa(s);
+  return 'v2:' + btoa(s);
 }
 
 /** reload the mask from the world file. Does nothing visible until the editor opens. */
 export function loadNav(src: string | undefined | null) {
   mask.fill(0);
-  if (src && src.length < 400000) {
+  if (src && src.length < 8000000) {
     try {
-      const bin = atob(src);
-      let o = 0;
-      for (let i = 0; i + 2 < bin.length && o < CELLS; i += 3) {
-        const c = ((bin.charCodeAt(i) & 255) << 8) | (bin.charCodeAt(i + 1) & 255);
-        const v = bin.charCodeAt(i + 2) & 15;
-        const n = Math.min(c, CELLS - o);
-        if (v) mask.fill(v, o, o + n);
-        o += n;
-      }
+      if (src.startsWith('v2:')) decodeRuns(atob(src.slice(3)), mask, CELLS);
+      else upsample256(atob(src));
     } catch { mask.fill(0); }
   }
   recount();
   flowDirty = true;
   flowBuilt = false;
   upload();
+}
+function decodeRuns(bin: string, into: Uint8Array, cap: number) {
+  let o = 0;
+  for (let i = 0; i + 2 < bin.length && o < cap; i += 3) {
+    const c = ((bin.charCodeAt(i) & 255) << 8) | (bin.charCodeAt(i + 1) & 255);
+    const v = bin.charCodeAt(i + 2) & 15;
+    const n = Math.min(c, cap - o);
+    if (v) into.fill(v, o, o + n);
+    o += n;
+  }
+  return o;
+}
+/** a mask saved on the old 256 grid, stretched so each cell becomes a 4×4 block */
+function upsample256(bin: string) {
+  const oldN = 256;
+  const old = new Uint8Array(oldN * oldN);
+  decodeRuns(bin, old, old.length);
+  const k = NAV / oldN;
+  for (let z = 0; z < oldN; z++) {
+    for (let x = 0; x < oldN; x++) {
+      const v = old[z * oldN + x];
+      if (!v) continue;
+      const x0 = x * k, z0 = z * k;
+      for (let dz = 0; dz < k; dz++) mask.fill(v, (z0 + dz) * NAV + x0, (z0 + dz) * NAV + x0 + k);
+    }
+  }
 }
 
 export function commitNav() {
@@ -292,7 +311,8 @@ export function prefillNavRed() {
 export function mountNav(scene: THREE.Scene) {
   if (mesh) return;
   const span = WORLD * 2;
-  const g = new THREE.PlaneGeometry(span, span, NAV - 1, NAV - 1);
+  const view = 256;
+  const g = new THREE.PlaneGeometry(span, span, view, view);
   g.rotateX(-Math.PI / 2);
   const uv = g.attributes.uv as THREE.BufferAttribute;
   for (let i = 0; i < uv.count; i++) uv.setY(i, 1 - uv.getY(i));
@@ -604,7 +624,7 @@ function rebuild(px: number, pz: number, fx: number | null, fz: number | null) {
   buildKind('raider', goals);
 }
 
-/** player or the nearest lit fire changed cell, the mask changed, or 0.25s elapsed */
+/** player moved into another 6 m block, the mask changed, or 1 s passed since the last field */
 export function tickNav(dt: number, px: number, pz: number) {
   navPX = px; navPZ = pz;
   if (nzCount === 0) { flowBuilt = false; return; }
@@ -616,13 +636,19 @@ export function tickNav(dt: number, px: number, pz: number) {
     const d = (f.pos.x - px) * (f.pos.x - px) + (f.pos.z - pz) * (f.pos.z - pz);
     if (d < best) { best = d; fx = f.pos.x; fz = f.pos.z; }
   }
-  const pc = indexAt(px, pz);
-  const fc = fx == null ? -1 : indexAt(fx, fz as number);
+  const pc = coarseGoal(px, pz);
+  const fc = fx == null ? -1 : coarseGoal(fx, fz as number);
   const s = pc + (fc + 1) * CELLS;
-  if (flowBuilt && !flowDirty && s === sig && acc < 0.25) return;
+  if (flowBuilt && !flowDirty && (s === sig || acc < 1)) return;
   acc = 0; sig = s; flowDirty = false;
   rebuild(px, pz, fx, fz);
   flowBuilt = true;
+}
+function coarseGoal(x: number, z: number) {
+  const i = indexAt(x, z);
+  const ix = (i % NAV) & ~7;
+  const iz = ((i / NAV) | 0) & ~7;
+  return iz * NAV + ix;
 }
 
 function stepOk(kind: NavKind, ox: number, oz: number, nx: number, nz: number, inside: boolean) {
