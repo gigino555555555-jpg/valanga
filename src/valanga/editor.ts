@@ -26,7 +26,7 @@ import { surfaceY } from './snowlayer';
 import { addCircle, moveCircle, addBox } from './collide';
 import { inp } from './input';
 import { level, adopt, snapshot, readStore, writeStore, PRESET_KEYS, PresetKey, LightPreset, defaultLight, defaultPost, defaultGameCam, PostLook, TreeEdit, TreeAdd, PropEdit, PropAdd, ModelDef, ModelPlace, defaultOpts, EntPlace, EntKind, ENT_KINDS, defaultPackFit, RIFLE_BONES, ARM_BONES, TORSO_BONES, cargoScale, BED_LOGS, BED_CRATES, type VehicleSpawn, type RockWall, type GateWall, type ShelterZone, type CoverZone, type FixtureEdit } from './leveldata';
-import { P, poseIdleForPack, setPackEditing, setPackPreview, touchPack, commitPackFit, movePackBone, applyPackFit, exitCar, seatForVehicleTest, giveItem, setHeld, setRifleEditing, setRiflePreview, showRifleClip, stepRifleEditor, rememberRifleGrip, commitRifleGrips, readRifleGrip, moveRifleBone, resetRifleGrip, rifleEditorClip, setRiflePaused, rememberArmBone, clearArmPose, setArmFreeze, armFreezeState, releaseEditorWeapon, riflePreviewOn, poseYawDeg, setPoseYaw } from './player';
+import { P, poseIdleForPack, setPackEditing, setPackPreview, touchPack, commitPackFit, movePackBone, applyPackFit, exitCar, seatForVehicleTest, giveItem, setHeld, setRifleEditing, setRiflePreview, showRifleClip, stepRifleEditor, rememberRifleGrip, commitRifleGrips, readRifleGrip, moveRifleBone, resetRifleGrip, rifleEditorClip, setRiflePaused, rememberArmBone, clearArmPose, setArmFreeze, setBoneFreeze, boneFreezeState, armFreezeState, releaseEditorWeapon, riflePreviewOn, poseYawDeg, setPoseYaw } from './player';
 import { fitWeapon, fitAnim, fitModel, useFit, placeEnemy, clearEnemy, copyCurrentPose, pasteCurrentPose, resetAnimPose } from './fitbridge';
 import { clipNames } from './gear';
 import { RIFLE_ANIMS, findBone } from './models';
@@ -2155,6 +2155,11 @@ function syncFreezeBox() {
   const left = root.querySelector('#dz-rffreeze-l') as HTMLInputElement | null;
   if (right) right.checked = s.right;
   if (left) left.checked = s.left;
+  const held = new Set(boneFreezeState());
+  for (const n of ARM_BONES) {
+    const el = root.querySelector('#dz-rffreeze-' + n) as HTMLInputElement | null;
+    if (el) el.checked = held.has(n);
+  }
 }
 function markRiflePlay(on: boolean) {
   const play = root.querySelector('#dz-rfplay') as HTMLButtonElement | null;
@@ -2218,11 +2223,6 @@ function pickArm(name: string) {
     setRiflePaused(true);
     markRiflePlay(false);
     const torso = (TORSO_BONES as readonly string[]).includes(name);
-    if (!torso) {
-      const side = name.startsWith('Left') ? 'left' as const : 'right' as const;
-      setArmFreeze(side, true);
-      syncFreezeBox();
-    }
     tc.setSpace('local');
     tc.attach(bone);
     tc.setSize(torso ? 0.7 : 0.4);
@@ -2723,6 +2723,8 @@ function buildUI() {
         <div class="dz-btns" id="dz-rfarms"></div>
         <label class="dz-row"><span>Ferma arti destri</span><input type="checkbox" id="dz-rffreeze-r"></label>
         <label class="dz-row"><span>Ferma arti sinistri</span><input type="checkbox" id="dz-rffreeze-l"></label>
+        <div class="dz-help">Ferma un osso solo. Spente di partenza: le pose già salvate restano quelle di Ferma arti destri e sinistri.</div>
+        ${ARM_BONES.map((b) => `<label class="dz-row"><span>${ARM_LABEL[b]}</span><input type="checkbox" id="dz-rffreeze-${b}" data-bone="${b}"></label>`).join('')}
         <label class="dz-row"><span>Agganciato a</span><select id="dz-rfbone">${RIFLE_BONES.map((b) => `<option value="${b}">${b === 'RightHand' ? 'Mano destra' : b === 'LeftHand' ? 'Mano sinistra' : b === 'RightLowerArm' ? 'Avambraccio destro' : b === 'LeftLowerArm' ? 'Avambraccio sinistro' : b === 'RightUpperArm' ? 'Braccio destro' : b === 'LeftUpperArm' ? 'Braccio sinistro' : b === 'UpperChest' ? 'Petto alto' : b === 'Chest' ? 'Petto' : 'Schiena'}</option>`).join('')}</select></label>
         ${pk('Posizione X', 'dz-rfpx', -1.5, 1.5, 0.005)}
         ${pk('Posizione Y', 'dz-rfpy', -1.5, 1.5, 0.005)}
@@ -3235,6 +3237,9 @@ function buildUI() {
   };
   q('#dz-rffreeze-r').onchange = () => setArmFreeze('right', (q<HTMLInputElement>('#dz-rffreeze-r')).checked);
   q('#dz-rffreeze-l').onchange = () => setArmFreeze('left', (q<HTMLInputElement>('#dz-rffreeze-l')).checked);
+  root.querySelectorAll<HTMLInputElement>('#dz-gearpanel input[data-bone]').forEach((el) => {
+    el.onchange = () => setBoneFreeze(el.dataset.bone || '', el.checked);
+  });
   q('#dz-rfplay').onclick = () => { setRiflePaused(false); markRiflePlay(true); };
   q('#dz-rfstop').onclick = () => { setRiflePaused(true); markRiflePlay(false); };
   q('#dz-rfarm').onclick = () => {

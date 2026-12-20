@@ -83,6 +83,7 @@ export function copyGrip(g: RifleGrip): RifleGrip {
   if (g.freezeArms) o.freezeArms = true;
   if (typeof g.freezeRight === 'boolean') o.freezeRight = g.freezeRight;
   if (typeof g.freezeLeft === 'boolean') o.freezeLeft = g.freezeLeft;
+  if (g.freezeBones?.length) o.freezeBones = g.freezeBones.filter((n) => (ARM_BONES as readonly string[]).includes(n));
   if (typeof g.yaw === 'number') o.yaw = g.yaw;
   return o;
 }
@@ -266,6 +267,7 @@ export function boneSide(name: string): ArmSide | null {
   return null;
 }
 export function armFrozen(g: RifleGrip, bone: string) {
+  if (g.freezeBones?.includes(bone)) return true;
   const side = boneSide(bone);
   if (!side) return false;
   const s = armSides(g);

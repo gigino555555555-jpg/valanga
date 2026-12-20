@@ -6,7 +6,7 @@ import { P, enterCar } from './player';
 import { findBone, boneFromHero, boneToHero, type Anim } from './models';
 import { ARM_BONES, RIFLE_BONES, TORSO_BONES, type RifleGrip } from './leveldata';
 import {
-  applyFit, armSides, boneSide, captureBase, clipNames, copyGrip, dominantClip, dropGrip,
+  applyFit, armFrozen, armSides, boneSide, captureBase, clipNames, copyGrip, dominantClip, dropGrip,
   enemyAnim, enemyModel, enemyRoot, enemyWeapon, gearTool, gearWho, gripAt, hideEnemy,
   putGrip, putGripAt, saveGear, showEnemy, useGear, type ArmSide, type FitTool, type FitWho,
 } from './gear';
@@ -68,6 +68,7 @@ export function rememberRifleGrip(name = clip) {
       g.freezeLeft = sides.left;
     }
     if (saved.freezeArms || sides.right || sides.left) g.freezeArms = sides.right || sides.left;
+    if (saved.freezeBones?.length) g.freezeBones = saved.freezeBones.slice();
   }
   if (typeof saved.yaw === 'number') g.yaw = saved.yaw;
   putGrip(name, g);
@@ -113,12 +114,14 @@ export function pasteCurrentPose() {
     delete src.freezeArms;
     delete src.freezeRight;
     delete src.freezeLeft;
+    delete src.freezeBones;
   } else if (!src.arms) {
     const prev = copyGrip(gripAt(gearWho(), gearTool(), clip));
     if (prev.arms) src.arms = prev.arms;
     if (typeof prev.freezeRight === 'boolean') src.freezeRight = prev.freezeRight;
     if (typeof prev.freezeLeft === 'boolean') src.freezeLeft = prev.freezeLeft;
     if (prev.freezeArms) src.freezeArms = true;
+    if (prev.freezeBones?.length) src.freezeBones = prev.freezeBones.slice();
   }
   putGrip(clip, src);
   applyRifleGrip(gripAt(gearWho(), gearTool(), clip));
@@ -153,12 +156,14 @@ export function rememberArmBone(obj: THREE.Object3D) {
     q: [armRound(qq[0]), armRound(qq[1]), armRound(qq[2]), armRound(qq[3])],
   };
   if (!torso) {
-    const sides = armSides(g);
     const side = boneSide(obj.name);
-    if (side) sides[side] = true;
-    g.freezeRight = sides.right;
-    g.freezeLeft = sides.left;
-    g.freezeArms = sides.right || sides.left;
+    const sides = armSides(g);
+    const sideOn = side === 'right' ? sides.right : side === 'left' ? sides.left : false;
+    if (!sideOn) {
+      const set = new Set(g.freezeBones ?? []);
+      set.add(obj.name);
+      g.freezeBones = [...set];
+    }
   }
   writePose(clip, g);
 }
@@ -203,6 +208,43 @@ export function setArmFreeze(side: ArmSide, on: boolean) {
   }
   writePose(clip, g);
 }
+function captureBone(arms: Record<string, { p: number[]; q: number[] }>, name: string) {
+  const model = fitModel();
+  if (!model || arms[name]) return;
+  const b = findBone(model, name);
+  if (!b) return;
+  const q = b.quaternion;
+  let p = [b.position.x, b.position.y, b.position.z];
+  let qq = [q.x, q.y, q.z, q.w];
+  if (gearWho() === 'enemy') {
+    const back = boneToHero(name, p, qq);
+    if (!back) return;
+    p = back.p; qq = back.q;
+  }
+  arms[name] = {
+    p: [armRound(p[0]), armRound(p[1]), armRound(p[2])],
+    q: [armRound(qq[0]), armRound(qq[1]), armRound(qq[2]), armRound(qq[3])],
+  };
+}
+export function setBoneFreeze(name: string, on: boolean) {
+  if (!clip || !(ARM_BONES as readonly string[]).includes(name)) return;
+  const [pw, pt] = poseSlot();
+  const g = copyGrip(gripAt(pw, pt, clip));
+  const set = new Set(g.freezeBones ?? []);
+  if (on) {
+    set.add(name);
+    g.arms = g.arms ?? {};
+    captureBone(g.arms, name);
+  } else set.delete(name);
+  if (set.size) g.freezeBones = [...set];
+  else delete g.freezeBones;
+  writePose(clip, g);
+}
+export function boneFreezeState(): string[] {
+  if (!clip) return [];
+  const [pw, pt] = poseSlot();
+  return gripAt(pw, pt, clip).freezeBones?.slice() ?? [];
+}
 export function rifleArmsFrozen() {
   if (!clip) return false;
   const [pw, pt] = poseSlot();
@@ -222,6 +264,7 @@ export function clearArmPose(name = clip) {
   g.freezeArms = false;
   g.freezeRight = false;
   g.freezeLeft = false;
+  delete g.freezeBones;
   writePose(name, g);
 }
 function hang(boneName: string, keepWorld: boolean) {
@@ -261,6 +304,7 @@ export function resetAnimPose(name = clip) {
     g.freezeArms = false;
     g.freezeRight = false;
     g.freezeLeft = false;
+    delete g.freezeBones;
     writePose(name, g);
   }
   dropGrip(name);
@@ -299,11 +343,9 @@ function poseArms(name: string) {
   const g = gripAt(pw, pt, name);
   const model = fitModel();
   if (!g.arms || !model) return;
-  const sides = armSides(g);
   for (const bn in g.arms) {
     const torso = (TORSO_BONES as readonly string[]).includes(bn);
-    if (!torso && ((bn.startsWith('Right') && !sides.right) || (bn.startsWith('Left') && !sides.left))) continue;
-    if (!torso && !bn.startsWith('Right') && !bn.startsWith('Left')) continue;
+    if (!torso && !armFrozen(g, bn)) continue;
     const b = findBone(model, bn);
     const a = g.arms[bn];
     if (!b) continue;

@@ -93,7 +93,7 @@ export function defaultPackFit(): PackFit {
 /** rifle on a bone, one pose per clip so each animation can hold it differently.
  *  arms, when set, replace that clip's arm pose while the rifle is out. */
 export interface ArmPose { p: number[]; q: number[] }
-export interface RifleGrip { bone: string; p: number[]; q: number[]; s: number[]; yaw?: number; arms?: Record<string, ArmPose>; freezeArms?: boolean; freezeRight?: boolean; freezeLeft?: boolean }
+export interface RifleGrip { bone: string; p: number[]; q: number[]; s: number[]; yaw?: number; arms?: Record<string, ArmPose>; freezeArms?: boolean; freezeRight?: boolean; freezeLeft?: boolean; freezeBones?: string[] }
 export const RIFLE_BONES = ['RightHand', 'LeftHand', 'RightLowerArm', 'LeftLowerArm', 'RightUpperArm', 'LeftUpperArm', 'UpperChest', 'Chest', 'Spine'] as const;
 export const ARM_BONES = ['RightShoulder', 'RightUpperArm', 'RightLowerArm', 'RightHand', 'LeftShoulder', 'LeftUpperArm', 'LeftLowerArm', 'LeftHand'] as const;
 export const TORSO_BONES = ['Spine', 'Chest', 'UpperChest'] as const;
@@ -531,6 +531,10 @@ export function adopt(src: unknown) {
       if (g.freezeArms === true) grip.freezeArms = true;
       if (g.freezeRight === true || g.freezeRight === false) grip.freezeRight = g.freezeRight === true;
       if (g.freezeLeft === true || g.freezeLeft === false) grip.freezeLeft = g.freezeLeft === true;
+      if (Array.isArray(g.freezeBones)) {
+        const bones = g.freezeBones.filter((n): n is string => typeof n === 'string' && (ARM_BONES as readonly string[]).includes(n));
+        if (bones.length) grip.freezeBones = [...new Set(bones)];
+      }
       if (g.arms && typeof g.arms === 'object') {
         const arms: Record<string, ArmPose> = {};
         for (const [bn, raw] of Object.entries(g.arms as Record<string, unknown>)) {
@@ -558,6 +562,10 @@ export function adopt(src: unknown) {
       if (g.freezeArms === true) grip.freezeArms = true;
       if (g.freezeRight === true || g.freezeRight === false) grip.freezeRight = g.freezeRight === true;
       if (g.freezeLeft === true || g.freezeLeft === false) grip.freezeLeft = g.freezeLeft === true;
+      if (Array.isArray(g.freezeBones)) {
+        const bones = g.freezeBones.filter((n): n is string => typeof n === 'string' && (ARM_BONES as readonly string[]).includes(n));
+        if (bones.length) grip.freezeBones = [...new Set(bones)];
+      }
       if (g.arms && typeof g.arms === 'object') {
         const arms: Record<string, ArmPose> = {};
         for (const [bn, ar] of Object.entries(g.arms as Record<string, unknown>)) {
