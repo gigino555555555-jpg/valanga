@@ -64,38 +64,47 @@ function aimFacesWalk() {
 export const RAIDER_GLB = encodeURI('assets nuovi/Raider nuovo.glb');
 /**
  * Mixamo names on Raider nuovo → the 28 hero joints.
- * Extra fingers stay on their own names: the hero clips do not move them.
+ * GLTFLoader strips `:` `.` `/` `[]` from node names, so `mixamorig:Hips`
+ * arrives as `mixamorigHips`. Both forms are mapped. Extra fingers stay put.
  */
-const RAIDER_BONE: Record<string, string> = {
-  'mixamorig:Hips': 'Hips',
-  'mixamorig:Spine': 'Spine',
-  'mixamorig:Spine1': 'Chest',
-  'mixamorig:Spine2': 'UpperChest',
-  'mixamorig:Neck': 'Neck',
-  'mixamorig:Head': 'Head',
-  'mixamorig:HeadTop_End': 'HeadTop',
-  headfront: 'HeadFront',
-  'mixamorig:LeftShoulder': 'LeftShoulder',
-  'mixamorig:LeftArm': 'LeftUpperArm',
-  'mixamorig:LeftForeArm': 'LeftLowerArm',
-  'mixamorig:LeftHand': 'LeftHand',
-  'mixamorig:LeftHandMiddle1': 'LeftMiddleProximal',
-  'mixamorig:RightShoulder': 'RightShoulder',
-  'mixamorig:RightArm': 'RightUpperArm',
-  'mixamorig:RightForeArm': 'RightLowerArm',
-  'mixamorig:RightHand': 'RightHand',
-  'mixamorig:RightHandMiddle1': 'RightMiddleProximal',
-  'mixamorig:LeftUpLeg': 'LeftUpperLeg',
-  'mixamorig:LeftLeg': 'LeftLowerLeg',
-  'mixamorig:LeftFoot': 'LeftFoot',
-  'mixamorig:LeftToeBase': 'LeftToes',
-  'mixamorig:LeftToe_End': 'LeftToeEnd',
-  'mixamorig:RightUpLeg': 'RightUpperLeg',
-  'mixamorig:RightLeg': 'RightLowerLeg',
-  'mixamorig:RightFoot': 'RightFoot',
-  'mixamorig:RightToeBase': 'RightToes',
-  'mixamorig:RightToe_End': 'RightToeEnd',
-};
+const RAIDER_SRC: [string, string][] = [
+  ['mixamorig:Hips', 'Hips'],
+  ['mixamorig:Spine', 'Spine'],
+  ['mixamorig:Spine1', 'Chest'],
+  ['mixamorig:Spine2', 'UpperChest'],
+  ['mixamorig:Neck', 'Neck'],
+  ['mixamorig:Head', 'Head'],
+  ['mixamorig:HeadTop_End', 'HeadTop'],
+  ['headfront', 'HeadFront'],
+  ['mixamorig:LeftShoulder', 'LeftShoulder'],
+  ['mixamorig:LeftArm', 'LeftUpperArm'],
+  ['mixamorig:LeftForeArm', 'LeftLowerArm'],
+  ['mixamorig:LeftHand', 'LeftHand'],
+  ['mixamorig:LeftHandMiddle1', 'LeftMiddleProximal'],
+  ['mixamorig:RightShoulder', 'RightShoulder'],
+  ['mixamorig:RightArm', 'RightUpperArm'],
+  ['mixamorig:RightForeArm', 'RightLowerArm'],
+  ['mixamorig:RightHand', 'RightHand'],
+  ['mixamorig:RightHandMiddle1', 'RightMiddleProximal'],
+  ['mixamorig:LeftUpLeg', 'LeftUpperLeg'],
+  ['mixamorig:LeftLeg', 'LeftLowerLeg'],
+  ['mixamorig:LeftFoot', 'LeftFoot'],
+  ['mixamorig:LeftToeBase', 'LeftToes'],
+  ['mixamorig:LeftToe_End', 'LeftToeEnd'],
+  ['mixamorig:RightUpLeg', 'RightUpperLeg'],
+  ['mixamorig:RightLeg', 'RightLowerLeg'],
+  ['mixamorig:RightFoot', 'RightFoot'],
+  ['mixamorig:RightToeBase', 'RightToes'],
+  ['mixamorig:RightToe_End', 'RightToeEnd'],
+];
+function gltfNodeName(name: string) {
+  return name.replace(/\s/g, '_').replace(/[\[\]\.\:\/]/g, '');
+}
+const RAIDER_BONE: Record<string, string> = {};
+for (const [src, dst] of RAIDER_SRC) {
+  RAIDER_BONE[src] = dst;
+  RAIDER_BONE[gltfNodeName(src)] = dst;
+}
 type BoneRest = { p: THREE.Vector3; q: THREE.Quaternion };
 const heroRest = new Map<string, BoneRest>();
 const raiderRest = new Map<string, BoneRest>();
