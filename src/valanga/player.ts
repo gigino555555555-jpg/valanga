@@ -1347,7 +1347,7 @@ function attack() {
 		P.lock = dur;
 		const t = tree;
 		P.pendingHit = () => chopHit(t);
-		P.actT = dur * .42;
+		P.actT = dur * .58;
 		return;
 	}
 	if (hasAxe && !clicked) {
@@ -1356,7 +1356,7 @@ function attack() {
 			const dur = playChop();
 			P.lock = dur;
 			P.pendingHit = () => wood.down ? chopDowned(wood.down) : chopLog(wood.log);
-			P.actT = dur * .42;
+			P.actT = dur * .58;
 			return;
 		}
 	}
@@ -1390,12 +1390,15 @@ function attack() {
 	};
 	P.actT = .3 / ka;
 }
-/** Taglio, the Chop clip with the pose saved in the editor. Not the attack swing. */
+/** Taglio played backwards: the Chop clip and the pose saved in the editor, from the last frame. */
 function playChop() {
 	const act = P.anim?.acts?.Chop;
 	if (!act || !P.anim) return 0;
-	P.anim.crossFadeLocked("Chop", .1, false, 1, true);
-	return act.getClip().duration;
+	const dur = act.getClip().duration;
+	P.anim.crossFadeLocked("Chop", .1, false, -1, true);
+	act.time = dur;
+	act.timeScale = -1;
+	return dur;
 }
 function chopHit(t) {
 	if (!t.alive) return;
