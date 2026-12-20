@@ -2630,7 +2630,7 @@ function buildUI() {
         <div class="dz-help">Intensità alta: i ciuffi escono uno attaccato all'altro. Intensità bassa: restano più distanti. La scala cambia quanto è grande ogni ciuffo. Si piegano col vento come l'erba della valle. Si salva insieme al mondo.</div>
       </section>
       <section data-p="nav" style="display:none">
-        <div class="dz-help">Clic e trascina sul terreno. La maschera si vede solo con l'editor aperto e sparisce in partita. Le celle sono da circa 80 cm. Vale per lupi, animali e predoni, anche quelli già in scena. Probabilità di incontro, Giorno 0, durata dell'assedio e fuga dalla bufera non cambiano. Salva il mondo la tiene, anche su GitHub.</div>
+        <div class="dz-help">Clic e trascina sul terreno. La maschera si vede solo con l'editor aperto e sparisce in partita. Le celle sono da circa un metro e mezzo. Vale per lupi, animali e predoni, anche quelli già in scena. Probabilità di incontro, Giorno 0, durata dell'assedio e fuga dalla bufera non cambiano. Salva il mondo la tiene, anche su GitHub.</div>
         <div class="dz-btns dz-nvtool"><button data-nv="1" class="on">Verde (Tutti)</button><button data-nv="8">Rosso (Tutti)</button><button data-nv="2">Solo No Lupi/Animali</button><button data-nv="4">Solo No Predoni</button><button data-nv="0">Gomma</button></div>
         ${row('Raggio pennello (m)', '<input type="range" id="dz-nvr" min="0.5" max="15" step="0.1" value="4"><em id="dz-nvrv">4</em>')}
         <div class="dz-btns"><button id="dz-nvfill">Pre-compila rosso automatico</button><button id="dz-nvclear" class="warn">Svuota maschera</button></div>

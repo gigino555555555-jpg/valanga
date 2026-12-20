@@ -9,7 +9,7 @@ import { fires } from './entities';
 import { props } from './custom';
 import { G } from './state';
 
-export const NAV = 1024;
+export const NAV = 512;
 const CELLS = NAV * NAV;
 const INF = 65535;
 
@@ -142,7 +142,7 @@ function encode(): string {
     const slice = raw.subarray(k, Math.min(raw.length, k + CH));
     s += String.fromCharCode.apply(null, slice as unknown as number[]);
   }
-  return 'v2:' + btoa(s);
+  return 'v3:' + btoa(s);
 }
 
 /** reload the mask from the world file. Does nothing visible until the editor opens. */
@@ -150,7 +150,8 @@ export function loadNav(src: string | undefined | null) {
   mask.fill(0);
   if (src && src.length < 8000000) {
     try {
-      if (src.startsWith('v2:')) decodeRuns(atob(src.slice(3)), mask, CELLS);
+      if (src.startsWith('v3:')) decodeRuns(atob(src.slice(3)), mask, CELLS);
+      else if (src.startsWith('v2:')) downsample1024(atob(src.slice(3)));
       else upsample256(atob(src));
     } catch { mask.fill(0); }
   }
@@ -170,7 +171,7 @@ function decodeRuns(bin: string, into: Uint8Array, cap: number) {
   }
   return o;
 }
-/** a mask saved on the old 256 grid, stretched so each cell becomes a 4×4 block */
+/** a mask saved on the old 256 grid, stretched so each cell becomes a 2×2 block */
 function upsample256(bin: string) {
   const oldN = 256;
   const old = new Uint8Array(oldN * oldN);
@@ -182,6 +183,23 @@ function upsample256(bin: string) {
       if (!v) continue;
       const x0 = x * k, z0 = z * k;
       for (let dz = 0; dz < k; dz++) mask.fill(v, (z0 + dz) * NAV + x0, (z0 + dz) * NAV + x0 + k);
+    }
+  }
+}
+/** a mask saved at 1024, folded so each 2×2 block becomes one cell */
+function downsample1024(bin: string) {
+  const n = 1024;
+  const src = new Uint8Array(n * n);
+  decodeRuns(bin, src, src.length);
+  const k = n / NAV;
+  for (let z = 0; z < NAV; z++) {
+    for (let x = 0; x < NAV; x++) {
+      let v = 0;
+      for (let dz = 0; dz < k && !v; dz++) {
+        const row = (z * k + dz) * n + x * k;
+        for (let dx = 0; dx < k; dx++) if (src[row + dx]) { v = src[row + dx]; break; }
+      }
+      if (v) mask[z * NAV + x] = v;
     }
   }
 }
@@ -624,7 +642,7 @@ function rebuild(px: number, pz: number, fx: number | null, fz: number | null) {
   buildKind('raider', goals);
 }
 
-/** player moved into another 6 m block, the mask changed, or 1 s passed since the last field */
+/** player moved into another 3 m block, the mask changed, or about half a second passed */
 export function tickNav(dt: number, px: number, pz: number) {
   navPX = px; navPZ = pz;
   if (nzCount === 0) { flowBuilt = false; return; }
@@ -639,15 +657,15 @@ export function tickNav(dt: number, px: number, pz: number) {
   const pc = coarseGoal(px, pz);
   const fc = fx == null ? -1 : coarseGoal(fx, fz as number);
   const s = pc + (fc + 1) * CELLS;
-  if (flowBuilt && !flowDirty && (s === sig || acc < 1)) return;
+  if (flowBuilt && !flowDirty && (s === sig || acc < 0.45)) return;
   acc = 0; sig = s; flowDirty = false;
   rebuild(px, pz, fx, fz);
   flowBuilt = true;
 }
 function coarseGoal(x: number, z: number) {
   const i = indexAt(x, z);
-  const ix = (i % NAV) & ~7;
-  const iz = ((i / NAV) | 0) & ~7;
+  const ix = (i % NAV) & ~1;
+  const iz = ((i / NAV) | 0) & ~1;
   return iz * NAV + ix;
 }
 
