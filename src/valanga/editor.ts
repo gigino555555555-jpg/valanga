@@ -2126,7 +2126,7 @@ function applyRifleFields() {
 }
 function onRifleMoved() {
   if (armPick) {
-    const bone = findBone(P.model, armPick);
+    const bone = tc.object;
     if (bone) rememberArmBone(bone);
     syncFreezeBox();
     return;
