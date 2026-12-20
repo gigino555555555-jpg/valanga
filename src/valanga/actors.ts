@@ -1230,8 +1230,12 @@ export function updateRaiders(dt, player) {
 		const carSafe = player.inCar && !gun;
 		const storm = faunaSuspended();
 		const playerGun = G.held === "rifle" || G.held === "bow";
+		const inCam = !offCamera(r);
 		if ((r.navCool ?? 0) > 0) r.navCool = Math.max(0, r.navCool - dt);
-		if (r.hostile !== false && (cone || (r.alert === 2 && los && dist < (gun ? 24 : 14))) && !carSafe && !storm) {
+		// a rifle opens only when it is on screen and its cone is already on the player
+		const rifleLive = gun && inCam && cone;
+		const axeLive = !gun && (cone || (r.alert === 2 && los && dist < 14));
+		if (r.hostile !== false && (rifleLive || axeLive) && !carSafe && !storm) {
 			if ((r.alert ?? 0) < 2) {
 				sfx.shout();
 				notify(gun ? "Un predone col fucile ti ha visto!" : "Predoni! Ti hanno visto.", "bad");
@@ -1257,7 +1261,17 @@ export function updateRaiders(dt, player) {
 		const sees = r.alert === 2 && !carSafe && !storm;
 		let want = 0, tx = r.home.x, tz = r.home.z, healing = false;
 		r.holdAim = false;
-		const spot = sees || storm ? bestCover(r.pos.x, r.pos.z, player.pos.x, player.pos.z) : null;
+		const needsCover = sees && ((melee && playerGun && !r.mad) || (gun && playerGun) || r.hp < r.maxHp * 0.98);
+		let spot = null;
+		if (needsCover) {
+			if (r.coverT == null) r.coverT = G.t + Math.random() * 0.4;
+			if (r.coverT <= G.t) {
+				r.coverT = G.t + 0.45;
+				r.cover = bestCover(r.pos.x, r.pos.z, player.pos.x, player.pos.z);
+				r.hop = r.useAlt && r.cover ? advanceCover(r.pos.x, r.pos.z, player.pos.x, player.pos.z, r.cover) : null;
+			}
+			spot = r.cover || null;
+		} else { r.cover = null; r.hop = null; }
 		if (storm) {
 			tx = r.pos.x - dx;
 			tz = r.pos.z - dz;
@@ -1345,8 +1359,12 @@ export function updateRaiders(dt, player) {
 			} else if (!healing && melee) {
 				const useCover = playerGun && !r.mad && spot;
 				if (useCover) {
-					if ((r.flankT ?? 0) <= G.t) { r.flankT = G.t + 3.2; r.useAlt = !r.useAlt; }
-					const hop = r.useAlt ? advanceCover(r.pos.x, r.pos.z, player.pos.x, player.pos.z, spot) : null;
+					if ((r.flankT ?? 0) <= G.t) {
+						r.flankT = G.t + 3.2;
+						r.useAlt = !r.useAlt;
+						r.hop = r.useAlt && spot ? advanceCover(r.pos.x, r.pos.z, player.pos.x, player.pos.z, spot) : null;
+					}
+					const hop = r.useAlt ? r.hop : null;
 					const goal = hop || spot;
 					tx = goal.x; tz = goal.z;
 					const left = Math.hypot(tx - r.pos.x, tz - r.pos.z);
@@ -1375,12 +1393,12 @@ export function updateRaiders(dt, player) {
 					want = SPD_SPRINT;
 				}
 			} else if (!healing && gun && !playerGun) {
-				r.holdAim = los && dist < 21;
+				r.holdAim = inCam && cone && los && dist < 21;
 				if (dist < 9) { tx = r.pos.x - dx; tz = r.pos.z - dz; want = SPD_WALK; }
 				else if (dist > 16) { tx = player.pos.x; tz = player.pos.z; want = SPD_WALK; }
 				else { want = 0; tx = r.pos.x; tz = r.pos.z; }
 			} else if (!healing && gun) {
-				r.holdAim = true;
+				r.holdAim = inCam && cone;
 				if (dist < 5) {
 					tx = spot ? spot.x : r.pos.x - dx;
 					tz = spot ? spot.z : r.pos.z - dz;
@@ -1410,7 +1428,7 @@ export function updateRaiders(dt, player) {
 				if (r.aim > r.aimNeed && (r.aimCool ?? 0) <= 0 && fireAt(r, player, dist, want >= 0.8)) {
 					r.aim = 0;
 					r.aimNeed = 0;
-					r.aimCool = playerGun ? 0.55 + Math.random() * 0.4 : 0.85 + Math.random() * 0.35;
+					r.aimCool = 3 + Math.random() * 0.4;
 					if (spot && playerGun) r.peekHold = 0.7;
 				}
 			} else if (!r.holdAim) r.aim = 0;
@@ -1442,12 +1460,10 @@ export function updateRaiders(dt, player) {
 		r.cruise = cruise + Math.max(-rate, Math.min(rate, want - cruise));
 		if (r.cruise < 0.05) r.cruise = 0;
 		const desired = Math.atan2(tx - r.pos.x, tz - r.pos.z);
-		if (r.moveFace == null || !Number.isFinite(r.moveFace)) r.moveFace = prevFace;
-		const aimingNow = gun && r.holdAim && !healing;
-		r.moveFace = goalD < 1.15 ? desired : yawStep(r.moveFace, desired, dt, aimingNow ? 8 : 4.4);
-		const follow = sees && r.cruise > 0.2 && ((tx - r.pos.x) * dx + (tz - r.pos.z) * dz) > 0 && navLineBlocked("raider", r.pos.x, r.pos.z, tx, tz);
+		const goalNearPlayer = Math.hypot(tx - player.pos.x, tz - player.pos.z) < 2.5;
+		const follow = sees && goalNearPlayer && r.cruise > 0.25 && navLineBlocked("raider", r.pos.x, r.pos.z, tx, tz);
 		const steppedR = agentSteer.step(r, {
-			kind: "raider", heading: r.moveFace, wishSpeed: r.cruise, dt, radius: .35, footOffset: 0,
+			kind: "raider", heading: desired, wishSpeed: r.cruise, dt, radius: .35, footOffset: 0,
 			pressing: r.cruise > .2, followFlow: follow,
 		});
 		const travelR = agentSteer.commit(r, "raider", ox, oz, dt, r.cruise > .2, .35);
@@ -1459,20 +1475,15 @@ export function updateRaiders(dt, player) {
 			r.state = "patrol";
 			r.timer = 4;
 			r.aim = 0;
-		} else if (stuckR === "slide") {
-			const shore = navShoreDir("raider", r.pos.x, r.pos.z);
-			if (shore && shore.dist < NAV_FAR && (shore.x || shore.z)) {
-				const nx = r.pos.x + shore.x * 0.35, nz = r.pos.z + shore.z * 0.35;
-				if (!navLineBlocked("raider", r.pos.x, r.pos.z, nx, nz)) { r.pos.x = nx; r.pos.z = nz; }
-			}
 		}
 		settleAgentY(r.pos, dt, 0, 0, false);
 		if (r.holdAim) r.aimPose = 0.24;
 		else r.aimPose = Math.max(0, (r.aimPose || 0) - dt);
 		const aiming = gun && !healing && (r.holdAim || (sees && r.aimPose > 0));
-		if (aiming && r.aimAt) r.face = yawStep(prevFace, Math.atan2(r.aimAt.x - r.pos.x, r.aimAt.z - r.pos.z), dt, 7.2);
-		else if (r.cruise > 0.18) r.face = yawStep(prevFace, r.moveFace, dt, 4.6);
-		else r.face = yawStep(prevFace, steppedR.heading, dt, 3.2);
+		if (aiming && r.aimAt) r.face = yawStep(prevFace, Math.atan2(r.aimAt.x - r.pos.x, r.aimAt.z - r.pos.z), dt, 8);
+		else if (movedR > 0.03) r.face = yawStep(prevFace, Math.atan2(r.pos.x - ox, r.pos.z - oz), dt, 12);
+		else if (r.cruise > 0.2) r.face = yawStep(prevFace, desired, dt, 6);
+		else r.face = yawStep(prevFace, steppedR.heading, dt, 3);
 		r.heading = r.face;
 		const yawVel = angleDiff(prevFace, r.face) / Math.max(dt, 0.001);
 		const bankTo = aiming ? 0 : Math.max(-0.09, Math.min(0.09, -yawVel * 0.008));
