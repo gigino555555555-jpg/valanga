@@ -1,6 +1,6 @@
 // @ts-nocheck
 import * as THREE from 'three';
-import { G, notify } from './state';
+import { G, notify, STAMINA_MAX } from './state';
 import { heightAt, POI, mapEdge, snowDepth, onRiver, roadAt, waterDepth, waterSurface, liftAt, terrainFaceAt, terrainMesh } from './terrain';
 import { level, defaultPackFit } from './leveldata';
 import { nearAxe } from './worldaxe';
@@ -2671,7 +2671,7 @@ function survival(dt, sprinting) {
 	st.water = Math.max(0, st.water - dt * .088);
 	const moving = P.speed > .4 && !P.inCar;
 	const climbing = climbMode() === "climb" || climbMode() === "attach" || climbMode() === "mantle" || climbMode() === "ragdoll";
-	if (!climbing && !(P.speed > 3.5) && !(moving && (G.snowEff ?? 0) > .12)) st.stamina = Math.min(100, st.stamina + dt * (st.warmth < 20 ? 6 : 12) * (st.food > 10 ? 1 : .5) * (moving ? .7 : 1.2));
+	if (!climbing && !(P.speed > 3.5) && !(moving && (G.snowEff ?? 0) > .12)) st.stamina = Math.min(STAMINA_MAX, st.stamina + dt * (st.warmth < 20 ? 6 : 12) * (st.food > 10 ? 1 : .5) * (moving ? .7 : 1.2));
 	if (P.bleed > 0) {
 		// an open wound: health runs out and drops mark the snow; a light one slowly closes by itself
 		st.hp -= P.bleed * dt;

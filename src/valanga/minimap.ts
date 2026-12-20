@@ -1,7 +1,7 @@
 // Round minimap (above the objectives, bottom-left) and full valley map (M).
 // Both are turned like the isometric camera: what is up on the screen is up on the map,
 // and the player stays in the centre of the small one.
-import { G } from './state';
+import { G, STAMINA_MAX } from './state';
 import * as THREE from 'three';
 import { axePoint } from './worldaxe';
 import { isHudEditing, applyHudLayout, hudMapZoom } from './hudlayout';
@@ -269,7 +269,7 @@ function vitalRing() {
 
 /** 0..100 fills. Below 20 the arc pulses. Hidden with the minimap outside play. */
 export function updateVitalRing(s: { hp: number; warmth: number; stamina: number; food: number; water: number }) {
-  const vals: Record<string, number> = { hp: s.hp, food: s.food, water: s.water, sta: s.stamina, warm: s.warmth };
+  const vals: Record<string, number> = { hp: s.hp, food: s.food, water: s.water, sta: s.stamina * (100 / STAMINA_MAX), warm: s.warmth };
   for (const id in vals) {
     const v = Math.max(0, Math.min(100, vals[id]));
     document.querySelectorAll<SVGPathElement>(`.mm-ring [data-vit="${id}"]`).forEach((el) => {
