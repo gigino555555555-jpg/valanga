@@ -1,15 +1,18 @@
-// Weapon poses (grip, arms, frozen upper body) for the player and the raiders.
-// Salva agganci writes public/assets/level/gear.json. It is the game, every new session.
+// Weapon poses (grip, arms, frozen upper body).
+// Player and raiders keep separate rifle/axe books. An enemy clip with no
+// save of its own still shows the player pose. Editing Nemici never writes
+// the player book. The bow stays on the player.
+// Salva agganci writes public/assets/level/gear.json.
 import * as THREE from 'three';
 import { G } from './state';
 import { level, emptyGear, defaultRifleGrip, type GearBook, type RifleGrip, ARM_BONES, RIFLE_BONES, TORSO_BONES } from './leveldata';
-import { spawnChar, clips, Anim, findBone, makeRifleMesh, makeAxeMesh, makeBowMesh, makeArrowMesh } from './models';
+import { spawnChar, clips, Anim, findBone, makeRifleMesh, makeAxeMesh, makeBowMesh, makeArrowMesh, tuneRaiderAnim, boneFromHero } from './models';
 
 export type FitWho = 'player' | 'enemy';
 export type FitTool = 'rifle' | 'axe' | 'bow' | 'arrow';
 export const AXE_ANIMS = ['Idle', 'Walk', 'Aim', 'AimWalk', 'Jog', 'Sprint', 'Axe', 'Chop', 'Attack'] as const;
-export const ENEMY_RIFLE_ANIMS = ['Idle', 'Walk', 'Jog', 'Aim', 'Shoot'] as const;
-export const ENEMY_AXE_ANIMS = ['Idle', 'Walk', 'Jog', 'Attack'] as const;
+export const ENEMY_RIFLE_ANIMS = ['Idle', 'Walk', 'Jog', 'Sprint', 'Aim', 'AimWalk', 'Shoot'] as const;
+export const ENEMY_AXE_ANIMS = ['Idle', 'Walk', 'Jog', 'Sprint', 'Aim', 'AimWalk', 'Axe'] as const;
 const RIFLE_CLIPS = ['Idle', 'Walk', 'Aim', 'AimWalk', 'Jog', 'Sprint', 'Shoot'] as const;
 const LS = 'valanga_gear';
 
@@ -32,19 +35,36 @@ function bag(w: FitWho) {
   return book[w] as unknown as Record<FitTool, Record<string, RifleGrip>>;
 }
 function slot() { return bag(who)[tool]; }
-export function gripAt(w: FitWho, t: FitTool, clip: string): RifleGrip {
-  const slot = bag(w)[t];
-  if (slot?.[clip]) return slot[clip];
-  if (clip === 'AimWalk' && slot?.Aim) return slot.Aim;
-  return base[w + ':' + t] ?? defaultRifleGrip();
+function enemyTool(t: FitTool): t is 'rifle' | 'axe' {
+  return t === 'rifle' || t === 'axe';
 }
-export function putGrip(clip: string, g: RifleGrip) { slot()[clip] = g; }
+export function gripAt(w: FitWho, t: FitTool, clip: string): RifleGrip {
+  const own = bag(w)[t];
+  if (own?.[clip]) return own[clip];
+  if (clip === 'AimWalk' && own?.Aim) return own.Aim;
+  if (w === 'enemy' && enemyTool(t)) {
+    const shared = book.player[t];
+    if (shared?.[clip]) return shared[clip];
+    if (clip === 'AimWalk' && shared?.Aim) return shared.Aim;
+  }
+  return base[w + ':' + t] ?? base['player:' + t] ?? defaultRifleGrip();
+}
+export function hasGrip(w: FitWho, t: FitTool, clip: string) {
+  const own = bag(w)[t];
+  if (own?.[clip]) return true;
+  return w === 'enemy' && enemyTool(t) && !!book.player[t]?.[clip];
+}
+export function putGrip(clip: string, g: RifleGrip) {
+  putGripAt(who, tool, clip, g);
+}
 export function putGripAt(w: FitWho, t: FitTool, clip: string, g: RifleGrip) {
   const side = book[w] as unknown as Record<string, Record<string, RifleGrip>>;
   if (!side[t]) side[t] = {};
-  side[t][clip] = g;
+  side[t][clip] = copyGrip(g);
 }
-export function dropGrip(clip: string) { delete slot()[clip]; }
+export function dropGrip(clip: string) {
+  delete slot()[clip];
+}
 export function poseFallback() {
   if (tool === 'axe') return 'Idle';
   return who === 'enemy' ? 'Idle' : 'Aim';
@@ -63,6 +83,7 @@ export function copyGrip(g: RifleGrip): RifleGrip {
   if (g.freezeArms) o.freezeArms = true;
   if (typeof g.freezeRight === 'boolean') o.freezeRight = g.freezeRight;
   if (typeof g.freezeLeft === 'boolean') o.freezeLeft = g.freezeLeft;
+  if (g.freezeBones?.length) o.freezeBones = g.freezeBones.filter((n) => (ARM_BONES as readonly string[]).includes(n));
   if (typeof g.yaw === 'number') o.yaw = g.yaw;
   return o;
 }
@@ -113,6 +134,18 @@ export async function loadGear() {
       if (raw) mergeBook(JSON.parse(raw));
     } catch { /* ignore */ }
   }
+  // A pose edited on Nemici can sit in the browser while gear.json still has an empty enemy book.
+  try {
+    const raw = localStorage.getItem(LS);
+    if (raw) {
+      const extra = JSON.parse(raw) as GearBook;
+      for (const t of ['rifle', 'axe'] as const) {
+        const m = extra.enemy?.[t];
+        if (!m) continue;
+        for (const k in m) if (!book.enemy[t][k]) book.enemy[t][k] = copyGrip(m[k]);
+      }
+    }
+  } catch { /* ignore */ }
   level.gear = book;
   level.rifle = book.player.rifle;
 }
@@ -138,6 +171,7 @@ export function ensureEnemy() {
   const root = spawnChar('raider');
   root.visible = false;
   const anim = new Anim(root, { ...(clips.raider ?? {}) });
+  tuneRaiderAnim(anim);
   anim.play('Idle');
   const sc = handScale(root);
   const rifle = new THREE.Group();
@@ -206,8 +240,15 @@ export function applyFit(model: THREE.Object3D, weapon: THREE.Object3D, w: FitWh
     const b = findBone(model, bn);
     const a = g.arms[bn];
     if (!b) continue;
-    b.quaternion.set(a.q[0] || 0, a.q[1] || 0, a.q[2] || 0, a.q[3] ?? 1);
-    b.position.set(a.p[0] || 0, a.p[1] || 0, a.p[2] || 0);
+    let px = a.p[0] || 0, py = a.p[1] || 0, pz = a.p[2] || 0;
+    let qx = a.q[0] || 0, qy = a.q[1] || 0, qz = a.q[2] || 0, qw = a.q[3] ?? 1;
+    if (w === 'enemy') {
+      const m = boneFromHero(bn, [px, py, pz], [qx, qy, qz, qw]);
+      px = m.p[0]; py = m.p[1]; pz = m.p[2];
+      qx = m.q[0]; qy = m.q[1]; qz = m.q[2]; qw = m.q[3];
+    }
+    b.quaternion.set(qx, qy, qz, qw);
+    b.position.set(px, py, pz);
   }
 }
 export function upperBones() { return ARM_BONES; }
@@ -226,6 +267,7 @@ export function boneSide(name: string): ArmSide | null {
   return null;
 }
 export function armFrozen(g: RifleGrip, bone: string) {
+  if (g.freezeBones?.includes(bone)) return true;
   const side = boneSide(bone);
   if (!side) return false;
   const s = armSides(g);

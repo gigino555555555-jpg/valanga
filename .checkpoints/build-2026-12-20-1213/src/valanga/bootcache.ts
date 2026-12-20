@@ -4,12 +4,12 @@ import { ICON_FILES } from './icons';
 import { EDITOR_ASSETS, MAP_PREVIEWS } from './mapassets';
 import { BUILDING_LIB } from './buildings';
 import { level } from './leveldata';
+import { RAIDER_GLB } from './models';
 
 export const assetCache = new Map<string, ArrayBuffer | HTMLImageElement>();
 
 const HERO_ANIMS = ['Idle', 'Walk', 'Jog', 'Sprint', 'Carry', 'Chop', 'Attack', 'Axe', 'Drive', 'PickUp', 'Death', 'Wake', 'Torch', 'Hit', 'Bandage', 'Eat', 'Fix', 'Tired', 'Aim', 'Shoot', 'Interact', 'Stagger', 'DeepWalk', 'ClimbUp', 'ClimbDown', 'ClimbTop'];
-const RAIDER_ANIMS = ['Idle', 'Walk', 'Jog', 'Attack', 'Hit', 'Death', 'Aim', 'Shoot'];
-const CHARS = ['hero', 'raider', 'wolf', 'deer', 'bear', 'boar', 'rabbit'];
+const CHARS = ['hero', 'wolf', 'deer', 'bear', 'boar', 'rabbit'];
 const PBR = ['bark014', 'planks025c', 'rock022', 'woodsiding006'];
 
 function collect(): string[] {
@@ -21,11 +21,11 @@ function collect(): string[] {
   add('assets/ui/menu_bg.jpg');
   for (const f of ICON_FILES) add('assets/ui/items/' + f);
   for (const c of CHARS) add(`assets/characters/${c}/${c}.glb`);
+  add(RAIDER_GLB);
   add('assets/props/vehicles/offroad.glb');
   add('assets/materials/drygrass.png');
   for (const f of ['axe', 'campfire', 'backpack', 'rifle', 'bow', 'arrow', 'pine', 'pine_lo', 'pioppo', 'dead_pine', 'bush', 'stone', 'twigs', 'log', 'crate', 'log_wall', 'crates_stack', 'rock_snow', 'rock_bare', 'sleeping_bag', 'fence']) add('assets/models/' + f + '.glb');
   for (const n of HERO_ANIMS) add(`assets/anims/hero/${n}.json`);
-  for (const n of RAIDER_ANIMS) add(`assets/anims/raider/${n}.json`);
   for (const id of PBR) for (const m of ['color.jpg', 'normal_gl.jpg', 'roughness.jpg', 'ao.jpg']) add(`assets/materials/${id}/${m}`);
   for (const u of [
     'assets/materials/roadpack/color.jpg', 'assets/materials/roadpack/normal_rough.jpg', 'assets/materials/roadpack/noise.png',

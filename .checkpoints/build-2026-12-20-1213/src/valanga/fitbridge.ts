@@ -1,12 +1,12 @@
-// Editor and runtime for weapon poses. Each pair is its own book:
-// player+rifle, player+axe, enemy+rifle, enemy+axe. Nothing is copied across.
+// Editor and runtime for weapon poses.
+// Fucile and ascia of the raiders read and write the same book as the player. The bow stays the player's.
 import * as THREE from 'three';
 import { G } from './state';
 import { P, enterCar } from './player';
-import { findBone, type Anim } from './models';
+import { findBone, boneFromHero, boneToHero, type Anim } from './models';
 import { ARM_BONES, RIFLE_BONES, TORSO_BONES, type RifleGrip } from './leveldata';
 import {
-  applyFit, armSides, boneSide, captureBase, clipNames, copyGrip, dominantClip, dropGrip,
+  applyFit, armFrozen, armSides, boneSide, captureBase, clipNames, copyGrip, dominantClip, dropGrip,
   enemyAnim, enemyModel, enemyRoot, enemyWeapon, gearTool, gearWho, gripAt, hideEnemy,
   putGrip, putGripAt, saveGear, showEnemy, useGear, type ArmSide, type FitTool, type FitWho,
 } from './gear';
@@ -68,6 +68,7 @@ export function rememberRifleGrip(name = clip) {
       g.freezeLeft = sides.left;
     }
     if (saved.freezeArms || sides.right || sides.left) g.freezeArms = sides.right || sides.left;
+    if (saved.freezeBones?.length) g.freezeBones = saved.freezeBones.slice();
   }
   if (typeof saved.yaw === 'number') g.yaw = saved.yaw;
   putGrip(name, g);
@@ -113,12 +114,14 @@ export function pasteCurrentPose() {
     delete src.freezeArms;
     delete src.freezeRight;
     delete src.freezeLeft;
+    delete src.freezeBones;
   } else if (!src.arms) {
     const prev = copyGrip(gripAt(gearWho(), gearTool(), clip));
     if (prev.arms) src.arms = prev.arms;
     if (typeof prev.freezeRight === 'boolean') src.freezeRight = prev.freezeRight;
     if (typeof prev.freezeLeft === 'boolean') src.freezeLeft = prev.freezeLeft;
     if (prev.freezeArms) src.freezeArms = true;
+    if (prev.freezeBones?.length) src.freezeBones = prev.freezeBones.slice();
   }
   putGrip(clip, src);
   applyRifleGrip(gripAt(gearWho(), gearTool(), clip));
@@ -141,18 +144,26 @@ export function rememberArmBone(obj: THREE.Object3D) {
   const [pw, pt] = poseSlot();
   const g = copyGrip(gripAt(pw, pt, clip));
   const q = obj.quaternion;
+  let p = [obj.position.x, obj.position.y, obj.position.z];
+  let qq = [q.x, q.y, q.z, q.w];
+  if (gearWho() === 'enemy') {
+    const back = boneToHero(obj.name, p, qq);
+    if (back) { p = back.p; qq = back.q; }
+  }
   g.arms = g.arms ?? {};
   g.arms[obj.name] = {
-    p: [armRound(obj.position.x), armRound(obj.position.y), armRound(obj.position.z)],
-    q: [armRound(q.x), armRound(q.y), armRound(q.z), armRound(q.w)],
+    p: [armRound(p[0]), armRound(p[1]), armRound(p[2])],
+    q: [armRound(qq[0]), armRound(qq[1]), armRound(qq[2]), armRound(qq[3])],
   };
   if (!torso) {
-    const sides = armSides(g);
     const side = boneSide(obj.name);
-    if (side) sides[side] = true;
-    g.freezeRight = sides.right;
-    g.freezeLeft = sides.left;
-    g.freezeArms = sides.right || sides.left;
+    const sides = armSides(g);
+    const sideOn = side === 'right' ? sides.right : side === 'left' ? sides.left : false;
+    if (!sideOn) {
+      const set = new Set(g.freezeBones ?? []);
+      set.add(obj.name);
+      g.freezeBones = [...set];
+    }
   }
   writePose(clip, g);
 }
@@ -163,9 +174,16 @@ function captureSide(arms: Record<string, { p: number[]; q: number[] }>, side: A
     if (!o.name || boneSide(o.name) !== side || !(o as THREE.Bone).isBone) return;
     if (arms[o.name]) return;
     const q = o.quaternion;
+    let p = [o.position.x, o.position.y, o.position.z];
+    let qq = [q.x, q.y, q.z, q.w];
+    if (gearWho() === 'enemy') {
+      const back = boneToHero(o.name, p, qq);
+      if (!back) return;
+      p = back.p; qq = back.q;
+    }
     arms[o.name] = {
-      p: [armRound(o.position.x), armRound(o.position.y), armRound(o.position.z)],
-      q: [armRound(q.x), armRound(q.y), armRound(q.z), armRound(q.w)],
+      p: [armRound(p[0]), armRound(p[1]), armRound(p[2])],
+      q: [armRound(qq[0]), armRound(qq[1]), armRound(qq[2]), armRound(qq[3])],
     };
   };
   for (const n of ARM_BONES) {
@@ -190,6 +208,43 @@ export function setArmFreeze(side: ArmSide, on: boolean) {
   }
   writePose(clip, g);
 }
+function captureBone(arms: Record<string, { p: number[]; q: number[] }>, name: string) {
+  const model = fitModel();
+  if (!model || arms[name]) return;
+  const b = findBone(model, name);
+  if (!b) return;
+  const q = b.quaternion;
+  let p = [b.position.x, b.position.y, b.position.z];
+  let qq = [q.x, q.y, q.z, q.w];
+  if (gearWho() === 'enemy') {
+    const back = boneToHero(name, p, qq);
+    if (!back) return;
+    p = back.p; qq = back.q;
+  }
+  arms[name] = {
+    p: [armRound(p[0]), armRound(p[1]), armRound(p[2])],
+    q: [armRound(qq[0]), armRound(qq[1]), armRound(qq[2]), armRound(qq[3])],
+  };
+}
+export function setBoneFreeze(name: string, on: boolean) {
+  if (!clip || !(ARM_BONES as readonly string[]).includes(name)) return;
+  const [pw, pt] = poseSlot();
+  const g = copyGrip(gripAt(pw, pt, clip));
+  const set = new Set(g.freezeBones ?? []);
+  if (on) {
+    set.add(name);
+    g.arms = g.arms ?? {};
+    captureBone(g.arms, name);
+  } else set.delete(name);
+  if (set.size) g.freezeBones = [...set];
+  else delete g.freezeBones;
+  writePose(clip, g);
+}
+export function boneFreezeState(): string[] {
+  if (!clip) return [];
+  const [pw, pt] = poseSlot();
+  return gripAt(pw, pt, clip).freezeBones?.slice() ?? [];
+}
 export function rifleArmsFrozen() {
   if (!clip) return false;
   const [pw, pt] = poseSlot();
@@ -209,6 +264,7 @@ export function clearArmPose(name = clip) {
   g.freezeArms = false;
   g.freezeRight = false;
   g.freezeLeft = false;
+  delete g.freezeBones;
   writePose(name, g);
 }
 function hang(boneName: string, keepWorld: boolean) {
@@ -248,6 +304,7 @@ export function resetAnimPose(name = clip) {
     g.freezeArms = false;
     g.freezeRight = false;
     g.freezeLeft = false;
+    delete g.freezeBones;
     writePose(name, g);
   }
   dropGrip(name);
@@ -286,16 +343,21 @@ function poseArms(name: string) {
   const g = gripAt(pw, pt, name);
   const model = fitModel();
   if (!g.arms || !model) return;
-  const sides = armSides(g);
   for (const bn in g.arms) {
     const torso = (TORSO_BONES as readonly string[]).includes(bn);
-    if (!torso && ((bn.startsWith('Right') && !sides.right) || (bn.startsWith('Left') && !sides.left))) continue;
-    if (!torso && !bn.startsWith('Right') && !bn.startsWith('Left')) continue;
+    if (!torso && !armFrozen(g, bn)) continue;
     const b = findBone(model, bn);
     const a = g.arms[bn];
     if (!b) continue;
-    b.quaternion.set(a.q[0] || 0, a.q[1] || 0, a.q[2] || 0, a.q[3] ?? 1);
-    b.position.set(a.p[0] || 0, a.p[1] || 0, a.p[2] || 0);
+    let px = a.p[0] || 0, py = a.p[1] || 0, pz = a.p[2] || 0;
+    let qx = a.q[0] || 0, qy = a.q[1] || 0, qz = a.q[2] || 0, qw = a.q[3] ?? 1;
+    if (pw === 'enemy') {
+      const m = boneFromHero(bn, [px, py, pz], [qx, qy, qz, qw]);
+      px = m.p[0]; py = m.p[1]; pz = m.p[2];
+      qx = m.q[0]; qy = m.q[1]; qz = m.q[2]; qw = m.q[3];
+    }
+    b.quaternion.set(qx, qy, qz, qw);
+    b.position.set(px, py, pz);
   }
 }
 export function rifleEditorClip() { return clip; }
@@ -325,10 +387,16 @@ export function showRifleClip(name: string, hold: boolean) {
   if (w) w.visible = true;
   return true;
 }
+function aimWalkLeg(anim: Anim) {
+  if (gearWho() === 'enemy' && anim.acts.NativeWalk) return { key: 'NativeWalk', act: anim.acts.NativeWalk };
+  if (anim.acts.Walk) return { key: 'Walk', act: anim.acts.Walk };
+  return null;
+}
 function showAimWalk(anim: Anim, hold: boolean) {
-  const walk = anim.acts.Walk;
+  const leg = aimWalkLeg(anim);
   const aim = anim.acts.Aim;
-  if (!walk || !aim) return false;
+  if (!leg || !aim) return false;
+  const walk = leg.act;
   for (const o of anim.ones) o.active = false;
   for (const a of [walk, aim]) {
     a.reset();
@@ -338,7 +406,7 @@ function showAimWalk(anim: Anim, hold: boolean) {
     a.timeScale = 1;
     a.enabled = true;
   }
-  anim.blend({ Walk: 0.62, Aim: 0.38 }, 0.12);
+  anim.blend({ [leg.key]: 0.62, Aim: 0.38 }, 0.12);
   for (let i = 0; i < 8; i++) anim.update(0.04);
   walk.paused = hold;
   aim.paused = hold;
@@ -365,14 +433,15 @@ export function stepRifleEditor(dt: number) {
   const anim = fitAnim();
   if (!anim) return false;
   if (clip === 'AimWalk') {
-    const walk = anim.acts.Walk;
+    const leg = aimWalkLeg(anim);
     const aim = anim.acts.Aim;
-    if (!walk || !aim) return false;
+    if (!leg || !aim) return false;
+    const walk = leg.act;
     const playing = !paused;
     walk.paused = !playing;
     aim.paused = !playing;
-    if (playing && anim.sync?.includes('Walk')) {
-      const cyc = anim.syncCyc?.Walk ?? 1;
+    if (playing && anim.sync?.includes(leg.key)) {
+      const cyc = anim.syncCyc?.[leg.key] ?? 1;
       anim.phaseRate = cyc / Math.max(0.05, walk.getClip().duration);
       walk.timeScale = 0;
       aim.timeScale = 1;
@@ -454,7 +523,7 @@ export function followGear(dt: number) {
     const pose = gearPose(anim, ['Idle', 'Walk', 'Jog', 'Sprint', 'Shoot'], 'Idle');
     applyFit(model, rifle, 'player', 'rifle', pose, dt, pose === 'Shoot');
   } else if (axeOn && axe) {
-    const pose = gearPose(anim, ['Idle', 'Walk', 'Jog', 'Sprint', 'Axe', 'Chop', 'Attack'], 'Idle');
+    const pose = anim.holdClip === 'Chop' ? 'Chop' : gearPose(anim, ['Idle', 'Walk', 'Jog', 'Sprint', 'Axe', 'Chop', 'Attack'], 'Idle');
     applyFit(model, axe, 'player', 'axe', pose, dt);
   }
 }

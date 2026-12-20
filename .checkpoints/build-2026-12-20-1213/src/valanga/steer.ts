@@ -7,9 +7,9 @@ import { caveGround } from './caves';
 import { rampZone, rampCarriageY, rampEscape } from './ramp';
 import { deckAt, wallAxes, WALL_THICK } from './rockwall';
 import { level } from './leveldata';
-import { forEachCol, type Col } from './collide';
+import { forEachCol, resolve, polyShove, type Col, type Poly } from './collide';
 import { logs } from './entities';
-import { props } from './custom';
+import { props, bindPropSteer } from './custom';
 import { navFlowAt, navLineBlocked, steerNav, NAV_FAR, type NavKind } from './nav';
 import { angleDiff } from './util';
 
@@ -41,7 +41,8 @@ export interface BridgeSpan {
 
 interface Circ { t: 'c'; x: number; z: number; r: number; ok: () => boolean }
 interface Obb { t: 'b'; cx: number; cz: number; hx: number; hz: number; c: number; s: number; ok: () => boolean }
-type Obs = Circ | Obb;
+interface PolyObs { t: 'p'; poly: Poly; ok: () => boolean }
+type Obs = Circ | Obb | PolyObs;
 
 interface Mem {
   side: number;
@@ -97,6 +98,7 @@ function addObs(o: Obs) {
   obs.push(o);
   let x0: number, x1: number, z0: number, z1: number;
   if (o.t === 'c') { x0 = o.x - o.r; x1 = o.x + o.r; z0 = o.z - o.r; z1 = o.z + o.r; }
+  else if (o.t === 'p') { x0 = o.poly.minX; x1 = o.poly.maxX; z0 = o.poly.minZ; z1 = o.poly.maxZ; }
   else {
     const ext = Math.hypot(o.hx, o.hz);
     x0 = o.cx - ext; x1 = o.cx + ext; z0 = o.cz - ext; z1 = o.cz + ext;
@@ -130,6 +132,8 @@ function near(x: number, z: number, r: number, fn: (o: Obs) => void) {
 /** overlap against the baked footprint. `pad` is agentRadius + 0.35. */
 function overlap(px: number, pz: number, pad: number): { nx: number; nz: number; pen: number } | null {
   let best: { nx: number; nz: number; pen: number } | null = null;
+  let feet = NaN;
+  const ground = () => (Number.isNaN(feet) ? (feet = heightAt(px, pz)) : feet);
   near(px, pz, pad + 8, (o) => {
     if (o.t === 'c') {
       const dx = px - o.x, dz = pz - o.z;
@@ -140,6 +144,11 @@ function overlap(px: number, pz: number, pad: number): { nx: number; nz: number;
       const nx = d > 1e-5 ? dx / d : 1;
       const nz = d > 1e-5 ? dz / d : 0;
       if (!best || pen > best.pen) best = { nx, nz, pen };
+      return;
+    }
+    if (o.t === 'p') {
+      const hit = polyShove(o.poly, px, pz, pad, ground());
+      if (hit && (!best || hit.pen > best.pen)) best = hit;
       return;
     }
     const dx = px - o.cx, dz = pz - o.cz;
@@ -340,13 +349,8 @@ function stampCol(c: Col) {
   }
   const poly = c;
   if (poly.tag && poly.tag !== 'prop') return;
-  const hx = (poly.maxX - poly.minX) * 0.5 - 1.5;
-  const hz = (poly.maxZ - poly.minZ) * 0.5 - 1.5;
-  if (hx < 0.2 || hz < 0.2) return;
-  addObs({
-    t: 'b', cx: (poly.minX + poly.maxX) * 0.5, cz: (poly.minZ + poly.maxZ) * 0.5,
-    hx, hz, c: 1, s: 0, ok: () => poly.active,
-  });
+  if (poly.n < 1) return;
+  addObs({ t: 'p', poly, ok: () => poly.active });
 }
 
 function stampInstances() {
@@ -543,6 +547,8 @@ export class AgentSteeringController {
       if (rr > PLAY) { nx *= PLAY / rr; nz *= PLAY / rr; }
       pos.x = nx;
       pos.z = nz;
+      const body = { x: pos.x, z: pos.z, y: pos.y };
+      if (resolve(body, opt.radius)) { pos.x = body.x; pos.z = body.z; }
     }
     if (!s.yawReady) {
       s.yaw = opt.heading;
@@ -618,3 +624,4 @@ export class AgentSteeringController {
 }
 
 export const agentSteer = new AgentSteeringController();
+bindPropSteer(() => agentSteer.rebuild());

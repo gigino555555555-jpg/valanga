@@ -1,13 +1,10 @@
-Checkpoint build 2026-12-18 23:49 CET
-Commit: vedi il tag git checkpoint-2026-12-18 su main
-Codice ripristinabile: .checkpoints/build-2026-12-18-2349 (copiare src/ sopra /workspace/src)
-Per tornare a tutta la build: git checkout checkpoint-2026-12-18
-Include la build attuale, con l'interfaccia regolabile:
-- Sezione Interfaccia nell'editor: minimappa, barre, icone, obiettivi, meteo, messaggi, banner, prompt, pulsanti e barra rapida si spostano e si scalano. Salva il mondo li tiene.
-- Zoom interno della minimappa.
-- La finestra dell'editor si trascina dalla barra del titolo.
-- Obiettivi SOPRAVVIVENZA agganciati in alto a sinistra: la lista scende, la scritta resta.
-- Posizioni in percentuale della finestra.
-- Minimappa e barre agganciate dal centro: restano concentriche in finestra e a schermo intero, e scalano insieme alla finestra.
-- Spostamenti al centesimo (0.01); barre, icone ed etichetta M al decimo (0.1).
-I checkpoint precedenti sono stati rimossi. Questo è l'unico.
+Checkpoint build 2026-12-20 12:13 CET
+Commit: vedi il tag git checkpoint-2026-12-20-1213 su main
+Codice ripristinabile: .checkpoints/build-2026-12-20-1213 (copiare src/ sopra /workspace/src)
+Per tornare a tutta la build: git checkout checkpoint-2026-12-20-1213
+Il tag precedente checkpoint-2026-12-20 resta dov'era (commit f8255a6) e non è stato spostato.
+Include la build attuale:
+- Predone su Raider nuovo.glb, con le clip del player ricalcolate sul suo riposo più Walking e Running del file.
+- Pose di fucile e ascia dei nemici separate da quelle del player. Si può fermare un osso solo.
+- Taglio di alberi, alberi a terra e tronchi: clip Taglio dell'ascia, in avanti, con la posa salvata in editor. I primi fotogrammi restano lenti, poi il colpo accelera.
+La cartella del checkpoint del 18 dicembre è stata tolta. Quel punto resta nel tag e nella history.

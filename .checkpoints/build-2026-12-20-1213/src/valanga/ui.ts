@@ -13,6 +13,7 @@ import { applyAo, applyRes, readAo, readRes, type AoLevel, type ResLevel } from 
 import { cookView } from './cook';
 import { updateVitalRing } from './minimap';
 import { itemIcon, slotIcon } from './icons';
+import { treeCoverOn, setTreeCover } from './cover';
 import * as THREE from 'three';
 import { clone as skClone } from 'three/addons/utils/SkeletonUtils.js';
 
@@ -102,7 +103,7 @@ export function updateHUD() {
     if (h.dur) { const d = h.dur(); const bar = el.querySelector('.dur') as HTMLElement; bar.style.display = d < 0 ? 'none' : 'block'; (bar.firstElementChild as HTMLElement).style.width = Math.max(0, d) + '%'; (bar.firstElementChild as HTMLElement).style.background = d < 25 ? '#d55' : '#9c6'; }
   });
   // prompt
-  const key = G.isTouch ? 'Azione' : 'E';
+  const key = P.promptKey || (G.isTouch ? 'Azione' : 'E');
   const wallMsg = gateLine();
   const wallEsc = wallMsg.replace(/[&<>]/g, (c) => c === '&' ? '&' : c === '<' ? '<' : '>');
   const wallHtml = wallMsg ? `<div class="p2 wallmsg">${wallEsc}</div>` : '';
@@ -573,7 +574,7 @@ function optionChoices(group: 'ao' | 'res', items: [string, string][], pause: bo
   return `<div class="opt-k">${group === 'res' ? 'Risoluzione 3D (Upscaling)' : 'Occlusione ambientale (AO)'}</div><div class="opt-choices${pause ? '' : ' menu-col'}" data-opt="${group}">${items.map(([v, n]) => `<button type="button"${btn} data-v="${v}">${n}</button>`).join('')}</div>`;
 }
 function optionsHtml(pause: boolean) {
-  return `${optionChoices('res', RES_CHOICES, pause)}${optionChoices('ao', AO_CHOICES, pause)}`;
+  return `${optionChoices('res', RES_CHOICES, pause)}${optionChoices('ao', AO_CHOICES, pause)}<label class="opt-check"><input type="checkbox" data-opt="trees"${treeCoverOn() ? ' checked' : ''}> Copertura alberi per nemici</label>`;
 }
 function markOption(b: HTMLButtonElement, on: boolean) {
   b.classList.toggle('on', on);
@@ -583,6 +584,7 @@ function bindOptions(root: ParentNode, sound: boolean) {
     const ao = readAo(), res = readRes();
     root.querySelectorAll<HTMLButtonElement>('[data-opt="ao"] button').forEach((b) => markOption(b, b.dataset.v === ao));
     root.querySelectorAll<HTMLButtonElement>('[data-opt="res"] button').forEach((b) => markOption(b, b.dataset.v === res));
+    root.querySelectorAll<HTMLInputElement>('input[data-opt="trees"]').forEach((el) => { if (document.activeElement !== el) el.checked = treeCoverOn(); });
   };
   paint();
   root.addEventListener('click', (e) => {
@@ -599,6 +601,12 @@ function bindOptions(root: ParentNode, sound: boolean) {
       applyRes(v);
       paint();
     }
+  });
+  root.addEventListener('change', (e) => {
+    const el = e.target as HTMLInputElement;
+    if (el?.dataset?.opt !== 'trees') return;
+    setTreeCover(!!el.checked);
+    if (sound) sfx.click();
   });
 }
 const when = (h: number, d: number) => `giorno ${d}, ore ${hh(h)}`;

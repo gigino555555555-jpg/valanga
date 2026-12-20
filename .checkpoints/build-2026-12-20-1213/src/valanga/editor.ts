@@ -11,6 +11,7 @@ import { repaintMinimap } from './minimap';
 import { addWall, removeWall, syncWall, wallAxes } from './rockwall';
 import { addGate, removeGate, syncGate, setGateEditor, gateObject } from './gate';
 import { addShelter, removeShelter, syncShelter, setShelterEditor, shelterObject } from './shelter';
+import { addCover, removeCover, syncCover, setCoverEditor, coverObject } from './cover';
 import { showHutEditor, hideHutEditor, applyHutGizmo, hutUnderRay, selectHut, hutRows, hutSelection, addHutSlot, removeHutSelection, toggleHutBench, hutShelter, patchHutShelter, editObject, hutEditorOn, hutTune, tuneHut, placeHutPreview } from './shack';
 import { beginSculpt, extendSculpt, endSculpt, undoSculpt, clearSculpt, placeRamp, undoRamp, SHAPES, onSculptChanged, brushOutline } from './terraform';
 import { rampOutline, rampTooSteep, rampBlendSteep } from './ramp';
@@ -24,9 +25,9 @@ import { BUILDING_GROUPS, BUILDING_LIB, attachExplorable, detachExplorable, refr
 import { surfaceY } from './snowlayer';
 import { addCircle, moveCircle, addBox } from './collide';
 import { inp } from './input';
-import { level, adopt, snapshot, readStore, writeStore, PRESET_KEYS, PresetKey, LightPreset, defaultLight, defaultPost, defaultGameCam, PostLook, TreeEdit, TreeAdd, PropEdit, PropAdd, ModelDef, ModelPlace, defaultOpts, EntPlace, EntKind, ENT_KINDS, defaultPackFit, RIFLE_BONES, ARM_BONES, TORSO_BONES, cargoScale, BED_LOGS, BED_CRATES, type VehicleSpawn, type RockWall, type GateWall, type ShelterZone, type FixtureEdit } from './leveldata';
-import { P, poseIdleForPack, setPackEditing, setPackPreview, touchPack, commitPackFit, movePackBone, applyPackFit, exitCar, seatForVehicleTest, giveItem, setHeld, setRifleEditing, setRiflePreview, showRifleClip, stepRifleEditor, rememberRifleGrip, commitRifleGrips, readRifleGrip, moveRifleBone, resetRifleGrip, rifleEditorClip, setRiflePaused, rememberArmBone, clearArmPose, setArmFreeze, armFreezeState, releaseEditorWeapon, riflePreviewOn, poseYawDeg, setPoseYaw } from './player';
-import { fitWeapon, fitAnim, useFit, placeEnemy, clearEnemy, copyCurrentPose, pasteCurrentPose, resetAnimPose } from './fitbridge';
+import { level, adopt, snapshot, readStore, writeStore, PRESET_KEYS, PresetKey, LightPreset, defaultLight, defaultPost, defaultGameCam, PostLook, TreeEdit, TreeAdd, PropEdit, PropAdd, ModelDef, ModelPlace, defaultOpts, EntPlace, EntKind, ENT_KINDS, defaultPackFit, RIFLE_BONES, ARM_BONES, TORSO_BONES, cargoScale, BED_LOGS, BED_CRATES, type VehicleSpawn, type RockWall, type GateWall, type ShelterZone, type CoverZone, type FixtureEdit } from './leveldata';
+import { P, poseIdleForPack, setPackEditing, setPackPreview, touchPack, commitPackFit, movePackBone, applyPackFit, exitCar, seatForVehicleTest, giveItem, setHeld, setRifleEditing, setRiflePreview, showRifleClip, stepRifleEditor, rememberRifleGrip, commitRifleGrips, readRifleGrip, moveRifleBone, resetRifleGrip, rifleEditorClip, setRiflePaused, rememberArmBone, clearArmPose, setArmFreeze, setBoneFreeze, boneFreezeState, armFreezeState, releaseEditorWeapon, riflePreviewOn, poseYawDeg, setPoseYaw } from './player';
+import { fitWeapon, fitAnim, fitModel, useFit, placeEnemy, clearEnemy, copyCurrentPose, pasteCurrentPose, resetAnimPose } from './fitbridge';
 import { clipNames } from './gear';
 import { RIFLE_ANIMS, findBone } from './models';
 import { car, poseVehicle, readVehicle, commitVehicle, resetVehicleSpawn, touchVehicle, ensureBed, resetBed, setTestDrive, isTestDrive, layoutLogs } from './vehicle';
@@ -175,9 +176,9 @@ function shot(name: string, read: (m: THREE.Matrix4) => THREE.Matrix4, gy: (x: n
 }
 const clipId = () => Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36);
 interface Item {
-  kind: 'tree' | 'log' | 'stump' | 'rock' | 'bush' | 'grass' | 'model' | 'ent' | 'axe' | 'wall' | 'gate' | 'shelter' | 'site' | 'crate' | 'fire' | 'pickup';
+  kind: 'tree' | 'log' | 'stump' | 'rock' | 'bush' | 'grass' | 'model' | 'ent' | 'axe' | 'wall' | 'gate' | 'shelter' | 'cover' | 'site' | 'crate' | 'fire' | 'pickup';
   name: string; r0: number; // ring size per metre of scale
-  tree?: Tree; note?: string; ent?: EntPlace; wall?: RockWall; gate?: GateWall; shelter?: ShelterZone; model?: Prop; site?: MapSite; crate?: Container; fire?: Fire; pick?: Pickup; done?: () => void;
+  tree?: Tree; note?: string; ent?: EntPlace; wall?: RockWall; gate?: GateWall; shelter?: ShelterZone; cover?: CoverZone; model?: Prop; site?: MapSite; crate?: Container; fire?: Fire; pick?: Pickup; done?: () => void;
   get(m: THREE.Matrix4): THREE.Matrix4; set(m: THREE.Matrix4): void; record(): void; del(): void; gy(x: number, z: number): number;
   /** snapshot as it is now. spawn builds a new one on the matrix it is given. */
   copy(): PlaceClip;
@@ -353,6 +354,35 @@ const shelterItem = (s: ShelterZone): Item => ({
     born.cave = !!s.cave; born.storm = s.storm !== false; born.tempOn = !!s.tempOn; born.temp = s.temp || 0;
     born.stamOn = !!s.stamOn; born.stam = s.stam || 0; born.hpOn = !!s.hpOn; born.hp = s.hp || 0; born.zoom = !!s.zoom;
     const it = shelterItem(born);
+    it.set(m);
+    return it;
+  }),
+});
+const coverItem = (s: CoverZone): Item => ({
+  kind: 'cover', name: 'Zona copertura', cover: s, r0: Math.max(1, s.w * 0.15),
+  note: 'Solo per i predoni. La faccia gialla (DAVANTI, +Z) guarda il muro. Destra arancione, sinistra celeste. In partita il volume non si vede. Salva il mondo per tenerlo.',
+  get: (m) => m.compose(_p.set(s.x, s.y, s.z), _q.setFromEuler(new THREE.Euler(s.rx || 0, s.yaw || 0, s.rz || 0, 'YXZ')), _s.set(s.w, s.h, Math.max(0.6, s.d))),
+  set: (m) => {
+    m.decompose(_p, _q, _s);
+    s.x = +_p.x.toFixed(2); s.y = +_p.y.toFixed(2); s.z = +_p.z.toFixed(2);
+    const e = new THREE.Euler().setFromQuaternion(_q, 'YXZ');
+    s.rx = +e.x.toFixed(4); s.yaw = +e.y.toFixed(4); s.rz = +e.z.toFixed(4);
+    s.w = Math.max(0.8, Math.min(40, +Math.abs(_s.x).toFixed(2)));
+    s.h = Math.max(0.8, Math.min(12, +Math.abs(_s.y).toFixed(2)));
+    s.d = Math.max(0.6, Math.min(20, +Math.abs(_s.z).toFixed(2)));
+    proxy.quaternion.copy(_q);
+    proxy.position.set(s.x, s.y, s.z);
+    proxy.scale.set(s.w, s.h, s.d);
+    syncCover(s);
+    renderCoverPanel();
+  },
+  record: () => {},
+  del: () => { removeCover(s); renderCoverPanel(); },
+  gy: (x, z) => placeGround(x, z),
+  copy: () => shot('Zona copertura', (m) => m.compose(_p.set(s.x, s.y, s.z), _q.setFromEuler(new THREE.Euler(s.rx || 0, s.yaw || 0, s.rz || 0, 'YXZ')), _s.set(s.w, s.h, Math.max(0.6, s.d))), (x, z) => placeGround(x, z), (m) => {
+    m.decompose(_p, _q, _s);
+    const born = addCover(_p.x, _p.z, 0, Math.max(0.8, Math.abs(_s.x)), Math.max(0.8, Math.abs(_s.y)), Math.max(0.6, Math.abs(_s.z)));
+    const it = coverItem(born);
     it.set(m);
     return it;
   }),
@@ -803,6 +833,10 @@ export function initEditor(scene: THREE.Scene, cam: THREE.PerspectiveCamera, can
   });
   tc.addEventListener('dragging-changed', (e) => { if (!(e as unknown as { value: boolean }).value) { flushBounds(); sel?.done?.(); if (mainTab === 'baracca') renderHutPanel(); } });
   const helper = tc.getHelper(); helper.visible = false; scene.add(helper);
+  // The drag plane is 100 km wide and only hidden via material.visible. The AO
+  // pass swaps in its own material, so that plane was blacking out part of the view
+  // as soon as a placed object got the gizmo.
+  helper.traverse((o) => { o.userData.noAO = true; });
   ring = new THREE.Mesh(new THREE.TorusGeometry(1, 0.06, 6, 40), new THREE.MeshBasicMaterial({ color: 0xffd84a, fog: false, depthTest: false, transparent: true }));
   ring.rotation.x = Math.PI / 2; ring.visible = false; ring.renderOrder = 9; scene.add(ring);
   const cg = new THREE.BufferGeometry(); cg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(64 * 3), 3));
@@ -840,6 +874,7 @@ export function toggle(force?: boolean) {
   dbg.on = on;
   setGateEditor(on);
   setShelterEditor(on);
+  setCoverEditor(on);
   setNavEditor(on && mainTab === 'nav');
   showHelpers(on);
   document.body.classList.toggle('dbg-on', on);
@@ -929,7 +964,7 @@ const keys = new Set<string>();
 function typing(e: Event) { const t = e.target as HTMLElement; return t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA'); }
 /** placing objects: map, models, buildings, entities. Not paint tools, light, or gear. */
 function mapPlace() {
-  return mainTab === 'map' || mainTab === 'models' || mainTab === 'buildings' || mainTab === 'ents' || mainTab === 'gates' || mainTab === 'shelter';
+  return mainTab === 'map' || mainTab === 'models' || mainTab === 'buildings' || mainTab === 'ents' || mainTab === 'gates' || mainTab === 'shelter' || mainTab === 'cover';
 }
 let clip: PlaceClip | null = null;
 let lastPaste: THREE.Matrix4 | null = null;
@@ -1310,6 +1345,11 @@ function onUp(e: PointerEvent) {
     if (g) placeShelter(g.x, g.z);
     return;
   }
+  if (mainTab === 'cover' && sel?.kind !== 'cover') {
+    const g = groundAt(e.clientX, e.clientY);
+    if (g) placeCover(g.x, g.z);
+    return;
+  }
   if (sculptMode() && (wallTool || deckTool) && sel?.kind !== 'wall') {
     const g = groundAt(e.clientX, e.clientY);
     if (g) { select(null); if (deckTool) placeDeck(g.x, g.z); else placeRockWall(g.x, g.z); }
@@ -1336,6 +1376,7 @@ function meshPick(cx: number, cy: number): { dist: number; mk: () => Item } | nu
   for (const p of pickups) if (p.editId && p.obj.visible) add(p.obj, () => pickupItem(p));
   for (const g of level.gates ?? []) add(gateObject(g), () => gateItem(g));
   for (const s of level.shelters ?? []) add(shelterObject(s), () => shelterItem(s));
+  for (const s of level.covers ?? []) add(coverObject(s), () => coverItem(s));
   for (const pr of props) if (pr.obj.visible) add(pr.obj, () => modelItem(pr));
   for (const e of level.ents) add(liveOf(e)?.house?.b.group, () => entItem(e));
   if (!roots.length) return null;
@@ -1436,7 +1477,7 @@ function select(it: Item | null) {
   if (it) {
     it.get(_m).decompose(proxy.position, proxy.quaternion, proxy.scale);
     tc.attach(proxy);
-    if (it.kind === 'wall' || it.kind === 'gate' || it.kind === 'shelter') { const uni = root.querySelector('#dz-uni') as HTMLInputElement | null; if (uni) uni.checked = false; }
+    if (it.kind === 'wall' || it.kind === 'gate' || it.kind === 'shelter' || it.kind === 'cover') { const uni = root.querySelector('#dz-uni') as HTMLInputElement | null; if (uni) uni.checked = false; }
   } else if (packGizmo && P.pack) tc.attach(P.pack);
   else if (rifleGizmo) { const w = fitWeapon(); if (w) tc.attach(w); else tc.detach(); }
   else if (bedOn && bedGhost) tc.attach(bedGhost);
@@ -1453,6 +1494,7 @@ function select(it: Item | null) {
   if (it?.ent && mainTab !== 'ents') (root.querySelector('.dz-tabs button[data-t=ents]') as HTMLElement).click();
   if (it?.gate && mainTab !== 'gates') (root.querySelector('.dz-tabs button[data-t=gates]') as HTMLElement).click();
   if (it?.shelter && mainTab !== 'shelter') (root.querySelector('.dz-tabs button[data-t=shelter]') as HTMLElement).click();
+  if (it?.cover && mainTab !== 'cover') (root.querySelector('.dz-tabs button[data-t=cover]') as HTMLElement).click();
   (root.querySelector('#dz-selname') as HTMLElement).textContent = it ? it.name : '';
   (root.querySelector('#dz-selnote') as HTMLElement).textContent = it?.note ?? '';
   fillSel();
@@ -1463,6 +1505,7 @@ function select(it: Item | null) {
   renderWorldList();
   renderGatePanel();
   renderShelterPanel();
+  renderCoverPanel();
 }
 function gizmoAxes() {
   const wall = sel?.kind === 'wall';
@@ -1557,6 +1600,31 @@ function renderShelterPanel() {
     const s = level.shelters.find((x) => x.id === b.dataset.sx); if (!s) return;
     if (sel?.shelter === s) select(null);
     removeShelter(s); markDirty(); renderShelterPanel();
+  }));
+}
+const coverSz = { w: 4.5, h: 2.2, d: 1.6 };
+function placeCover(x: number, z: number) {
+  const s = addCover(x, z, dbg.yaw, coverSz.w, coverSz.h, coverSz.d);
+  s.y = +placeGround(x, z).toFixed(2);
+  syncCover(s);
+  select(coverItem(s));
+  markDirty();
+  focusSel();
+}
+function renderCoverPanel() {
+  const box = root?.querySelector('#dz-clist') as HTMLElement | null;
+  if (!box) return;
+  const rows = level.covers ?? [];
+  if (!rows.length) { box.innerHTML = '<div class="dz-help">Nessuna zona. Usa + Crea Zona Copertura, o clicca sul terreno. La faccia gialla è il davanti, verso il muro.</div>'; return; }
+  box.innerHTML = rows.map((s, i) => `<div class="dz-ver ${sel?.cover === s ? 'on' : ''}"><span>Copertura ${i + 1}<small>${s.w.toFixed(1)} × ${s.h.toFixed(1)} × ${s.d.toFixed(1)} m</small></span><button data-ci="${s.id}">Scegli</button><button data-cx="${s.id}" class="warn">✕</button></div>`).join('');
+  box.querySelectorAll<HTMLElement>('button[data-ci]').forEach((b) => (b.onclick = () => {
+    const s = level.covers.find((x) => x.id === b.dataset.ci); if (!s) return;
+    select(coverItem(s)); focusSel();
+  }));
+  box.querySelectorAll<HTMLElement>('button[data-cx]').forEach((b) => (b.onclick = () => {
+    const s = level.covers.find((x) => x.id === b.dataset.cx); if (!s) return;
+    if (sel?.cover === s) select(null);
+    removeCover(s); markDirty(); renderCoverPanel();
   }));
 }
 function attachHut(obj: THREE.Object3D | null) {
@@ -2058,7 +2126,7 @@ function applyRifleFields() {
 }
 function onRifleMoved() {
   if (armPick) {
-    const bone = findBone(P.model, armPick);
+    const bone = tc.object;
     if (bone) rememberArmBone(bone);
     syncFreezeBox();
     return;
@@ -2087,6 +2155,11 @@ function syncFreezeBox() {
   const left = root.querySelector('#dz-rffreeze-l') as HTMLInputElement | null;
   if (right) right.checked = s.right;
   if (left) left.checked = s.left;
+  const held = new Set(boneFreezeState());
+  for (const n of ARM_BONES) {
+    const el = root.querySelector('#dz-rffreeze-' + n) as HTMLInputElement | null;
+    if (el) el.checked = held.has(n);
+  }
 }
 function markRiflePlay(on: boolean) {
   const play = root.querySelector('#dz-rfplay') as HTMLButtonElement | null;
@@ -2115,7 +2188,8 @@ function renderRifleAnims() {
   const cur = rifleEditorClip();
   const names = clipNames();
   box.innerHTML = names.map((n) => {
-    const ok = n === 'AimWalk' ? !!(fitAnim()?.acts.Walk && fitAnim()?.acts.Aim) : !!fitAnim()?.acts[n];
+    const legs = fitAnim()?.acts.NativeWalk || fitAnim()?.acts.Walk;
+    const ok = n === 'AimWalk' ? !!(legs && fitAnim()?.acts.Aim) : !!fitAnim()?.acts[n];
     return `<button data-ra="${n}" class="${n === cur ? 'on' : ''}" ${ok ? '' : 'disabled'}>${RIFLE_LABEL[n] ?? n}${ok ? '' : ' (manca)'}</button>`;
   }).join('');
   box.querySelectorAll<HTMLButtonElement>('button[data-ra]').forEach((b) => (b.onclick = () => pickRifleAnim(b.dataset.ra!)));
@@ -2143,16 +2217,12 @@ function pickArm(name: string) {
     if (held) tc.attach(held);
     setMode('translate');
   } else {
-    const bone = findBone(P.model, name);
+    const model = fitModel();
+    const bone = model && findBone(model, name);
     if (!bone) { status('Osso non trovato.', true); armPick = ''; renderArmButtons(); return; }
     setRiflePaused(true);
     markRiflePlay(false);
     const torso = (TORSO_BONES as readonly string[]).includes(name);
-    if (!torso) {
-      const side = name.startsWith('Left') ? 'left' as const : 'right' as const;
-      setArmFreeze(side, true);
-      syncFreezeBox();
-    }
     tc.setSpace('local');
     tc.attach(bone);
     tc.setSize(torso ? 0.7 : 0.4);
@@ -2199,7 +2269,9 @@ function enterRifleEdit() {
   if (panel && host) host.appendChild(panel);
   const help = root.querySelector('#dz-gearhelp');
   if (help) help.textContent = who === 'enemy'
-    ? (tool === 'axe' ? 'Nemici con l\'ascia. Pose loro, non quelle del player.' : 'Nemici col fucile. Pose loro, non quelle del player.')
+    ? (tool === 'axe'
+      ? 'Nemici con l\'ascia. Partono dalle pose del player, ma salvarle qui non le modifica. Salva il mondo tiene solo i nemici. Niente arco.'
+      : 'Nemici col fucile. Partono dalle pose del player, ma salvarle qui non le modifica. Salva il mondo tiene solo i nemici. Niente arco.')
     : tool === 'axe' ? 'Ascia del player. Pose sue, non quelle del fucile.'
     : tool === 'arrow' ? 'Freccia del player. Posizione, rotazione e scala sue, per ogni animazione del fucile. Le braccia restano quelle dell\'arco.'
     : tool === 'bow' ? 'Arco del player. Stesse animazioni del fucile, pose sue, separate da ascia e fucile. La freccia si sistema a parte.'
@@ -2456,7 +2528,7 @@ function buildUI() {
   const pk = (label: string, id: string, a: number, b: number, st: number) => row(label, `<input type="range" id="${id}r" min="${a}" max="${b}" step="${st}"><input type="number" id="${id}" step="${st}">`);
   root = $(`<div class="dz" style="display:none">
     <div class="dz-head"><b>DEBUG · EDITOR</b><span id="dz-status"></span><button id="dz-exit" title="Esci (F9)">✕</button></div>
-    <div class="dz-tabs"><button data-t="vehicle" class="dz-tab-car">Veicolo</button><button data-t="map" class="on">Mappa</button><button data-t="models">Modelli</button><button data-t="buildings">Edifici</button><button data-t="roads">Strade</button><button data-t="sculpt">Terreno</button><button data-t="grass">Erba</button><button data-t="nav">Navigazione AI</button><button data-t="gates">Pareti invisibili</button><button data-t="shelter">Zona Riparo</button><button data-t="baracca">Baracca</button><button data-t="ents">Entità</button><button data-t="pack">Zaino</button><button data-t="rifle">Fucile</button><button data-t="bow">Arco</button><button data-t="axe">Ascia</button><button data-t="enemy">Nemici</button><button data-t="light">Luce</button><button data-t="camera">Camera</button><button data-t="fx">EFFETTI</button><button data-t="ui">Interfaccia</button><button data-t="save">Salva</button></div>
+    <div class="dz-tabs"><button data-t="vehicle" class="dz-tab-car">Veicolo</button><button data-t="map" class="on">Mappa</button><button data-t="models">Modelli</button><button data-t="buildings">Edifici</button><button data-t="roads">Strade</button><button data-t="sculpt">Terreno</button><button data-t="grass">Erba</button><button data-t="nav">Navigazione AI</button><button data-t="gates">Pareti invisibili</button><button data-t="shelter">Zona Riparo</button><button data-t="cover">Zone Copertura</button><button data-t="baracca">Baracca</button><button data-t="ents">Entità</button><button data-t="pack">Zaino</button><button data-t="rifle">Fucile</button><button data-t="bow">Arco</button><button data-t="axe">Ascia</button><button data-t="enemy">Nemici</button><button data-t="light">Luce</button><button data-t="camera">Camera</button><button data-t="fx">EFFETTI</button><button data-t="ui">Interfaccia</button><button data-t="save">Salva</button></div>
     <div class="dz-body">
       <section data-p="map">
         <div class="dz-help">Trascina per muoverti · tasto destro (o Shift) per ruotare la visuale · rotella per lo zoom · WASD/frecce per scorrere · Q per girare · E posizione · R rotazione · Ctrl+C copia · Ctrl+V incolla · clic su qualsiasi elemento per sceglierlo</div>
@@ -2596,6 +2668,11 @@ function buildUI() {
         </div>
         <div id="dz-slist"></div>
       </section>
+      <section data-p="cover" style="display:none">
+        <div class="dz-help">Volumi solo per l'AI dei predoni. Si vedono con F9 aperto e spariscono in partita. 1 sposta, 2 ruota, 3 scala. La faccia gialla, DAVANTI, è il lato +Z: mettila verso il muro. DESTRA è arancione, SINISTRA è celeste. Non cambia le animazioni. Si salva con Salva il mondo.</div>
+        <div class="dz-btns"><button id="dz-cadd" class="main">+ Crea Zona Copertura</button></div>
+        <div id="dz-clist"></div>
+      </section>
       <section data-p="baracca" style="display:none">
         <div class="dz-help">Il progetto è in spazio locale: in partita l'origine è dove fissi la zona. I tronchi sono gli stessi che escono dall'albero, quelli che trascini e carichi sul fuoristrada. Slot 1 sono i 4 tronchi d'angolo. Seleziona uno slot o la Zona Riparo: sotto compaiono le barre di posizione, rotazione e scala. Si salva con Salva il mondo.</div>
         <div class="dz-mode dz-btns"><button id="dz-hut-mv" class="on">Sposta (1)</button><button id="dz-hut-rot">Ruota (2)</button><button id="dz-hut-sc">Scala (3)</button></div>
@@ -2646,6 +2723,8 @@ function buildUI() {
         <div class="dz-btns" id="dz-rfarms"></div>
         <label class="dz-row"><span>Ferma arti destri</span><input type="checkbox" id="dz-rffreeze-r"></label>
         <label class="dz-row"><span>Ferma arti sinistri</span><input type="checkbox" id="dz-rffreeze-l"></label>
+        <div class="dz-help">Ferma un osso solo. Spente di partenza: le pose già salvate restano quelle di Ferma arti destri e sinistri.</div>
+        ${ARM_BONES.map((b) => `<label class="dz-row"><span>${ARM_LABEL[b]}</span><input type="checkbox" id="dz-rffreeze-${b}" data-bone="${b}"></label>`).join('')}
         <label class="dz-row"><span>Agganciato a</span><select id="dz-rfbone">${RIFLE_BONES.map((b) => `<option value="${b}">${b === 'RightHand' ? 'Mano destra' : b === 'LeftHand' ? 'Mano sinistra' : b === 'RightLowerArm' ? 'Avambraccio destro' : b === 'LeftLowerArm' ? 'Avambraccio sinistro' : b === 'RightUpperArm' ? 'Braccio destro' : b === 'LeftUpperArm' ? 'Braccio sinistro' : b === 'UpperChest' ? 'Petto alto' : b === 'Chest' ? 'Petto' : 'Schiena'}</option>`).join('')}</select></label>
         ${pk('Posizione X', 'dz-rfpx', -1.5, 1.5, 0.005)}
         ${pk('Posizione Y', 'dz-rfpy', -1.5, 1.5, 0.005)}
@@ -2670,6 +2749,7 @@ function buildUI() {
         <div id="dz-axhost"></div>
       </section>
       <section data-p="enemy" style="display:none">
+        <div class="dz-help">Modello <b>Raider nuovo</b>. <b>Fucile nemici</b> e <b>Ascia nemici</b> partono dalle pose già salvate sul player. Modificarle non cambia il player. <b>Salva il mondo</b> tiene le pose dei nemici a parte. L'arco non c'è.</div>
         <div class="dz-btns"><button id="dz-enrifle" class="on">Fucile nemici</button><button id="dz-enaxe">Ascia nemici</button></div>
         <div id="dz-enhost"></div>
       </section>
@@ -2772,6 +2852,7 @@ function buildUI() {
     if (b.dataset.t === 'ents') renderEntList();
     if (b.dataset.t === 'gates') renderGatePanel();
     if (b.dataset.t === 'shelter') renderShelterPanel();
+    if (b.dataset.t === 'cover') renderCoverPanel();
     if (b.dataset.t === 'fx') refreshFx();
     if (b.dataset.t === 'light') refreshLight();
     if (b.dataset.t === 'camera') { fillGameCam(); if (P?.obj) P.obj.visible = true; }
@@ -3156,6 +3237,9 @@ function buildUI() {
   };
   q('#dz-rffreeze-r').onchange = () => setArmFreeze('right', (q<HTMLInputElement>('#dz-rffreeze-r')).checked);
   q('#dz-rffreeze-l').onchange = () => setArmFreeze('left', (q<HTMLInputElement>('#dz-rffreeze-l')).checked);
+  root.querySelectorAll<HTMLInputElement>('#dz-gearpanel input[data-bone]').forEach((el) => {
+    el.onchange = () => setBoneFreeze(el.dataset.bone || '', el.checked);
+  });
   q('#dz-rfplay').onclick = () => { setRiflePaused(false); markRiflePlay(true); };
   q('#dz-rfstop').onclick = () => { setRiflePaused(true); markRiflePlay(false); };
   q('#dz-rfarm').onclick = () => {
@@ -3515,6 +3599,7 @@ function buildUI() {
     renderGatePanel();
   };
   q('#dz-sadd').onclick = () => placeShelter(dbg.target.x, dbg.target.z);
+  q('#dz-cadd').onclick = () => placeCover(dbg.target.x, dbg.target.z);
   const zone = () => sel?.kind === 'shelter' ? sel.shelter : null;
   const rateOf = (id: string) => Math.max(-0.5, Math.min(0.5, parseFloat(q<HTMLInputElement>(id).value) || 0));
   q<HTMLInputElement>('#dz-scave').onchange = () => { const s = zone(); if (!s) return; s.cave = q<HTMLInputElement>('#dz-scave').checked; markDirty(); };
@@ -3786,7 +3871,7 @@ function fillSel() {
   const v: Record<string, number> = { px: proxy.position.x, py: proxy.position.y, pz: proxy.position.z, rx: D(e.x), ry: D(e.y), rz: D(e.z), sx: proxy.scale.x, sy: proxy.scale.y, sz: proxy.scale.z };
   const scaleName: Record<string, string> = it.kind === 'gate'
     ? { sx: 'Larghezza (m)', sy: 'Altezza (m)', sz: 'Spessore (m)' }
-    : it.kind === 'shelter'
+    : it.kind === 'shelter' || it.kind === 'cover'
       ? { sx: 'Larghezza (m)', sy: 'Altezza (m)', sz: 'Profondità (m)' }
       : { sx: 'Scala X', sy: 'Scala Y', sz: 'Scala Z' };
   root.querySelectorAll<HTMLInputElement>('#dz-tf input').forEach((i) => {
@@ -3800,6 +3885,9 @@ function fillSel() {
       } else if (it.kind === 'shelter') {
         i.min = '0.8';
         i.max = k === 'sy' ? '40' : '80';
+      } else if (it.kind === 'cover') {
+        i.min = '0.8';
+        i.max = k === 'sy' ? '12' : k === 'sz' ? '20' : '40';
       } else {
         i.min = '0.05';
         i.max = '12';

@@ -10,7 +10,7 @@ import { resolve, query, moveCircle } from './collide';
 import { ITEMS, RECIPES, carrySize } from './items';
 import { felled, buildings, setCutaway, treeAssets } from './world';
 import { pickups, removePickup, logs, spawnLog, containers, fires, spawnFire, shelters, spawnShelter, snares, spawnSnare, spawnPickup } from './entities';
-import { animals, damageAnimal, ACFG, raiders, damageRaider, alertRaiders, breath, spawnWolfPack, rollZone, lineClear } from './actors';
+import { animals, damageAnimal, ACFG, raiders, damageRaider, alertRaiders, breath, spawnWolfPack, rollZone, lineClear, executeRaider } from './actors';
 import { faunaSuspended, blizzardLocksWeather } from './blizzard';
 import { bloodDrop } from './blood';
 import { floorAt } from './terrain';
@@ -27,6 +27,7 @@ import { stampOval, trailAt, surfaceY, focusSnow, tossClumps } from './snowlayer
 import { snowThick } from './terrain';
 import { shackPlacing, updateShackPlace, refreshShackOffer, shackLine, shackUseR, updateShackCutaway, shackHeatKeep } from './shack';
 import { shelterKeepsFire } from './shelter';
+import { clipShot, bulletImpact } from './cover';
 import { firePlacing, startFirePlacing, updateFirePlace } from './fireplace';
 import { pushOutOfWalls, deckAt, pushOutOfFills } from './rockwall';
 import { beginGateFrame, pushGateBody, holdGateBody } from './gate';
@@ -71,6 +72,7 @@ export const P: any = {
 	prompt: "",
 	prompt2: "",
 	prompt3: "",
+	promptKey: "",
 	aim: new THREE.Vector3(),
 	wolfT: 70,
 	ice: new THREE.Vector2(),
@@ -702,6 +704,31 @@ export function startFireGame(cost, x, z, onSuccess) {
 		}
 	} }));
 }
+function stealthVictim() {
+	if (P.inCar || P.dead || climbMode() !== "ground" || !G.inv.count("axe")) return null;
+	let best = null, bd = 2.1;
+	for (const r of raiders) {
+		if (!r || r.dead || (r.alert ?? 0) >= 2) continue;
+		const d = Math.hypot(r.pos.x - P.pos.x, r.pos.z - P.pos.z);
+		if (d <= bd) { bd = d; best = r; }
+	}
+	return best;
+}
+function stealthKill(r) {
+	if (!r || r.dead) return;
+	const prev = G.held;
+	const ang = Math.atan2(r.pos.x - P.pos.x, r.pos.z - P.pos.z);
+	P.heading = ang;
+	if (P.obj) P.obj.rotation.y = ang;
+	setHeld("axe");
+	if (P.anim) P.anim.oneShot("Attack", .06, 1.35);
+	P.lock = .38;
+	executeRaider(r);
+	if (prev && prev !== "axe") {
+		P.stealthPrev = prev;
+		P.stealthT = .42;
+	}
+}
 function findInteraction() {
 	const best = [];
 	const p = P.pos;
@@ -805,6 +832,13 @@ function findInteraction() {
 			run: dropLog
 		});
 	} else {
+		const sneak = stealthVictim();
+		if (sneak) best.push({
+			label: "Uccisione furtiva",
+			d: -6,
+			key: "F",
+			run: () => stealthKill(sneak)
+		});
 		if (nearAxe(p.x, p.z) && level.axe) best.push({
 			label: "Raccogli la tua ascia",
 			d: score(level.axe.x, level.axe.z) - 1,
@@ -1309,22 +1343,20 @@ function attack() {
 		}
 	}
 	if (tree && hasAxe && !clicked) {
-		const k = 1 - .38 * P.fat;
-		const dur = P.anim.oneShot("Chop", .15, 1.5 * k);
-		P.lock = Math.min(dur, 1.1 / k);
+		const dur = playChop();
+		P.lock = dur;
 		const t = tree;
 		P.pendingHit = () => chopHit(t);
-		P.actT = .5 / k;
+		P.actT = chopHitIn;
 		return;
 	}
 	if (hasAxe && !clicked) {
 		const wood = nearestWood();
 		if (wood) {
-			const k = 1 - .38 * P.fat;
-			const dur = P.anim.oneShot("Chop", .15, 1.5 * k);
-			P.lock = Math.min(dur, 1.1 / k);
+			const dur = playChop();
+			P.lock = dur;
 			P.pendingHit = () => wood.down ? chopDowned(wood.down) : chopLog(wood.log);
-			P.actT = .5 / k;
+			P.actT = chopHitIn;
 			return;
 		}
 	}
@@ -1357,6 +1389,51 @@ function attack() {
 		if (G.axeDur <= 0 && hasAxe) notify("L'ascia è smussata e rotta: riparala!", "bad");
 	};
 	P.actT = .3 / ka;
+}
+/** Taglio as saved on the axe in the editor. The first frames stay slow, then the swing speeds up. */
+const CHOP_WIND = 0.14, CHOP_RAMP = 0.08, CHOP_SLOW = 0.75, CHOP_FAST = 2.7;
+let chopElapsed = 0, chopHitIn = 0;
+function chopSpeedAt(elapsed: number) {
+	if (elapsed <= CHOP_WIND) return CHOP_SLOW;
+	const u = Math.min(1, (elapsed - CHOP_WIND) / CHOP_RAMP);
+	const e = u * u * (3 - 2 * u);
+	return CHOP_SLOW + (CHOP_FAST - CHOP_SLOW) * e;
+}
+function chopRealFor(clip: number) {
+	const windClip = CHOP_WIND * CHOP_SLOW;
+	if (clip <= windClip) return clip / CHOP_SLOW;
+	const d = CHOP_FAST - CHOP_SLOW;
+	const rampClip = CHOP_SLOW * CHOP_RAMP + d * CHOP_RAMP * 0.5;
+	let left = clip - windClip;
+	if (left <= rampClip) {
+		let lo = 0, hi = CHOP_RAMP;
+		for (let i = 0; i < 14; i++) {
+			const mid = (lo + hi) / 2, s = mid / CHOP_RAMP;
+			const got = CHOP_SLOW * mid + d * CHOP_RAMP * (s * s * s - 0.5 * s * s * s * s);
+			if (got < left) lo = mid; else hi = mid;
+		}
+		return CHOP_WIND + (lo + hi) / 2;
+	}
+	left -= rampClip;
+	return CHOP_WIND + CHOP_RAMP + left / CHOP_FAST;
+}
+function stepChop(dt: number) {
+	if (P.anim?.holdClip !== "Chop") return;
+	const act = P.anim.acts.Chop;
+	if (!act) return;
+	chopElapsed += dt;
+	act.timeScale = chopSpeedAt(chopElapsed);
+}
+function playChop() {
+	const act = P.anim?.acts?.Chop;
+	if (!act || !P.anim) return 0;
+	const clip = act.getClip().duration;
+	P.anim.crossFadeLocked("Chop", .08, false, CHOP_SLOW, true);
+	act.time = 0;
+	act.timeScale = CHOP_SLOW;
+	chopElapsed = 0;
+	chopHitIn = chopRealFor(clip * .42);
+	return chopRealFor(clip);
 }
 function chopHit(t) {
 	if (!t.alive) return;
@@ -1661,6 +1738,17 @@ function shoot(target) {
 		drag: 2
 	});
 	if (target) {
+		const tx = target.pos.x, ty = (target.pos.y || P.pos.y) + 1.2, tz = target.pos.z;
+		const wall = clipShot(mx, my, mz, tx, ty, tz, 0.04, 0.92);
+		if (wall) {
+			bulletImpact(wall.x, wall.y, wall.z);
+			target = null;
+		}
+	} else {
+		const wall = clipShot(mx, my, mz, mx + fx * 48, my, mz + fz * 48, 0.04, 1);
+		if (wall) bulletImpact(wall.x, wall.y, wall.z);
+	}
+	if (target) {
 		const head = Math.random() < (P.speed < .25 ? .35 : .3);
 		const max = "type" in target ? ACFG[target.type].hp : target.maxHp || 90;
 		if (head) {
@@ -1785,7 +1873,7 @@ function stepBolts(dt) {
 		b.v.y -= 11 * dt;
 		const x0 = b.obj.position.x, y0 = b.obj.position.y, z0 = b.obj.position.z;
 		const x1 = x0 + b.v.x * dt, y1 = y0 + b.v.y * dt, z1 = z0 + b.v.z * dt;
-		let hit = null, hy = 1.2, hr = 0.7, hd = 1e9;
+		let hit = null, hy = 1.2, hr = 0.7, hd = 1e9, ht = 1;
 		const test = (o, y, rad) => {
 			if (!o || o.dead) return;
 			const cx = o.pos.x, cy = (o.pos.y || P.pos.y) + y, cz = o.pos.z;
@@ -1796,10 +1884,16 @@ function stepBolts(dt) {
 			t = Math.max(0, Math.min(1, t));
 			const dx = x0 + abx * t - cx, dy = y0 + aby * t - cy, dz = z0 + abz * t - cz;
 			const d = Math.hypot(dx, dy, dz);
-			if (d < rad && d < hd) { hd = d; hit = o; hy = y; hr = rad; }
+			if (d < rad && d < hd) { hd = d; hit = o; hy = y; hr = rad; ht = t; }
 		};
 		for (const a of animals) if (!a.dead) test(a, .75, .85);
 		for (const r of raiders) if (!r.dead) test(r, 1, .9);
+		const wall = clipShot(x0, y0, z0, x1, y1, z1, 0.02, 0.98);
+		if (wall && (!hit || wall.t < ht)) {
+			bulletImpact(wall.x, wall.y, wall.z);
+			stickBolt(b, wall.x, wall.y, wall.z);
+			continue;
+		}
 		if (hit) {
 			const head = (y1 > (hit.pos.y || P.pos.y) + 1.35) && Math.random() < .28;
 			const max = "type" in hit ? ACFG[hit.type].hp : hit.maxHp || 90;
@@ -1899,6 +1993,7 @@ export function updatePlayer(dt) {
 	if (!firePlacing()) take("rclick");
 	tickCrate(dt);
 	const st = G.stats;
+	stepChop(dt);
 	P.anim.update(dt);
 	followGear(dt);
 	updateFalling(dt);
@@ -1908,6 +2003,7 @@ export function updatePlayer(dt) {
 	}
 	beginGateFrame();
 	P.lock = Math.max(0, P.lock - dt);
+	if (P.anim?.holdClip === "Chop" && P.lock <= .02) P.anim.holdRelease = true;
 	P.hitCool -= dt;
 	rifleCd = Math.max(0, rifleCd - dt);
 	stepBolts(dt);
@@ -2246,6 +2342,15 @@ export function updatePlayer(dt) {
 	}
 	// ---- actions ----
 	P.prompt3 = "";
+	P.promptKey = "";
+	if (P.stealthT > 0) {
+		P.stealthT -= dt;
+		if (P.stealthT <= 0 && P.stealthPrev) {
+			const back = P.stealthPrev;
+			P.stealthPrev = "";
+			setHeld(back);
+		}
+	}
 	if (shackPlacing()) {
 		P.prompt = "";
 		P.prompt2 = updateShackPlace(dt);
@@ -2307,6 +2412,7 @@ export function updatePlayer(dt) {
 		refreshShackOffer();
 		const act = findInteraction();
 		P.prompt = act ? act.label : "";
+		P.promptKey = act && act.key ? act.key : "";
 		P.prompt2 = "";
 		take("build");
 		if (take("interact") && act && P.lock <= .05) act.run();
@@ -2474,6 +2580,11 @@ function sprintStamina(eff: number) {
 /** procedural weight on top of the clips: lean into acceleration and turns, slump and sway when exhausted */
 function bodyLayer(dt) {
 	const b = P.bones, h = P.heading, s = P.speed, fat = P.fat;
+	if (P.anim?.holdClip === "Chop") {
+		const canvas = G.renderer?.domElement;
+		if (canvas) canvas.style.cursor = P.aiming && (G.held === "rifle" || G.held === "bow") ? "crosshair" : "";
+		return;
+	}
 	const busy = P.anim.busy();
 	const eff = Math.min(.55, G.snowEff ?? 0);
 	const pitchT = (busy ? 0 : Math.max(-.1, Math.min(.16, P.accel * .035)) + Math.min(1, s / 5.4) * .1 + eff * .35 * Math.min(1, s)) + fat * (.1 + Math.min(1, s / 3) * .1) + (P.carrying ? .06 : 0);
@@ -2784,4 +2895,4 @@ export function poseIdleForPack() {
 	if (P.anim) P.anim.play("Idle");
 }
 export function touchPack() {}
-export { seatForVehicleTest, setRifleEditing, setRiflePreview, showRifleClip, stepRifleEditor, rememberRifleGrip, commitRifleGrips, readRifleGrip, moveRifleBone, resetRifleGrip, rifleEditorClip, setRiflePaused, rememberArmBone, clearArmPose, setArmFreeze, rifleArmsFrozen, armFreezeState, releaseEditorWeapon, riflePreviewOn, poseYawDeg, setPoseYaw } from './fitbridge';
+export { seatForVehicleTest, setRifleEditing, setRiflePreview, showRifleClip, stepRifleEditor, rememberRifleGrip, commitRifleGrips, readRifleGrip, moveRifleBone, resetRifleGrip, rifleEditorClip, setRiflePaused, rememberArmBone, clearArmPose, setArmFreeze, setBoneFreeze, boneFreezeState, rifleArmsFrozen, armFreezeState, releaseEditorWeapon, riflePreviewOn, poseYawDeg, setPoseYaw } from './fitbridge';
