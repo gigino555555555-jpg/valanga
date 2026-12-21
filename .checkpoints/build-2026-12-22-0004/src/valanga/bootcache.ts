@@ -4,7 +4,7 @@ import { ICON_FILES } from './icons';
 import { EDITOR_ASSETS, MAP_PREVIEWS } from './mapassets';
 import { BUILDING_LIB } from './buildings';
 import { level } from './leveldata';
-import { RAIDER_GLB } from './models';
+import { COLPO_GLB, RAIDER_GLB } from './models';
 
 export const assetCache = new Map<string, ArrayBuffer | HTMLImageElement>();
 
@@ -22,6 +22,7 @@ function collect(): string[] {
   for (const f of ICON_FILES) add('assets/ui/items/' + f);
   for (const c of CHARS) add(`assets/characters/${c}/${c}.glb`);
   add(RAIDER_GLB);
+  add(COLPO_GLB);
   add('assets/props/vehicles/offroad.glb');
   add('assets/materials/drygrass.png');
   for (const f of ['axe', 'campfire', 'backpack', 'rifle', 'bow', 'arrow', 'pine', 'pine_lo', 'pioppo', 'dead_pine', 'bush', 'stone', 'twigs', 'log', 'crate', 'log_wall', 'crates_stack', 'rock_snow', 'rock_bare', 'sleeping_bag', 'fence']) add('assets/models/' + f + '.glb');
