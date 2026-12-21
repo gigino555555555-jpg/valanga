@@ -27,7 +27,7 @@ import { addCircle, moveCircle, addBox } from './collide';
 import { inp } from './input';
 import { level, adopt, snapshot, readStore, writeStore, PRESET_KEYS, PresetKey, LightPreset, defaultLight, defaultPost, defaultGameCam, PostLook, TreeEdit, TreeAdd, PropEdit, PropAdd, ModelDef, ModelPlace, defaultOpts, EntPlace, EntKind, ENT_KINDS, defaultPackFit, RIFLE_BONES, ARM_BONES, TORSO_BONES, cargoScale, BED_LOGS, BED_CRATES, type VehicleSpawn, type RockWall, type GateWall, type ShelterZone, type CoverZone, type FixtureEdit } from './leveldata';
 import { P, poseIdleForPack, setPackEditing, setPackPreview, touchPack, commitPackFit, movePackBone, applyPackFit, exitCar, seatForVehicleTest, giveItem, setHeld, setRifleEditing, setRiflePreview, showRifleClip, stepRifleEditor, rememberRifleGrip, commitRifleGrips, readRifleGrip, moveRifleBone, resetRifleGrip, rifleEditorClip, setRiflePaused, rememberArmBone, clearArmPose, setArmFreeze, setBoneFreeze, boneFreezeState, armFreezeState, releaseEditorWeapon, riflePreviewOn, poseYawDeg, setPoseYaw } from './player';
-import { fitWeapon, fitAnim, fitModel, useFit, placeEnemy, clearEnemy, copyCurrentPose, pasteCurrentPose, resetAnimPose } from './fitbridge';
+import { fitWeapon, fitAnim, fitModel, useFit, placeEnemy, clearEnemy, copyCurrentPose, pasteCurrentPose, resetAnimPose, setColpoGait, colpoGaitName } from './fitbridge';
 import { clipNames } from './gear';
 import { RIFLE_ANIMS, findBone } from './models';
 import { car, poseVehicle, readVehicle, commitVehicle, resetVehicleSpawn, touchVehicle, ensureBed, resetBed, setTestDrive, isTestDrive, layoutLogs } from './vehicle';
@@ -2078,7 +2078,7 @@ function leavePackEdit() {
 }
 const RIFLE_LABEL: Record<string, string> = {
   Aim: 'Mira', AimWalk: 'Mira e camminata', Walk: 'Camminata', Jog: 'Corsa', Sprint: 'Sprint', Shoot: 'Sparo',
-  Idle: 'Idle', Axe: 'Colpo', Chop: 'Taglio', Attack: 'Attacco',
+  Idle: 'Idle', Axe: 'Colpo', Chop: 'Taglio', Attack: 'Attacco', Colpo2: 'Colpo2',
 };
 let rifleFill = false;
 const riflePrevS = new THREE.Vector3(1, 1, 1);
@@ -2177,6 +2177,7 @@ function pickRifleAnim(name: string, keep = true) {
   fillRifleFields();
   syncYawField();
   armPick = '';
+  syncColpoRow();
   tc.setSpace('world');
   const w = gun();
   if (w) { tc.attach(w); tc.setSize(0.55); tc.getHelper().visible = true; }
@@ -2189,10 +2190,19 @@ function renderRifleAnims() {
   const names = clipNames();
   box.innerHTML = names.map((n) => {
     const legs = fitAnim()?.acts.NativeWalk || fitAnim()?.acts.Walk;
-    const ok = n === 'AimWalk' ? !!(legs && fitAnim()?.acts.Aim) : !!fitAnim()?.acts[n];
+    const ok = n === 'Colpo2' ? true : n === 'AimWalk' ? !!(legs && fitAnim()?.acts.Aim) : !!fitAnim()?.acts[n];
     return `<button data-ra="${n}" class="${n === cur ? 'on' : ''}" ${ok ? '' : 'disabled'}>${RIFLE_LABEL[n] ?? n}${ok ? '' : ' (manca)'}</button>`;
   }).join('');
   box.querySelectorAll<HTMLButtonElement>('button[data-ra]').forEach((b) => (b.onclick = () => pickRifleAnim(b.dataset.ra!)));
+  syncColpoRow();
+}
+function syncColpoRow() {
+  const row = root.querySelector('#dz-colpogait') as HTMLElement | null;
+  if (!row) return;
+  const on = rifleEditorClip() === 'Colpo2';
+  row.style.display = on ? '' : 'none';
+  const gait = colpoGaitName();
+  row.querySelectorAll<HTMLButtonElement>('button[data-cg]').forEach((b) => b.classList.toggle('on', b.dataset.cg === gait));
 }
 const ARM_LABEL: Record<string, string> = {
   RightShoulder: 'Spalla dx', RightUpperArm: 'Braccio dx', RightLowerArm: 'Avambraccio dx', RightHand: 'Mano dx',
@@ -2203,7 +2213,7 @@ let armPick = '';
 function renderArmButtons() {
   const box = root.querySelector('#dz-rfarms') as HTMLElement | null;
   if (!box) return;
-  const torso = rifleEditorClip() === 'Aim' || rifleEditorClip() === 'AimWalk' ? TORSO_BONES : [];
+  const torso = rifleEditorClip() === 'Aim' || rifleEditorClip() === 'AimWalk' || rifleEditorClip() === 'Colpo2' ? TORSO_BONES : [];
   const bones = [...torso, ...ARM_BONES];
   box.innerHTML = `<button data-arm="" class="${armPick ? '' : 'on'}">Arma</button>` + bones.map((b) => `<button data-arm="${b}" class="${armPick === b ? 'on' : ''}">${ARM_LABEL[b]}</button>`).join('');
   box.querySelectorAll<HTMLButtonElement>('button[data-arm]').forEach((b) => (b.onclick = () => pickArm(b.dataset.arm || '')));
@@ -2270,7 +2280,7 @@ function enterRifleEdit() {
   const help = root.querySelector('#dz-gearhelp');
   if (help) help.textContent = who === 'enemy'
     ? (tool === 'axe'
-      ? 'Nemici con l\'ascia. Partono dalle pose del player, ma salvarle qui non le modifica. Salva il mondo tiene solo i nemici. Niente arco.'
+      ? 'Nemici con l\'ascia. Colpo2 è il fendente: Fermo, Camminata, Corsa e Sprint cambiano solo le gambe. Stop ferma il fotogramma, così lo sistemi con gli stessi comandi delle altre pose. Salva il mondo tiene la posa. In partita il colpo usa quella.'
       : 'Nemici col fucile. Partono dalle pose del player, ma salvarle qui non le modifica. Salva il mondo tiene solo i nemici. Niente arco.')
     : tool === 'axe' ? 'Ascia del player. Pose sue, non quelle del fucile.'
     : tool === 'arrow' ? 'Freccia del player. Posizione, rotazione e scala sue, per ogni animazione del fucile. Le braccia restano quelle dell\'arco.'
@@ -2720,6 +2730,7 @@ function buildUI() {
       <section data-p="rifle" style="display:none">
         <div id="dz-gearpanel">
         <div class="dz-btns" id="dz-rfanims"></div>
+        <div class="dz-btns" id="dz-colpogait" style="display:none"><button type="button" data-cg="Idle">Fermo</button><button type="button" data-cg="Walk" class="on">Camminata</button><button type="button" data-cg="Jog">Corsa</button><button type="button" data-cg="Sprint">Sprint</button></div>
         <label class="dz-row" id="dz-rfyawrow" style="display:none"><span>Rotazione player (°)</span><input type="range" id="dz-rfyawr" min="-180" max="180" step="0.5"><input type="number" id="dz-rfyaw" min="-180" max="180" step="0.5"></label>
         <div class="dz-btns"><button id="dz-rfplay" class="main">Play</button><button id="dz-rfstop" class="on">Stop</button><button id="dz-rfarm" class="main">Dota il player</button></div>
         <div class="dz-btns" id="dz-rfarms"></div>
@@ -3239,6 +3250,7 @@ function buildUI() {
   };
   q('#dz-rffreeze-r').onchange = () => setArmFreeze('right', (q<HTMLInputElement>('#dz-rffreeze-r')).checked);
   q('#dz-rffreeze-l').onchange = () => setArmFreeze('left', (q<HTMLInputElement>('#dz-rffreeze-l')).checked);
+  root.querySelectorAll<HTMLButtonElement>('#dz-colpogait button[data-cg]').forEach((b) => (b.onclick = () => { setColpoGait(b.dataset.cg || 'Walk'); syncColpoRow(); }));
   root.querySelectorAll<HTMLInputElement>('#dz-gearpanel input[data-bone]').forEach((el) => {
     el.onchange = () => setBoneFreeze(el.dataset.bone || '', el.checked);
   });

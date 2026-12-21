@@ -4,7 +4,7 @@ import { G, notify } from './state';
 import { heightAt, POI, PLAY, MAPK, normalAt, snowThick, waterDepth } from './terrain';
 import { navMaskOn, navSpawnRank, navOffCamera, navLineBlocked, navFlowAt, navChase, navMayChase, navShoreDir, navRedStuck, raiderMouth, NAV_FAR } from './nav';
 import { agentSteer, settleAgentY, getWalkableSurfaceY, matchIdleClip, pinIdleFrame, steerAround } from './steer';
-import { applyFit, dominantClip, ENEMY_AXE_ANIMS, ENEMY_RIFLE_ANIMS } from './gear';
+import { applyFit, dominantClip, ENEMY_AXE_ANIMS, ENEMY_RIFLE_ANIMS, applyColpoSwing, blendColpoSaved, colpoPhase } from './gear';
 import { spawnChar, gltfs, clips, Anim, findBone, makeRifleMesh, makeAxeMesh, tuneRaiderAnim } from './models';
 import { blocked, query, moveCircle, blockingCol } from './collide';
 import { bloodDrop, bloodPool } from './blood';
@@ -1388,59 +1388,17 @@ function pickSweep(r) {
 	}
 	pickLook(r);
 }
-const _axeE = new THREE.Euler();
-const _axeQ = new THREE.Quaternion();
-function addLocal(b, x, y, z) {
-	if (!b) return;
-	_axeE.set(x, y, z, "XYZ");
-	b.quaternion.multiply(_axeQ.setFromEuler(_axeE));
-}
-function axeRig(r) {
-	if (r._axeB) return r._axeB;
-	const g = (n) => findBone(r.obj, n);
-	r._axeB = {
-		sp: g("Spine"), ch: g("Chest"), uc: g("UpperChest"),
-		sh: g("RightShoulder"), ua: g("RightUpperArm"), la: g("RightLowerArm"), ha: g("RightHand"),
-		lu: g("LeftUpperArm"),
-	};
-	return r._axeB;
-}
 /** upper body only: a heavy wind-up, then the axe drops through in front of the player. Legs stay on the gait. */
 function poseAxeSwing(r, player) {
 	if (!r.axePh) return;
-	const b = axeRig(r);
-	const t = r.axeT || 0;
-	let lift = 0, cut = 0, back = 0;
-	if (r.axePh === 1) {
-		const u = Math.min(1, t / 0.48);
-		lift = 1 - Math.pow(1 - u, 1.85);
-	} else if (r.axePh === 2) {
-		lift = 1;
-		cut = Math.pow(Math.min(1, t / 0.26), 0.4);
-	} else {
-		const u = Math.min(1, t / 0.52);
-		back = u * u * (3 - 2 * u);
-		cut = 1;
-		lift = 1 - back;
-	}
-	const through = cut * (1 - back);
-	const hold = lift * (1 - through);
-	const over = r.axePh === 3 ? Math.sin(Math.min(1, t / 0.52) * Math.PI) * 0.2 : 0;
+	const w = colpoPhase(r.axePh, r.axeT || 0);
 	let aim = 0;
 	if (player) {
 		const dx = player.pos.x - r.pos.x, dz = player.pos.z - r.pos.z;
 		aim = Math.max(-0.6, Math.min(0.6, angleDiff(r.heading || 0, Math.atan2(dx, dz))));
 	}
-	const lean = -0.32 * hold + (0.82 + over) * through;
-	addLocal(b.sp, lean * 0.5, aim * 0.3, 0);
-	addLocal(b.ch, lean * 0.9, aim * 0.7, -0.14 * through);
-	addLocal(b.uc, lean * 0.62, aim * 0.35, 0);
-	addLocal(b.sh, -0.12 * hold, -0.42 * hold + 0.18 * through, 0.22 * hold);
-	addLocal(b.ua, 1.2 * hold + 0.4 * through, 0.42 * hold + 0.22 * through, -1.15 * hold + 1.9 * through + over);
-	const elbowLag = r.axePh === 2 ? Math.max(0, 1 - cut * 1.35) : 0;
-	addLocal(b.la, -0.15 * through, 0.3 * hold, 1.4 * Math.max(hold, elbowLag) - 0.2 * through);
-	addLocal(b.ha, -0.5 * hold + 0.4 * through, 0, 0.2 * through);
-	addLocal(b.lu, 0.3 * through - 0.15 * hold, 0, -0.4 * hold);
+	applyColpoSwing(r.obj, w, aim);
+	blendColpoSaved(r.obj, w.through);
 }
 function stepAxeSwing(r, dist, dt) {
 	if (r.weapon !== "axe" || !r.axePh) return;
