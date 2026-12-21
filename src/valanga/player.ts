@@ -171,19 +171,23 @@ function locomotion(s, fat) {
 			a.phaseRate = 0;
 			return;
 		}
-		const back = P.aimDot < -0.15;
-		const clip = a.acts.Walk.getClip();
-		const g = GAIT.Walk;
-		const rate = clip ? Math.min(1.6, Math.max(.55, s / g.nat)) * (1 - .12 * fat) : 1;
+		const dot = P.aimDot ?? 1;
+		const strafe = Math.abs(dot) <= 0.45;
 		const walk = a.acts.Walk;
 		walk.aimDrive = true;
 		walk.clampWhenFinished = false;
 		walk.setLoop(THREE.LoopRepeat, Infinity);
 		walk.paused = false;
 		walk.enabled = true;
-		walk.timeScale = (back ? -1 : 1) * rate;
 		a.phaseRate = 0;
-		a.blend({ Walk: 1 }, .18);
+		if (strafe) {
+			walk.timeScale = 0;
+			walk.time = 0;
+			a.blend({ Aim: 0.8, Walk: 0.2 }, .16);
+		} else {
+			walk.timeScale = dot < -0.45 ? -1 : 1;
+			a.blend({ Walk: 1 }, .16);
+		}
 		const up = a.upperAct("Aim");
 		if (up) {
 			up.setLoop(THREE.LoopRepeat, Infinity);
@@ -301,6 +305,8 @@ export function createPlayer() {
 		"RightHand",
 		"LeftLowerLeg",
 		"RightLowerLeg",
+		"LeftUpperLeg",
+		"RightUpperLeg",
 		"LeftUpperArm",
 		"RightUpperArm"
 	]) P.bones[b] = findBone(m, b);
@@ -2116,7 +2122,8 @@ export function updatePlayer(dt) {
 		}
 		const ix = Math.hypot(mv.x, mv.y) > .1 ? mv.x : P.inX, iy = Math.hypot(mv.x, mv.y) > .1 ? mv.y : P.inY;
 		camAxes();
-		const dx = right.x * ix + fwd.x * iy, dz = right.z * ix + fwd.z * iy;
+		const screenR = { x: right.x, z: right.z }, screenF = { x: fwd.x, z: fwd.z };
+		const dx = screenR.x * ix + screenF.x * iy, dz = screenR.z * ix + screenF.z * iy;
 		const prevH = P.heading;
 		if (aiming) {
 			const face = angleDiff(P.heading, P.aimYaw);
@@ -2154,17 +2161,27 @@ export function updatePlayer(dt) {
 			st.stamina = Math.max(0, st.stamina - dt * sprintStamina(eff));
 			P.noise = 1;
 		} else if (P.speed > .4 && eff > .12) st.stamina = Math.max(0, st.stamina - dt * Math.min(eff, .45) * (P.carrying ? 22 : 14));
-		let vx = Math.sin(P.heading) * P.speed, vz = Math.cos(P.heading) * P.speed;
-		const aimMove = aiming && (G.held === "rifle" || G.held === "bow" || G.held === "axe") && P.lock <= .05 && !uiBlock;
+		const aimMove = aiming && (G.held === "rifle" || G.held === "bow" || G.held === "axe");
 		const moveL = Math.hypot(dx, dz);
-		if (aimMove && moveL > .05) {
-			vx = dx / moveL * P.speed;
-			vz = dz / moveL * P.speed;
+		let vx, vz;
+		if (aimMove) {
+			if (moveL > .05 && P.lock <= .05 && !uiBlock) {
+				P.aimMx = dx / moveL;
+				P.aimMz = dz / moveL;
+			}
+			const mx = P.aimMx || 0, mz = P.aimMz || 0;
+			vx = P.lock <= .05 && !uiBlock ? mx * P.speed : 0;
+			vz = P.lock <= .05 && !uiBlock ? mz * P.speed : 0;
 			const ax = Math.sin(P.aimYaw), az = Math.cos(P.aimYaw);
-			const mx = dx / moveL, mz = dz / moveL;
-			P.aimDot = mx * ax + mz * az;
-			P.aimSide = ax * mz - az * mx;
+			const hasMove = Math.hypot(P.aimMx || 0, P.aimMz || 0) > .2;
+			const fx = hasMove ? P.aimMx : ax, fz = hasMove ? P.aimMz : az;
+			P.aimDot = fx * ax + fz * az;
+			P.aimSide = ax * fz - az * fx;
 		} else {
+			vx = Math.sin(P.heading) * P.speed;
+			vz = Math.cos(P.heading) * P.speed;
+			P.aimMx = 0;
+			P.aimMz = 0;
 			P.aimDot = 1;
 			P.aimSide = 0;
 		}
@@ -2655,17 +2672,19 @@ function bodyLayer(dt) {
 	rotBone(b.Spine, _ax, (P.roll + sway) * .4);
 	rotBone(b.Chest, _ax, P.roll * .3 - sway * .3);
 	const armedAim = P.aiming && (G.held === "rifle" || G.held === "bow" || G.held === "axe");
-	const side = armedAim ? THREE.MathUtils.clamp(P.aimSide || 0, -1, 1) : 0;
-	const fwdDot = P.aimDot ?? 1;
-	const maxHip = (Math.abs(fwdDot) < 0.4 ? 32 : 22) * Math.PI / 180;
-	let hipT = Math.sign(side) * Math.min(1, Math.abs(side) / 0.7) * maxHip;
-	if (fwdDot < -0.15) hipT = -hipT;
-	if (!armedAim || s < .12) hipT = 0;
-	P.hipYaw = (P.hipYaw || 0) + (hipT - (P.hipYaw || 0)) * Math.min(1, dt * 8);
-	_ax.set(0, 1, 0);
-	rotBone(b.Hips, _ax, P.hipYaw);
-	rotBone(b.Spine, _ax, -P.hipYaw * .55);
-	rotBone(b.Chest, _ax, -P.hipYaw * .45);
+	const fwdDot = armedAim ? (P.aimDot ?? 1) : 1;
+	if (armedAim && s >= .12 && Math.abs(fwdDot) <= 0.45) {
+		P.strafePh = ((P.strafePh || 0) + dt * Math.max(1.15, s * 1.4)) % 1;
+		const travel = Math.sign(P.aimSide || 0) || 1;
+		const lead = Math.sin(P.strafePh * Math.PI * 2);
+		const open = 0.5, knee = 0.65;
+		_ax.set(Math.sin(h), 0, Math.cos(h));
+		rotBone(b.LeftUpperLeg, _ax, travel * lead * open);
+		rotBone(b.RightUpperLeg, _ax, -travel * lead * open);
+		_ax.set(Math.cos(h), 0, -Math.sin(h));
+		rotBone(b.LeftLowerLeg, _ax, Math.max(0, travel * lead) * knee);
+		rotBone(b.RightLowerLeg, _ax, Math.max(0, -travel * lead) * knee);
+	}
 	const LIM = 50 * Math.PI / 180;
 	const torsoT = P.aiming ? THREE.MathUtils.clamp(angleDiff(h, P.aimYaw), -LIM, LIM) : 0;
 	P.torsoYaw += (torsoT - P.torsoYaw) * Math.min(1, dt * 12);
