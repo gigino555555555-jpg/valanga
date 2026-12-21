@@ -17,14 +17,22 @@ const INF = 65535;
 const mask = new Uint8Array(CELLS);
 /** cells a solid prop, wall, gate or rock occupies. The paint brush cannot open these. */
 const occ = new Uint8Array(CELLS);
-const distF = new Uint16Array(CELLS);
-const distR = new Uint16Array(CELLS);
-const dxF = new Int8Array(CELLS);
-const dzF = new Int8Array(CELLS);
-const dxR = new Int8Array(CELLS);
-const dzR = new Int8Array(CELLS);
-const patF = new Uint8Array(CELLS);
-const patR = new Uint8Array(CELLS);
+let distF = new Uint16Array(CELLS);
+let distR = new Uint16Array(CELLS);
+let dxF = new Int8Array(CELLS);
+let dzF = new Int8Array(CELLS);
+let dxR = new Int8Array(CELLS);
+let dzR = new Int8Array(CELLS);
+let patF = new Uint8Array(CELLS);
+let patR = new Uint8Array(CELLS);
+let bakeDistF = new Uint16Array(CELLS);
+let bakeDistR = new Uint16Array(CELLS);
+let bakeDxF = new Int8Array(CELLS);
+let bakeDzF = new Int8Array(CELLS);
+let bakeDxR = new Int8Array(CELLS);
+let bakeDzR = new Int8Array(CELLS);
+let bakePatF = new Uint8Array(CELLS);
+let bakePatR = new Uint8Array(CELLS);
 const seen = new Uint8Array(CELLS);
 const queue = new Int32Array(CELLS);
 
@@ -422,29 +430,51 @@ function floodForbid(start: number, bit: number, into: number[]) {
   }
 }
 
-function buildKind(kind: NavKind, goals: number[]) {
+let occReady = false;
+let jobPhase = 0;
+let jobKind = 0;
+let jobScan = 0;
+let jobGoals: number[] = [];
+const jobComp: number[] = [];
+const jobBorders: number[] = [];
+const FLOW_STEP = 2800;
+
+function bakePack(kind: NavKind) {
+  return kind === 'fauna'
+    ? { dist: bakeDistF, dirX: bakeDxF, dirZ: bakeDzF, pat: bakePatF }
+    : { dist: bakeDistR, dirX: bakeDxR, dirZ: bakeDzR, pat: bakePatR };
+}
+function commitBake() {
+  const dF = distF; distF = bakeDistF; bakeDistF = dF;
+  const dR = distR; distR = bakeDistR; bakeDistR = dR;
+  const xF = dxF; dxF = bakeDxF; bakeDxF = xF;
+  const zF = dzF; dzF = bakeDzF; bakeDzF = zF;
+  const xR = dxR; dxR = bakeDxR; bakeDxR = xR;
+  const zR = dzR; dzR = bakeDzR; bakeDzR = zR;
+  const pF = patF; patF = bakePatF; bakePatF = pF;
+  const pR = patR; patR = bakePatR; bakePatR = pR;
+  flowBuilt = true;
+}
+function seedKind(kind: NavKind, goals: number[]) {
   const bit = bitOf(kind);
-  const dist = kind === 'fauna' ? distF : distR;
-  const dirX = kind === 'fauna' ? dxF : dxR;
-  const dirZ = kind === 'fauna' ? dzF : dzR;
-  const pat = kind === 'fauna' ? patF : patR;
-  dist.fill(INF);
-  dirX.fill(0); dirZ.fill(0); pat.fill(0);
+  const b = bakePack(kind);
+  b.dist.fill(INF);
+  b.dirX.fill(0); b.dirZ.fill(0); b.pat.fill(0);
   qh = 0; qt = 0;
   seen.fill(0);
-  const comp: number[] = [];
+  jobComp.length = 0;
   for (const g of goals) {
     if (!shut(g, bit)) {
-      if (dist[g] === INF) { dist[g] = 0; enq(g); }
+      if (b.dist[g] === INF) { b.dist[g] = 0; enq(g); }
       continue;
     }
     if (seen[g]) continue;
-    comp.length = 0;
-    floodForbid(g, bit, comp);
+    jobComp.length = 0;
+    floodForbid(g, bit, jobComp);
     const greens: number[] = [];
     const anys: number[] = [];
-    for (let ci = 0; ci < comp.length; ci++) {
-      const c = comp[ci];
+    for (let ci = 0; ci < jobComp.length; ci++) {
+      const c = jobComp[ci];
       const ix = c % NAV, iz = (c / NAV) | 0;
       for (let k = 0; k < 4; k++) {
         const jx = ix + D4[k][0], jz = iz + D4[k][1];
@@ -457,11 +487,16 @@ function buildKind(kind: NavKind, goals: number[]) {
     const use = greens.length ? greens : anys;
     for (let u = 0; u < use.length; u++) {
       const m = use[u];
-      if (dist[m] === 0 && !pat[m]) continue;
-      if (dist[m] === INF) { dist[m] = 0; pat[m] = 1; enq(m); }
+      if (b.dist[m] === 0 && !b.pat[m]) continue;
+      if (b.dist[m] === INF) { b.dist[m] = 0; b.pat[m] = 1; enq(m); }
     }
   }
-  while (qh < qt) {
+}
+function floodOpen(kind: NavKind, left: number) {
+  const bit = bitOf(kind);
+  const b = bakePack(kind);
+  let n = 0;
+  while (qh < qt && n < left) {
     const c = queue[qh++];
     const ix = c % NAV, iz = (c / NAV) | 0;
     for (let k = 0; k < 8; k++) {
@@ -469,84 +504,187 @@ function buildKind(kind: NavKind, goals: number[]) {
       const jx = ix + ox, jz = iz + oz;
       if (jx < 0 || jz < 0 || jx >= NAV || jz >= NAV) continue;
       if (ox !== 0 && oz !== 0) {
-        const a = iz * NAV + jx, b = jz * NAV + ix;
-        if (shut(a, bit) && shut(b, bit)) continue;
+        const a = iz * NAV + jx, bb = jz * NAV + ix;
+        if (shut(a, bit) && shut(bb, bit)) continue;
       }
-      const n = jz * NAV + jx;
-      if (shut(n, bit)) continue;
-      if (dist[n] !== INF) continue;
-      dist[n] = dist[c] + 1;
-      dirX[n] = Math.sign(ix - jx);
-      dirZ[n] = Math.sign(iz - jz);
-      enq(n);
+      const m = jz * NAV + jx;
+      if (shut(m, bit)) continue;
+      if (b.dist[m] !== INF) continue;
+      b.dist[m] = b.dist[c] + 1;
+      b.dirX[m] = Math.sign(ix - jx);
+      b.dirZ[m] = Math.sign(iz - jz);
+      enq(m);
     }
+    n++;
   }
-  for (let iz = 0; iz < NAV; iz++) {
-    for (let ix = 0; ix < NAV; ix++) {
-      const i = iz * NAV + ix;
-      if (!pat[i]) continue;
-      let inx = 0, inz = 0;
-      for (let k = 0; k < 4; k++) {
-        const jx = ix + D4[k][0], jz = iz + D4[k][1];
-        if (jx < 0 || jz < 0 || jx >= NAV || jz >= NAV) continue;
-        if (shut(jz * NAV + jx, bit)) { inx += D4[k][0]; inz += D4[k][1]; }
-      }
-      let sx = Math.sign(-inz), sz = Math.sign(inx);
-      if (sx === 0 && sz === 0) { sx = 1; sz = 0; }
-      const jx = ix + sx, jz = iz + sz;
-      const ok = jx >= 0 && jz >= 0 && jx < NAV && jz < NAV && !shut(jz * NAV + jx, bit);
-      if (!ok) { sx = -sx || 1; sz = -sz; }
-      dirX[i] = sx; dirZ[i] = sz;
-    }
-  }
-  qh = 0; qt = 0;
-  seen.fill(0);
-  for (let i = 0; i < CELLS; i++) {
-    if (seen[i] || !shut(i, bit)) continue;
-    comp.length = 0;
-    floodForbid(i, bit, comp);
-    let greens = 0;
-    const borders: number[] = [];
-    for (let ci = 0; ci < comp.length; ci++) {
-      const c = comp[ci];
-      const ix = c % NAV, iz = (c / NAV) | 0;
-      for (let k = 0; k < 4; k++) {
-        const jx = ix + D4[k][0], jz = iz + D4[k][1];
-        if (jx < 0 || jz < 0 || jx >= NAV || jz >= NAV) continue;
-        const n = jz * NAV + jx;
-        if (shut(n, bit)) continue;
-        const g = (mask[n] & 1) !== 0;
-        if (g) greens++;
-        borders.push(c, D4[k][0], D4[k][1], g ? 1 : 0);
-      }
-    }
-    for (let b = 0; b < borders.length; b += 4) {
-      const c = borders[b], ox = borders[b + 1], oz = borders[b + 2], g = borders[b + 3];
-      if (greens > 0 && !g) continue;
-      if (dist[c] !== INF) continue;
-      dist[c] = 1;
-      dirX[c] = Math.sign(ox) || (ox !== 0 ? 1 : 0);
-      dirZ[c] = Math.sign(oz) || (oz !== 0 ? 1 : 0);
-      enq(c);
-    }
-  }
-  while (qh < qt) {
+  return n;
+}
+function floodPocket(kind: NavKind, left: number) {
+  const bit = bitOf(kind);
+  const b = bakePack(kind);
+  let n = 0;
+  while (qh < qt && n < left) {
     const c = queue[qh++];
     const ix = c % NAV, iz = (c / NAV) | 0;
     for (let k = 0; k < 4; k++) {
       const jx = ix + D4[k][0], jz = iz + D4[k][1];
       if (jx < 0 || jz < 0 || jx >= NAV || jz >= NAV) continue;
-      const n = jz * NAV + jx;
-      if (!shut(n, bit)) continue;
-      if (dist[n] !== INF) continue;
-      dist[n] = dist[c] + 1;
-      dirX[n] = Math.sign(ix - jx);
-      dirZ[n] = Math.sign(iz - jz);
-      enq(n);
+      const m = jz * NAV + jx;
+      if (!shut(m, bit)) continue;
+      if (b.dist[m] !== INF) continue;
+      b.dist[m] = b.dist[c] + 1;
+      b.dirX[m] = Math.sign(ix - jx);
+      b.dirZ[m] = Math.sign(iz - jz);
+      enq(m);
     }
+    n++;
+  }
+  return n;
+}
+function beginFlow(goals: number[]) {
+  jobGoals = goals;
+  jobKind = 0;
+  jobScan = 0;
+  seedKind('fauna', goals);
+  jobPhase = 1;
+}
+/** a slice of the flow, so a full 512 grid never lands in one frame */
+function pumpFlow(budget: number) {
+  let left = budget;
+  while (left > 0 && jobPhase !== 0) {
+    const kind: NavKind = jobKind === 0 ? 'fauna' : 'raider';
+    const bit = bitOf(kind);
+    const b = bakePack(kind);
+    if (jobPhase === 1) {
+      const n = floodOpen(kind, left);
+      left -= Math.max(1, n);
+      if (qh < qt) return;
+      jobPhase = 2;
+      jobScan = 0;
+    } else if (jobPhase === 2) {
+      const iz1 = Math.min(NAV, jobScan + 24);
+      for (let iz = jobScan; iz < iz1; iz++) {
+        for (let ix = 0; ix < NAV; ix++) {
+          const i = iz * NAV + ix;
+          if (!b.pat[i]) continue;
+          let inx = 0, inz = 0;
+          for (let k = 0; k < 4; k++) {
+            const jx = ix + D4[k][0], jz = iz + D4[k][1];
+            if (jx < 0 || jz < 0 || jx >= NAV || jz >= NAV) continue;
+            if (shut(jz * NAV + jx, bit)) { inx += D4[k][0]; inz += D4[k][1]; }
+          }
+          let sx = Math.sign(-inz), sz = Math.sign(inx);
+          if (sx === 0 && sz === 0) { sx = 1; sz = 0; }
+          const jx = ix + sx, jz = iz + sz;
+          const ok = jx >= 0 && jz >= 0 && jx < NAV && jz < NAV && !shut(jz * NAV + jx, bit);
+          if (!ok) { sx = -sx || 1; sz = -sz; }
+          b.dirX[i] = sx; b.dirZ[i] = sz;
+        }
+      }
+      jobScan = iz1;
+      left -= 24 * 40;
+      if (jobScan < NAV) return;
+      jobPhase = 3;
+      jobScan = 0;
+      qh = 0; qt = 0;
+      seen.fill(0);
+    } else if (jobPhase === 3) {
+      const end = Math.min(CELLS, jobScan + 6000);
+      for (let i = jobScan; i < end; i++) {
+        if (seen[i] || !shut(i, bit)) continue;
+        jobComp.length = 0;
+        floodForbid(i, bit, jobComp);
+        let greens = 0;
+        jobBorders.length = 0;
+        for (let ci = 0; ci < jobComp.length; ci++) {
+          const c = jobComp[ci];
+          const ix = c % NAV, iz = (c / NAV) | 0;
+          for (let k = 0; k < 4; k++) {
+            const jx = ix + D4[k][0], jz = iz + D4[k][1];
+            if (jx < 0 || jz < 0 || jx >= NAV || jz >= NAV) continue;
+            const n = jz * NAV + jx;
+            if (shut(n, bit)) continue;
+            const g = (mask[n] & 1) !== 0;
+            if (g) greens++;
+            jobBorders.push(c, D4[k][0], D4[k][1], g ? 1 : 0);
+          }
+        }
+        for (let u = 0; u < jobBorders.length; u += 4) {
+          const c = jobBorders[u], ox = jobBorders[u + 1], oz = jobBorders[u + 2], g = jobBorders[u + 3];
+          if (greens > 0 && !g) continue;
+          if (b.dist[c] !== INF) continue;
+          b.dist[c] = 1;
+          b.dirX[c] = Math.sign(ox) || (ox !== 0 ? 1 : 0);
+          b.dirZ[c] = Math.sign(oz) || (oz !== 0 ? 1 : 0);
+          enq(c);
+        }
+      }
+      jobScan = end;
+      left = 0;
+      if (jobScan < CELLS) return;
+      jobPhase = 4;
+    } else if (jobPhase === 4) {
+      const n = floodPocket(kind, left);
+      left -= Math.max(1, n);
+      if (qh < qt) return;
+      if (jobKind === 0) {
+        jobKind = 1;
+        jobScan = 0;
+        seedKind('raider', jobGoals);
+        jobPhase = 1;
+      } else {
+        commitBake();
+        jobPhase = 0;
+      }
+    } else jobPhase = 0;
   }
 }
 
+function rebuild(px: number, pz: number, fx: number | null, fz: number | null) {
+  const goals = [indexAt(px, pz)];
+  if (fx != null && fz != null) {
+    const f = indexAt(fx, fz);
+    if (f !== goals[0]) goals.push(f);
+  }
+  beginFlow(goals);
+  pumpFlow(FLOW_STEP);
+}
+
+/** the field is rebuilt in small slices, never as one hitch while you walk */
+export function tickNav(dt: number, px: number, pz: number) {
+  navPX = px; navPZ = pz;
+  if (nzCount === 0) { flowBuilt = false; jobPhase = 0; return; }
+  acc += dt;
+  if (flowDirty && jobPhase !== 0) jobPhase = 0;
+  if (jobPhase !== 0) {
+    const t0 = performance.now();
+    const cap = flowBuilt ? 1.4 : 2.6;
+    do { pumpFlow(1600); } while (jobPhase !== 0 && performance.now() - t0 < cap);
+    return;
+  }
+  let fx: number | null = null, fz: number | null = null, best = 1e18;
+  for (let i = 0; i < fires.length; i++) {
+    const f = fires[i];
+    if (f.fuel <= 0) continue;
+    const d = (f.pos.x - px) * (f.pos.x - px) + (f.pos.z - pz) * (f.pos.z - pz);
+    if (d < best) { best = d; fx = f.pos.x; fz = f.pos.z; }
+  }
+  const pc = coarseGoal(px, pz);
+  const fc = fx == null ? -1 : coarseGoal(fx, fz as number);
+  const s = pc + (fc + 1) * CELLS;
+  if (flowBuilt && !flowDirty && s === sig) return;
+  if (flowBuilt && !flowDirty && acc < 1.2) return;
+  acc = 0; sig = s;
+  if (flowDirty || !occReady) { rebuildOcc(); occReady = true; }
+  flowDirty = false;
+  rebuild(px, pz, fx, fz);
+}
+function coarseGoal(x: number, z: number) {
+  const i = indexAt(x, z);
+  const ix = (i % NAV) & ~3;
+  const iz = ((i / NAV) | 0) & ~3;
+  return iz * NAV + ix;
+}
 function stampOcc(i: number) { if (i >= 0 && i < CELLS) occ[i] = 1; }
 function stampAabb(minX: number, maxX: number, minZ: number, maxZ: number) {
   const span = WORLD * 2 || 1;
@@ -629,44 +767,6 @@ function rebuildOcc() {
       if (ex.kind === 'c') occCircle(ex.x, ex.z, Math.max(0.35, ex.r));
     }
   }
-}
-
-function rebuild(px: number, pz: number, fx: number | null, fz: number | null) {
-  rebuildOcc();
-  const goals = [indexAt(px, pz)];
-  if (fx != null && fz != null) {
-    const f = indexAt(fx, fz);
-    if (f !== goals[0]) goals.push(f);
-  }
-  buildKind('fauna', goals);
-  buildKind('raider', goals);
-}
-
-/** player moved into another 3 m block, the mask changed, or about half a second passed */
-export function tickNav(dt: number, px: number, pz: number) {
-  navPX = px; navPZ = pz;
-  if (nzCount === 0) { flowBuilt = false; return; }
-  acc += dt;
-  let fx: number | null = null, fz: number | null = null, best = 1e18;
-  for (let i = 0; i < fires.length; i++) {
-    const f = fires[i];
-    if (f.fuel <= 0) continue;
-    const d = (f.pos.x - px) * (f.pos.x - px) + (f.pos.z - pz) * (f.pos.z - pz);
-    if (d < best) { best = d; fx = f.pos.x; fz = f.pos.z; }
-  }
-  const pc = coarseGoal(px, pz);
-  const fc = fx == null ? -1 : coarseGoal(fx, fz as number);
-  const s = pc + (fc + 1) * CELLS;
-  if (flowBuilt && !flowDirty && (s === sig || acc < 0.45)) return;
-  acc = 0; sig = s; flowDirty = false;
-  rebuild(px, pz, fx, fz);
-  flowBuilt = true;
-}
-function coarseGoal(x: number, z: number) {
-  const i = indexAt(x, z);
-  const ix = (i % NAV) & ~1;
-  const iz = ((i / NAV) | 0) & ~1;
-  return iz * NAV + ix;
 }
 
 function stepOk(kind: NavKind, ox: number, oz: number, nx: number, nz: number, inside: boolean) {
