@@ -62,6 +62,8 @@ function aimFacesWalk() {
 }
 /** served from public/, same bytes as the file in `assets nuovi` */
 export const RAIDER_GLB = encodeURI('assets nuovi/Raider nuovo.glb');
+/** axe swing, animation only. The mesh inside the file is thrown away. */
+export const COLPO_GLB = encodeURI('assets nuovi/colpo di ascia.glb');
 /**
  * Mixamo names on Raider nuovo → the 28 hero joints.
  * GLTFLoader strips `:` `.` `/` `[]` from node names, so `mixamorig:Hips`
@@ -197,6 +199,47 @@ function dressRaider() {
     if (key && !set[key]) set[key] = renameNative(c, key);
   }
   clips.raider = set;
+  if (colpoClip) set.Axe = colpoClip;
+}
+const COLPO_DROP = new Set(['Hips', 'LeftUpperLeg', 'RightUpperLeg', 'LeftLowerLeg', 'RightLowerLeg', 'LeftFoot', 'RightFoot', 'LeftToes', 'RightToes', 'LeftToeEnd', 'RightToeEnd']);
+let colpoClip: THREE.AnimationClip | null = null;
+function dropGltfMesh(root: THREE.Object3D) {
+  root.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    mesh.geometry?.dispose();
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const mat of mats) {
+      if (!mat) continue;
+      for (const key in mat) {
+        const v = (mat as unknown as Record<string, unknown>)[key];
+        if (v && typeof v === 'object' && (v as THREE.Texture).isTexture) (v as THREE.Texture).dispose();
+      }
+      mat.dispose();
+    }
+  });
+}
+/** mixamo.com from colpo di ascia.glb, renamed onto the raider, hips and legs removed. */
+function clipFromColpo(gltf: { animations: THREE.AnimationClip[]; scene: THREE.Object3D }) {
+  const src = gltf.animations?.[0];
+  dropGltfMesh(gltf.scene);
+  if (!src) return null;
+  const tracks: THREE.KeyframeTrack[] = [];
+  for (const tr of src.tracks) {
+    const dot = tr.name.lastIndexOf('.');
+    if (dot < 0) continue;
+    const bone = tr.name.slice(0, dot);
+    const prop = tr.name.slice(dot + 1);
+    const stripped = gltfNodeName(bone);
+    const mapped = RAIDER_BONE[bone] ?? RAIDER_BONE[stripped] ?? stripped;
+    if (COLPO_DROP.has(mapped)) continue;
+    const nt = tr.clone();
+    nt.name = mapped + '.' + prop;
+    tracks.push(nt);
+  }
+  const clip = new THREE.AnimationClip('Axe', src.duration, tracks);
+  (clip as unknown as { uuid: string }).uuid = THREE.MathUtils.generateUUID();
+  return clip;
 }
 /** saved hero bone pose → this raider's rest. Unknown bones are left alone. */
 export function boneFromHero(name: string, p: number[], q: number[]) {
@@ -240,10 +283,11 @@ export function tuneRaiderAnim(anim: Anim) {
 export async function loadAll(onProgress: (f: number) => void) {
   const chars = ['hero', 'wolf', 'deer', 'bear', 'boar', 'rabbit'];
   const jobs: Promise<void>[] = [];
-  let done = 0; const total = chars.length + 9;
+  let done = 0; const total = chars.length + 10;
   const tick = () => onProgress(++done / total);
   for (const c of chars) jobs.push(loader.loadAsync(`assets/characters/${c}/${c}.glb`).then((g) => { gltfs[c] = g; }).catch(() => { gltfs[c] = null; }).finally(tick));
   jobs.push(loader.loadAsync(RAIDER_GLB).then((g) => { gltfs.raider = g; }).catch(() => { gltfs.raider = null; }).finally(tick));
+  jobs.push(loader.loadAsync(COLPO_GLB).then((g) => { colpoClip = clipFromColpo(g); }).catch(() => { colpoClip = null; }).finally(tick));
   jobs.push(loader.loadAsync('assets/props/vehicles/offroad.glb').then((g) => { gltfs.offroad = g; }).catch(() => { gltfs.offroad = null; }).finally(tick));
   jobs.push(loader.loadAsync('assets/models/axe.glb').then((g) => { gltfs.axe = g; }).catch(() => { gltfs.axe = null; }).finally(tick));
   jobs.push(loader.loadAsync('assets/models/campfire.glb').then((g) => { gltfs.campfire = g; }).catch(() => { gltfs.campfire = null; }).finally(tick));
