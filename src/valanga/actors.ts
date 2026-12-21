@@ -832,7 +832,7 @@ export function spawnRaider(x, z, o = {}) {
 		heals: 2,
 		alert: 0,
 		seeker: Math.random() < 0.15,
-		mad: Math.random() < 0.2,
+		mad: weapon === "axe" || Math.random() < 0.2,
 		marksman: (o.weapon ?? "club") === "rifle" && Math.random() < 0.2,
 		healT: 0,
 		lose: 0,
@@ -880,7 +880,7 @@ export function rollZone(precision) {
 	if (r < .35 + precision * .45) return "body";
 	return "limb";
 }
-export function damageRaider(r, dmg, zone) {
+export function damageRaider(r, dmg, zone, shot) {
 	if (r.dead) return;
 	r.hostile = true;
 	if (zone === "head") dmg = Math.max(dmg, r.maxHp * 2);
@@ -908,6 +908,10 @@ export function damageRaider(r, dmg, zone) {
 	r.anim.oneShot("Hit", .08, 1.3);
 	r.state = "chase";
 	r.timer = 15;
+	if (shot && r.weapon === "axe") {
+		r.fleeHeal = true;
+		r.axeYell = false;
+	}
 	sfx.shout();
 }
 function killRaider(r) {
@@ -927,6 +931,7 @@ export function executeRaider(r) {
 	killRaider(r);
 }
 export function alertRaiders(x, z, rad) {
+	let turned = false;
 	for (const rd of raiders) {
 		if (rd.dead || Math.hypot(rd.pos.x - x, rd.pos.z - z) >= rad) continue;
 		if ((rd.alert ?? 0) >= 2) continue;
@@ -935,6 +940,7 @@ export function alertRaiders(x, z, rad) {
 		if (rd.hunt && (rd.susT ?? 0) > 0) continue;
 		rd.searchX = x;
 		rd.searchZ = z;
+		if ((rd.alert ?? 0) < 1) turned = true;
 		rd.alert = 1;
 		rd.susT = 7;
 		if (rd.state !== "chase") {
@@ -942,6 +948,7 @@ export function alertRaiders(x, z, rad) {
 			rd.timer = 6;
 		}
 	}
+	if (turned) sfx.alertYellow();
 }
 /** one invisible gunshot mark. Replaced by the next shot, gone 50 real seconds after the last one. */
 let gunWp: { x: number; z: number; life: number } | null = null;
@@ -978,12 +985,14 @@ function nearestOpen(x, z) {
 export function markGunshot(x, z) {
 	const spot = nearestOpen(x, z);
 	gunWp = { x: spot.x, z: spot.z, life: 50 };
+	let turned = false;
 	for (const rd of raiders) {
 		if (rd.dead || (rd.alert ?? 0) >= 2) continue;
 		if (Math.hypot(rd.pos.x - x, rd.pos.z - z) >= 70) {
 			if (rd.onShot) calmShot(rd);
 			continue;
 		}
+		if ((rd.alert ?? 0) < 1) turned = true;
 		rd.hostile = true;
 		rd.alert = 1;
 		rd.hunt = true;
@@ -997,6 +1006,7 @@ export function markGunshot(x, z) {
 		rd.holdAim = false;
 		rd.state = "search";
 	}
+	if (turned) sfx.alertYellow();
 }
 function calmShot(rd) {
 	if (!rd.onShot || (rd.alert ?? 0) >= 2) return;
@@ -1248,6 +1258,8 @@ function beginSearch(r) {
 	if (r.hunt && r.alert === 1 && (r.susT ?? 0) > 0) return;
 	r.alert = 1;
 	r.susT = 40;
+	r.axeYell = false;
+	sfx.alertYellow();
 	r.hunt = true;
 	r.searchX = r.seenX != null ? r.seenX : r.searchX;
 	r.searchZ = r.seenZ != null ? r.seenZ : r.searchZ;
@@ -1380,7 +1392,7 @@ export function updateRaiders(dt, player) {
 		const axeLive = !gun && (cone || (r.alert === 2 && los && dist < 14));
 		if (r.hostile !== false && (rifleLive || axeLive) && !carSafe && !storm) {
 			if ((r.alert ?? 0) < 2) {
-				sfx.shout();
+				sfx.spotted();
 				notify(gun ? "Un predone col fucile ti ha visto!" : "Predoni! Ti hanno visto.", "bad");
 			}
 			r.alert = 2;
@@ -1409,7 +1421,7 @@ export function updateRaiders(dt, player) {
 		const sees = r.alert === 2 && !carSafe && !storm;
 		let want = 0, tx = r.home.x, tz = r.home.z, healing = false;
 		r.holdAim = false;
-		const needsCover = sees && ((melee && playerGun && !r.mad) || (gun && playerGun) || r.hp < r.maxHp * 0.98);
+		const needsCover = sees && ((melee && playerGun && !r.mad) || (gun && playerGun) || r.hp < r.maxHp * 0.98 || (r.weapon === "axe" && r.fleeHeal));
 		let spot = null;
 		if (needsCover) {
 			if (r.coverT == null) r.coverT = G.t + Math.random() * 0.4;
@@ -1528,7 +1540,36 @@ export function updateRaiders(dt, player) {
 					healing = false;
 				}
 			} else if (!hidden || (r.anim.busy() && !(r.anim.ones && r.anim.ones.some((o) => o.upper)))) r.healT = 0;
-			if (!healing && low) {
+			const axeFlee = r.weapon === "axe" && r.fleeHeal;
+			if (!healing && axeFlee) {
+				const tucked = hidden && dist > 4;
+				const far = dist > 13;
+				if (!tucked && !far) {
+					tx = r.pos.x - dx;
+					tz = r.pos.z - dz;
+					want = SPD_SPRINT;
+					r.holdAim = false;
+				} else if ((r.heals ?? 0) > 0 && wounded && (r.healGap ?? 0) <= 0) {
+					want = 0;
+					tx = tucked && spot ? spot.x : r.pos.x;
+					tz = tucked && spot ? spot.z : r.pos.z;
+					healing = true;
+					if ((r.healT ?? 0) <= 0) r.healT = 2.5;
+					r.healT -= dt;
+					if (r.healT <= 0) {
+						r.hp = Math.min(r.maxHp, r.hp + r.maxHp * 0.35);
+						r.heals = (r.heals ?? 1) - 1;
+						r.healT = 0;
+						r.healGap = 0.45;
+						r.fleeHeal = false;
+						r.axeYell = false;
+						healing = false;
+					}
+				} else {
+					r.fleeHeal = false;
+					r.axeYell = false;
+				}
+			} else if (!healing && low) {
 				tx = r.pos.x - dx; tz = r.pos.z - dz;
 				want = dist < 18 ? SPD_SPRINT : SPD_JOG;
 				r.holdAim = false;
@@ -1567,6 +1608,10 @@ export function updateRaiders(dt, player) {
 				} else {
 					tx = player.pos.x; tz = player.pos.z;
 					want = SPD_SPRINT;
+					if (r.weapon === "axe" && !r.axeYell && dist < 8) {
+						r.axeYell = true;
+						sfx.axeRush();
+					}
 				}
 			} else if (!healing && gun && !playerGun) {
 				r.holdAim = inCam && cone && los && dist < 21;

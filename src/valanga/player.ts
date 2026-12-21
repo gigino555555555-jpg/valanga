@@ -1753,7 +1753,7 @@ function shoot(target) {
 		const max = "type" in target ? ACFG[target.type].hp : target.maxHp || 90;
 		if (head) {
 			if ("type" in target) damageAnimal(target, max, P.pos, "head");
-			else damageRaider(target, max, "head");
+			else damageRaider(target, max, "head", true);
 			for (let i = 0; i < 14; i++) G.add.emit({
 				x: target.pos.x,
 				y: (target.pos.y || P.pos.y) + 1.55,
@@ -1773,7 +1773,7 @@ function shoot(target) {
 			notify("Colpo alla testa.", "good");
 		} else {
 			if ("type" in target) damageAnimal(target, max * .55, P.pos, "body");
-			else damageRaider(target, max * .55, "body");
+			else damageRaider(target, max * .55, "body", true);
 			shove(target, .45);
 		}
 	}
@@ -1898,11 +1898,11 @@ function stepBolts(dt) {
 			const max = "type" in hit ? ACFG[hit.type].hp : hit.maxHp || 90;
 			if (head) {
 				if ("type" in hit) damageAnimal(hit, max, P.pos, "head");
-				else damageRaider(hit, max, "head");
+				else damageRaider(hit, max, "head", true);
 				notify("Freccia in testa.", "good");
 			} else {
 				if ("type" in hit) damageAnimal(hit, max * .42, P.pos, "body");
-				else damageRaider(hit, max * .42, "body");
+				else damageRaider(hit, max * .42, "body", true);
 				shove(hit, .28);
 			}
 			G.scene.remove(b.obj);
