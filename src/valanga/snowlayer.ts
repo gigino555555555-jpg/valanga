@@ -84,14 +84,13 @@ function groundNY(x: number, z: number) {
   return (2 * e) / Math.hypot(dx, dz, 2 * e);
 }
 
-const shiftScratch = new Float32Array(N * N);
 function shift(arr: Float32Array, di: number, dj: number) {
-  shiftScratch.set(arr);
+  const old = arr.slice();
   arr.fill(0);
   if (Math.abs(di) < N && Math.abs(dj) < N) {
     for (let j = 0; j < N; j++) {
       const oj = j + dj; if (oj < 0 || oj >= N) continue;
-      for (let i = 0; i < N; i++) { const oi = i + di; if (oi < 0 || oi >= N) continue; arr[j * N + i] = shiftScratch[oj * N + oi]; }
+      for (let i = 0; i < N; i++) { const oi = i + di; if (oi < 0 || oi >= N) continue; arr[j * N + i] = old[oj * N + oi]; }
     }
   }
 }
@@ -108,46 +107,20 @@ function recenter(cx: number, cz: number) {
   for (const r of active) { r.i0 -= di; r.i1 -= di; r.j0 -= dj; r.j1 -= dj; }
   origin.set(nx, nz);
   mesh.position.set(nx, 0, nz);
-  snowNx = nx; snowNz = nz; snowRows = 0;
-}
-let snowRows = -1;
-let snowNx = 0, snowNz = 0;
-let snowFill = 0;
-function snowRowAt(k: number) {
-  const mid = (SEG / 2) | 0;
-  if (k === 0) return mid;
-  return (k & 1) ? mid - ((k + 1) >> 1) : mid + (k >> 1);
-}
-/** the blanket follows in bands, center first, so a step never rebuilds every vertex at once */
-function pumpSnowRows(bands: number) {
-  if (snowRows < 0 || !geo) return;
-  const stride = SEG + 1;
-  const p = geo.attributes.position as THREE.BufferAttribute;
-  const a = geo.attributes.aSnow as THREE.BufferAttribute;
-  const lift = geo.attributes.aLift as THREE.BufferAttribute;
-  const gny = geo.attributes.aGroundNY as THREE.BufferAttribute;
-  const paint = geo.attributes.aPaint as THREE.BufferAttribute;
-  const nx = snowNx, nz = snowNz;
-  for (let b = 0; b < bands && snowRows <= SEG; b++, snowRows++) {
-    const iy = snowRowAt(snowRows);
-    if (iy < 0 || iy > SEG) continue;
-    for (let ix = 0; ix <= SEG; ix++) {
-      const i = iy * stride + ix;
-      const wx = p.getX(i) + nx, wz = p.getZ(i) + nz;
-      const lx = p.getX(i), lz = p.getZ(i);
-      const fade = waterDepth(wx, wz) > 0.02 ? -1 : smooth(S / 2, S / 2 - 8, Math.max(Math.abs(lx), Math.abs(lz)));
-      const th = snowThick(wx, wz);
-      p.setY(i, heightAt(wx, wz) + 0.03 + th * fade);
-      lift.setX(i, liftAt(wx, wz));
-      gny.setX(i, groundNY(wx, wz));
-      a.setXYZ(i, th, fade, roadAt(wx, wz)[0]);
-      paint.setX(i, Math.max(0, snowPaintAt(wx, wz)));
-    }
-    normalsIn(0, SEG, Math.max(0, iy - 1), Math.min(SEG, iy + 1));
+  const p = geo.attributes.position as THREE.BufferAttribute, a = geo.attributes.aSnow as THREE.BufferAttribute;
+  for (let i = 0; i < p.count; i++) {
+    const lx = p.getX(i), lz = p.getZ(i), wx = lx + nx, wz = lz + nz;
+    const fade = waterDepth(wx, wz) > 0.02 ? -1 : smooth(S / 2, S / 2 - 8, Math.max(Math.abs(lx), Math.abs(lz)));
+    const th = snowThick(wx, wz);
+    p.setY(i, heightAt(wx, wz) + 0.03 + th * fade);
+    (geo.attributes.aLift as THREE.BufferAttribute).setX(i, liftAt(wx, wz));
+    (geo.attributes.aGroundNY as THREE.BufferAttribute).setX(i, groundNY(wx, wz));
+    a.setXYZ(i, th, fade, roadAt(wx, wz)[0]);
+    (geo.attributes.aPaint as THREE.BufferAttribute).setX(i, Math.max(0, snowPaintAt(wx, wz)));
   }
-  p.needsUpdate = true; a.needsUpdate = true; lift.needsUpdate = true; gny.needsUpdate = true; paint.needsUpdate = true;
+  p.needsUpdate = true; a.needsUpdate = true; geo.attributes.aLift.needsUpdate = true; geo.attributes.aGroundNY.needsUpdate = true; geo.attributes.aPaint.needsUpdate = true;
+  geo.computeVertexNormals();
   dirty = true;
-  if (snowRows > SEG) snowRows = -1;
 }
 const _e1 = new THREE.Vector3(), _e2 = new THREE.Vector3(), _va = new THREE.Vector3(), _vb = new THREE.Vector3(), _vc = new THREE.Vector3(), _nn = new THREE.Vector3();
 /** normals only around the vertices that just moved, so a big stroke does not rebuild the whole blanket */
@@ -299,28 +272,21 @@ export function updateSnowLayer(dt: number, cx: number, cz: number, refill: numb
     if (moving) dirty = true;
     if (!moving || r.t > 3) active.splice(n, 1);
   }
-  if (snowRows >= 0) pumpSnowRows(16);
   acc += dt;
-  if (acc > 0.35) {
+  if (acc > 0.25) {
+    const r = refill * acc;
     for (const p of persistent) stamp(p.x, p.z, p.r, 1, false);
+    for (let k = 0; k < val.length; k++) {
+      let v = val[k];
+      if (v > 0) v = Math.max(0, v - r); else if (v < 0) v = Math.min(0, v + r * 0.6);
+      val[k] = v;
+      const t = tgt[k];
+      tgt[k] = t > 0 ? Math.max(0, t - r) : t < 0 ? Math.min(0, t + r * 0.6) : 0;
+      data[k] = Math.max(0, Math.min(255, ((v + 0.35) / 1.35) * 255));
+    }
     acc = 0;
+    dirty = true;
   }
-  const slice = 8192;
-  const gain = refill * (val.length / slice) * dt;
-  let changed = false;
-  for (let n = 0; n < slice; n++) {
-    const k = (snowFill + n) % val.length;
-    const t = tgt[k];
-    const nt = t > 0 ? Math.max(0, t - gain) : t < 0 ? Math.min(0, t + gain * 0.6) : 0;
-    let v = val[k];
-    const nv = v > 0 ? Math.max(0, v - gain) : v < 0 ? Math.min(0, v + gain * 0.6) : 0;
-    if (nv === v && nt === t) continue;
-    val[k] = nv; tgt[k] = nt;
-    data[k] = Math.max(0, Math.min(255, ((nv + 0.35) / 1.35) * 255));
-    changed = true;
-  }
-  snowFill = (snowFill + slice) % val.length;
-  if (changed) dirty = true;
   if (dirty) {
     tex.needsUpdate = true;
     dirty = false;
