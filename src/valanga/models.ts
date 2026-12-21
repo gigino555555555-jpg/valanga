@@ -591,7 +591,7 @@ export class Anim {
       this.phase = this.acc % 1;
       for (const k of this.sync) {
         const a = this.acts[k];
-        if (!a) continue;
+        if (!a || a.aimDrive) continue;
         const n = this.syncCyc[k] ?? 1;
         a.timeScale = 0;
         a.time = (((this.acc + (this.syncOff[k] ?? 0)) / n) % 1) * a.getClip().duration;
