@@ -4,7 +4,7 @@ import { G, notify } from './state';
 import { heightAt, POI, PLAY, MAPK, normalAt, snowThick, waterDepth } from './terrain';
 import { navMaskOn, navSpawnRank, navOffCamera, navLineBlocked, navFlowAt, navChase, navMayChase, navShoreDir, navRedStuck, raiderMouth, NAV_FAR } from './nav';
 import { agentSteer, settleAgentY, getWalkableSurfaceY, matchIdleClip, pinIdleFrame, steerAround } from './steer';
-import { applyFit, dominantClip, ENEMY_AXE_ANIMS, ENEMY_RIFLE_ANIMS, applyColpoSwing, applySwingPose, colpoPhase, readColpoSwing } from './gear';
+import { applyFit, dominantClip, ENEMY_AXE_ANIMS, ENEMY_RIFLE_ANIMS } from './gear';
 import { spawnChar, gltfs, clips, Anim, findBone, makeRifleMesh, makeAxeMesh, tuneRaiderAnim } from './models';
 import { blocked, query, moveCircle, blockingCol } from './collide';
 import { bloodDrop, bloodPool } from './blood';
@@ -1213,7 +1213,11 @@ function holdAimUpper(anim) {
 function raiderMove(anim, r, s) {
 	dropAimUpper(anim);
 	let name = gaitOf(r, s);
-	if (!anim.acts[name]) name = 'Idle';
+	if (!anim.acts[name]) {
+		if (name === 'Sprint' && anim.acts.Jog) name = 'Jog';
+		else if ((name === 'Sprint' || name === 'Jog') && anim.acts.Walk) name = 'Walk';
+		else name = 'Idle';
+	}
 	anim.blend({ [name]: 1 }, 0.38);
 	if (anim.acts.Aim) anim.acts.Aim.paused = false;
 	if (name === 'Idle') anim.phaseRate = 0;
@@ -1388,58 +1392,17 @@ function pickSweep(r) {
 	}
 	pickLook(r);
 }
-/** upper body only: a heavy wind-up, then the axe drops through in front of the player. Legs stay on the gait. */
-function poseAxeSwing(r, player) {
-	if (!r.axePh) return;
-	if (applySwingPose(r.obj, r.axeT || 0)) return;
-	const w = colpoPhase(r.axePh, r.axeT || 0);
-	let aim = 0;
-	if (player) {
-		const dx = player.pos.x - r.pos.x, dz = player.pos.z - r.pos.z;
-		aim = Math.max(-0.6, Math.min(0.6, angleDiff(r.heading || 0, Math.atan2(dx, dz))));
-	}
-	applyColpoSwing(r.obj, w, aim);
-}
-function authoredSwing() {
-	const s = readColpoSwing();
-	return s.keys.length ? s : null;
-}
-function stepAxeSwing(r, dist, dt) {
-	if (r.weapon !== "axe" || !r.axePh) return;
-	const made = authoredSwing();
-	if (made) {
-		r.axeT = (r.axeT || 0) + dt;
-		const prev = r.axeT - dt;
-		const hit = made.dur * 0.45;
-		if (prev < hit && r.axeT >= hit) {
-			r.axeHit = 0.12;
-			r.axeKind = "axe";
-		}
-		if (r.axeT >= made.dur) {
-			r.axePh = 0;
-			r.axeT = 0;
-		}
-		return;
-	}
-	r.axeT = (r.axeT || 0) + dt;
-	if (r.axePh === 1) {
-		const armed = r.axeT > 0.4 && (dist <= 2.45 || (r.axeT > 0.9 && dist < 3.5));
-		if (armed) {
-			r.axePh = 2;
-			r.axeT = 0;
-			r.axeHit = 0.11;
-			r.axeKind = "axe";
-		} else if (r.axeT > 1.4) {
-			r.axePh = 3;
-			r.axeT = 0;
-		}
-	} else if (r.axePh === 2 && r.axeT > 0.28) {
-		r.axePh = 3;
-		r.axeT = 0;
-	} else if (r.axePh === 3 && r.axeT > 0.52) {
-		r.axePh = 0;
-		r.axeT = 0;
-	}
+/** Colpo is the Axe clip, upper body only. Legs stay on idle, walk, jog or sprint. */
+function swingColpo(r) {
+	if (!r.anim?.acts?.Axe) return false;
+	const playing = r.anim.ones?.some((o) => o.active && /Axe/i.test(o.a?.getClip?.().name || ''));
+	if (playing) return true;
+	const dur = r.anim.oneShot('Axe', 0.1, 1, false, true) || 1.1;
+	r.axeHit = Math.max(0.12, dur * 0.45);
+	r.axeKind = 'axe';
+	r.cool = dur + 0.45;
+	r.axePh = 0;
+	return true;
 }
 export function updateRaiders(dt, player) {
 	frameFrustum();
@@ -1467,9 +1430,6 @@ export function updateRaiders(dt, player) {
 		}
 		r.cool -= dt;
 		r.timer -= dt;
-		if (r.weapon === "axe") stepAxeSwing(r, dist, dt);
-		else r.axePh = 0;
-		if (r.fleeHeal && r.axePh === 1) { r.axePh = 0; r.axeT = 0; }
 		if ((r.axeHit ?? 0) > 0) {
 			r.axeHit -= dt;
 			if (r.axeHit <= 0) {
@@ -1724,13 +1684,9 @@ export function updateRaiders(dt, player) {
 						r.axeKind = r.weapon;
 					}
 					if (r.weapon === "axe") {
-						if (!r.axePh && r.cool <= 0 && !player.inCar) {
-							r.axePh = 1;
-							r.axeT = 0;
-							r.cool = 2.15;
-						}
+						if (r.cool <= 0 && !player.inCar && (r.axeHit ?? 0) <= 0) swingColpo(r);
 						tx = player.pos.x; tz = player.pos.z;
-						want = r.axePh === 2 ? SPD_WALK * 0.45 : SPD_WALK;
+						want = dist > 1.15 ? SPD_WALK : 0;
 					} else if ((r.axeHit ?? 0) <= 0) {
 						const side = r.side || 1;
 						const nx = -dz / (dist || 1), nz = dx / (dist || 1);
@@ -1742,11 +1698,7 @@ export function updateRaiders(dt, player) {
 				} else {
 					tx = player.pos.x; tz = player.pos.z;
 					want = SPD_SPRINT;
-					if (r.weapon === "axe" && !r.axePh && r.cool <= 0 && dist < 6.4 && !player.inCar) {
-						r.axePh = 1;
-						r.axeT = 0;
-						r.cool = 2.15;
-					}
+					if (r.weapon === "axe" && r.cool <= 0 && dist < 3.6 && !player.inCar) swingColpo(r);
 					if (r.weapon === "axe" && !r.axeYell && dist < 8) {
 						r.axeYell = true;
 						sfx.axeRush();
@@ -1807,8 +1759,11 @@ export function updateRaiders(dt, player) {
 				want = 0;
 			}
 		}
-		const upperShot = !!(r.anim.ones && r.anim.ones.some((o) => o.active && o.upper));
-		if (r.anim.busy() && !upperShot && !healing) want = 0;
+		const upper = r.anim.ones && r.anim.ones.find((o) => o.active && o.upper);
+		const upperName = upper ? (upper.a.getClip().name || '') : '';
+		const upperShot = /Shoot/i.test(upperName);
+		const upperAxe = /Axe/i.test(upperName);
+		if (r.anim.busy() && !upper && !healing) want = 0;
 		const looking = r.alert === 1 && !sees && !r.back && r.lookT != null;
 		const sideBy = beside(r, tx, tz);
 		if (sideBy.close && !looking) {
@@ -1890,7 +1845,7 @@ export function updateRaiders(dt, player) {
 		r.animSpd = (r.animSpd || 0) + (movedSpd - (r.animSpd || 0)) * (1 - Math.exp(-dt * 5));
 		r.speed += (r.animSpd - r.speed) * Math.min(1, dt * 4);
 		let pose = "Idle", skipFit = false;
-		if (r.anim.busy() && !upperShot) {
+		if (r.anim.busy() && !upper) {
 			dropAimUpper(r.anim);
 			const shot = r.anim.one?.getClip()?.name || "";
 			if (/Shoot/i.test(shot)) pose = "Shoot";
@@ -1905,6 +1860,7 @@ export function updateRaiders(dt, player) {
 			pose = raiderMove(r.anim, r, r.animSpd);
 		}
 		if (upperShot) pose = "Shoot";
+		else if (upperAxe) pose = "Axe";
 		r.anim.update(dt);
 		if (r.weaponObj && (r.weapon === "rifle" || r.weapon === "axe") && !skipFit) {
 			const names = r.weapon === "rifle" ? ENEMY_RIFLE_ANIMS : ENEMY_AXE_ANIMS;
@@ -1912,7 +1868,6 @@ export function updateRaiders(dt, player) {
 			const liveClip = pose === "Shoot" || pose === "Axe" || pose === "Attack";
 			applyFit(r.obj, r.weaponObj, "enemy", r.weapon, pose, dt, liveClip);
 		}
-		if (r.weapon === "axe" && r.axePh) poseAxeSwing(r, player);
 		if (storm && offCamera(r) && dist > 14) {
 			r.stormHide = true;
 			r.obj.visible = false;
