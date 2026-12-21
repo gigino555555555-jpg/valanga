@@ -481,21 +481,24 @@ export function stepRifleEditor(dt: number) {
   if (clip === 'Colpo2') {
     const leg = colpoLeg(anim);
     if (!leg) return false;
-    const playing = !paused;
+    if (paused) {
+      poseArms('Colpo2');
+      return false;
+    }
     const act = leg.act;
-    act.paused = !playing;
+    act.paused = false;
     const speed = colpoGait === 'Walk' || colpoGait === 'Jog' || colpoGait === 'Sprint';
-    if (playing && speed && anim.sync?.includes(leg.key)) {
+    if (speed && anim.sync?.includes(leg.key)) {
       const cyc = anim.syncCyc?.[leg.key] ?? 1;
       anim.phaseRate = cyc / Math.max(0.05, act.getClip().duration);
       act.timeScale = 0;
     } else {
       anim.phaseRate = 0;
-      if (playing) act.timeScale = 1;
+      act.timeScale = 1;
     }
-    if (playing) colpoClock += dt;
-    anim.update(playing ? dt : 0);
-    paintColpo(!playing);
+    colpoClock += dt;
+    anim.update(dt);
+    paintColpo(false);
     return false;
   }
   if (clip === 'AimWalk') {
