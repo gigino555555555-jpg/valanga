@@ -27,7 +27,7 @@ import { addCircle, moveCircle, addBox } from './collide';
 import { inp } from './input';
 import { level, adopt, snapshot, readStore, writeStore, PRESET_KEYS, PresetKey, LightPreset, defaultLight, defaultPost, defaultGameCam, PostLook, TreeEdit, TreeAdd, PropEdit, PropAdd, ModelDef, ModelPlace, defaultOpts, EntPlace, EntKind, ENT_KINDS, defaultPackFit, RIFLE_BONES, ARM_BONES, TORSO_BONES, cargoScale, BED_LOGS, BED_CRATES, type VehicleSpawn, type RockWall, type GateWall, type ShelterZone, type CoverZone, type FixtureEdit } from './leveldata';
 import { P, poseIdleForPack, setPackEditing, setPackPreview, touchPack, commitPackFit, movePackBone, applyPackFit, exitCar, seatForVehicleTest, giveItem, setHeld, setRifleEditing, setRiflePreview, showRifleClip, stepRifleEditor, rememberRifleGrip, commitRifleGrips, readRifleGrip, moveRifleBone, resetRifleGrip, rifleEditorClip, setRiflePaused, rememberArmBone, clearArmPose, setArmFreeze, setBoneFreeze, boneFreezeState, armFreezeState, releaseEditorWeapon, riflePreviewOn, poseYawDeg, setPoseYaw } from './player';
-import { fitWeapon, fitAnim, fitModel, useFit, placeEnemy, clearEnemy, copyCurrentPose, pasteCurrentPose, resetAnimPose, setColpoGait, colpoGaitName } from './fitbridge';
+import { fitWeapon, fitAnim, fitModel, useFit, placeEnemy, clearEnemy, copyCurrentPose, pasteCurrentPose, resetAnimPose, setColpoGait, colpoGaitName, setColpoTime, setColpoDur, markColpoFrame, deleteColpoFrame, colpoTime, colpoDur, colpoKeyTimes } from './fitbridge';
 import { clipNames } from './gear';
 import { RIFLE_ANIMS, findBone } from './models';
 import { car, poseVehicle, readVehicle, commitVehicle, resetVehicleSpawn, touchVehicle, ensureBed, resetBed, setTestDrive, isTestDrive, layoutLogs } from './vehicle';
@@ -831,7 +831,7 @@ export function initEditor(scene: THREE.Scene, cam: THREE.PerspectiveCamera, can
     if (!sel || obj !== proxy) return;
     proxy.updateMatrix(); sel.set(proxy.matrix.clone()); sel.record(); markDirty(); fillSel();
   });
-  tc.addEventListener('dragging-changed', (e) => { if (!(e as unknown as { value: boolean }).value) { flushBounds(); sel?.done?.(); if (mainTab === 'baracca') renderHutPanel(); } });
+  tc.addEventListener('dragging-changed', (e) => { if (!(e as unknown as { value: boolean }).value) { flushBounds(); sel?.done?.(); if (mainTab === 'baracca') renderHutPanel(); if (rifleEditorClip() === 'Colpo2') syncColpoRow(); } });
   const helper = tc.getHelper(); helper.visible = false; scene.add(helper);
   // The drag plane is 100 km wide and only hidden via material.visible. The AO
   // pass swaps in its own material, so that plane was blacking out part of the view
@@ -1944,7 +1944,16 @@ export function updateEditor(dt: number) {
   if (keys.has('KeyQ')) dbg.yaw += dt * 1.4;
   if (keys.has('KeyE') && !mapPlace()) dbg.yaw -= dt * 1.4;
   dbg.target.y += (heightAt(dbg.target.x, dbg.target.z) + 1 - dbg.target.y) * Math.min(1, dt * 6);
-  if (mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy') stepRifleEditor(dt);
+  if (mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy') {
+    stepRifleEditor(dt);
+    if (rifleEditorClip() === 'Colpo2') {
+      const t = colpoTime();
+      const timR = root.querySelector('#dz-colpotr') as HTMLInputElement | null;
+      const timN = root.querySelector('#dz-colpot') as HTMLInputElement | null;
+      if (timR && document.activeElement !== timR) timR.value = String(t);
+      if (timN && document.activeElement !== timN) timN.value = String(Math.round(t * 100) / 100);
+    }
+  }
   if (mainTab === 'baracca' && !tc.dragging) placeHutPreview(dbg.target.x, dbg.target.z);
   const D = dbg.dist;
   camera.position.set(dbg.target.x + Math.cos(dbg.pitch) * D * Math.sin(dbg.yaw), dbg.target.y + Math.sin(dbg.pitch) * D, dbg.target.z + Math.cos(dbg.pitch) * D * Math.cos(dbg.yaw));
@@ -2198,11 +2207,35 @@ function renderRifleAnims() {
 }
 function syncColpoRow() {
   const row = root.querySelector('#dz-colpogait') as HTMLElement | null;
-  if (!row) return;
+  const tl = root.querySelector('#dz-colpotl') as HTMLElement | null;
   const on = rifleEditorClip() === 'Colpo2';
-  row.style.display = on ? '' : 'none';
+  if (row) row.style.display = on ? '' : 'none';
+  if (tl) tl.style.display = on ? '' : 'none';
+  if (!on) return;
   const gait = colpoGaitName();
-  row.querySelectorAll<HTMLButtonElement>('button[data-cg]').forEach((b) => b.classList.toggle('on', b.dataset.cg === gait));
+  row?.querySelectorAll<HTMLButtonElement>('button[data-cg]').forEach((b) => b.classList.toggle('on', b.dataset.cg === gait));
+  const dur = colpoDur();
+  const time = colpoTime();
+  const durN = root.querySelector('#dz-colpodur') as HTMLInputElement | null;
+  const durR = root.querySelector('#dz-colpodurr') as HTMLInputElement | null;
+  const timN = root.querySelector('#dz-colpot') as HTMLInputElement | null;
+  const timR = root.querySelector('#dz-colpotr') as HTMLInputElement | null;
+  if (durN) durN.value = String(dur);
+  if (durR) durR.value = String(dur);
+  if (timR) { timR.max = String(dur); timR.value = String(Math.min(dur, time)); }
+  if (timN) { timN.max = String(dur); timN.value = String(Math.round(Math.min(dur, time) * 100) / 100); }
+  const box = root.querySelector('#dz-colpoframes') as HTMLElement | null;
+  if (!box) return;
+  const keys = colpoKeyTimes();
+  box.innerHTML = keys.length
+    ? keys.map((t) => `<button type="button" data-ct="${t}" class="${Math.abs(t - time) < 0.03 ? 'on' : ''}">${t.toFixed(2)}s</button>`).join('')
+    : '<span class="dz-help">Nessun frame. Muovi un arto, o segna tutti.</span>';
+  box.querySelectorAll<HTMLButtonElement>('button[data-ct]').forEach((b) => (b.onclick = () => {
+    setRiflePaused(true);
+    markRiflePlay(false);
+    setColpoTime(parseFloat(b.dataset.ct || '0'));
+    syncColpoRow();
+  }));
 }
 const ARM_LABEL: Record<string, string> = {
   RightShoulder: 'Spalla dx', RightUpperArm: 'Braccio dx', RightLowerArm: 'Avambraccio dx', RightHand: 'Mano dx',
@@ -2280,7 +2313,7 @@ function enterRifleEdit() {
   const help = root.querySelector('#dz-gearhelp');
   if (help) help.textContent = who === 'enemy'
     ? (tool === 'axe'
-      ? 'Nemici con l\'ascia. Colpo2 è il fendente: Fermo, Camminata, Corsa e Sprint cambiano solo le gambe. Stop ferma il fotogramma, così lo sistemi con gli stessi comandi delle altre pose. Salva il mondo tiene la posa. In partita il colpo usa quella.'
+      ? 'Nemici con l\'ascia. Colpo2 la fai tu, frame per frame, solo braccia e busto. Durata da 1 a 5 secondi. Fermo, Camminata, Corsa e Sprint sono solo le gambe. Salva agganci, poi Salva il mondo: in partita l\'attacco è questa. Il danno arriva verso metà della durata.'
       : 'Nemici col fucile. Partono dalle pose del player, ma salvarle qui non le modifica. Salva il mondo tiene solo i nemici. Niente arco.')
     : tool === 'axe' ? 'Ascia del player. Pose sue, non quelle del fucile.'
     : tool === 'arrow' ? 'Freccia del player. Posizione, rotazione e scala sue, per ogni animazione del fucile. Le braccia restano quelle dell\'arco.'
@@ -2731,6 +2764,13 @@ function buildUI() {
         <div id="dz-gearpanel">
         <div class="dz-btns" id="dz-rfanims"></div>
         <div class="dz-btns" id="dz-colpogait" style="display:none"><button type="button" data-cg="Idle">Fermo</button><button type="button" data-cg="Walk" class="on">Camminata</button><button type="button" data-cg="Jog">Corsa</button><button type="button" data-cg="Sprint">Sprint</button></div>
+        <div id="dz-colpotl" style="display:none">
+          <div class="dz-help">Solo braccia e busto. Durata da 1 a 5 secondi. Vai a un istante e muovi un arto: quell'arto entra nel frame. Segna tutti gli arti fotografa busto e braccia insieme. Play la fa vedere sulle gambe scelte. Poi <b>Salva agganci</b> e <b>Salva il mondo</b>. In partita il colpo fa male verso metà della durata.</div>
+          <label class="dz-row"><span>Durata (s)</span><input type="range" id="dz-colpodurr" min="1" max="5" step="0.1" value="2"><input type="number" id="dz-colpodur" min="1" max="5" step="0.1" value="2"></label>
+          <label class="dz-row"><span>Istante (s)</span><input type="range" id="dz-colpotr" min="0" max="2" step="0.05" value="0"><input type="number" id="dz-colpot" min="0" max="2" step="0.05" value="0"></label>
+          <div class="dz-btns"><button type="button" id="dz-colpomark">Segna tutti gli arti</button><button type="button" id="dz-colpodel">Cancella questo frame</button></div>
+          <div class="dz-btns" id="dz-colpoframes"></div>
+        </div>
         <label class="dz-row" id="dz-rfyawrow" style="display:none"><span>Rotazione player (°)</span><input type="range" id="dz-rfyawr" min="-180" max="180" step="0.5"><input type="number" id="dz-rfyaw" min="-180" max="180" step="0.5"></label>
         <div class="dz-btns"><button id="dz-rfplay" class="main">Play</button><button id="dz-rfstop" class="on">Stop</button><button id="dz-rfarm" class="main">Dota il player</button></div>
         <div class="dz-btns" id="dz-rfarms"></div>
@@ -3251,6 +3291,32 @@ function buildUI() {
   q('#dz-rffreeze-r').onchange = () => setArmFreeze('right', (q<HTMLInputElement>('#dz-rffreeze-r')).checked);
   q('#dz-rffreeze-l').onchange = () => setArmFreeze('left', (q<HTMLInputElement>('#dz-rffreeze-l')).checked);
   root.querySelectorAll<HTMLButtonElement>('#dz-colpogait button[data-cg]').forEach((b) => (b.onclick = () => { setColpoGait(b.dataset.cg || 'Walk'); syncColpoRow(); }));
+  const scrubColpo = (v: number) => {
+    setRiflePaused(true);
+    markRiflePlay(false);
+    setColpoTime(v);
+    syncColpoRow();
+  };
+  const durEl = q('#dz-colpodur') as HTMLInputElement;
+  const durR = q('#dz-colpodurr') as HTMLInputElement;
+  const timEl = q('#dz-colpot') as HTMLInputElement;
+  const timR = q('#dz-colpotr') as HTMLInputElement;
+  durR.oninput = () => { durEl.value = durR.value; setColpoDur(parseFloat(durR.value)); syncColpoRow(); };
+  durEl.oninput = () => { durR.value = durEl.value; setColpoDur(parseFloat(durEl.value)); syncColpoRow(); };
+  timR.oninput = () => { timEl.value = timR.value; scrubColpo(parseFloat(timR.value)); };
+  timEl.oninput = () => { timR.value = timEl.value; scrubColpo(parseFloat(timEl.value)); };
+  q('#dz-colpomark').onclick = () => {
+    setRiflePaused(true);
+    markRiflePlay(false);
+    if (!markColpoFrame()) { status('Non riesco a segnare il frame.', true); return; }
+    syncColpoRow();
+    status('Frame segnato. Salva agganci, poi Salva il mondo.');
+  };
+  q('#dz-colpodel').onclick = () => {
+    if (!deleteColpoFrame()) { status('Su questo istante non c\'è un frame.', true); return; }
+    syncColpoRow();
+    status('Frame tolto. Salva agganci se lo tieni.');
+  };
   root.querySelectorAll<HTMLInputElement>('#dz-gearpanel input[data-bone]').forEach((el) => {
     el.onchange = () => setBoneFreeze(el.dataset.bone || '', el.checked);
   });

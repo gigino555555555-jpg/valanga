@@ -5,7 +5,7 @@
 // Salva agganci writes public/assets/level/gear.json.
 import * as THREE from 'three';
 import { G } from './state';
-import { level, emptyGear, defaultRifleGrip, type GearBook, type RifleGrip, ARM_BONES, RIFLE_BONES, TORSO_BONES } from './leveldata';
+import { level, emptyGear, defaultRifleGrip, type GearBook, type RifleGrip, type SwingClip, ARM_BONES, RIFLE_BONES, TORSO_BONES, parseSwing } from './leveldata';
 import { spawnChar, clips, Anim, findBone, makeRifleMesh, makeAxeMesh, makeBowMesh, makeArrowMesh, tuneRaiderAnim, boneFromHero } from './models';
 
 export type FitWho = 'player' | 'enemy';
@@ -85,6 +85,8 @@ export function copyGrip(g: RifleGrip): RifleGrip {
   if (typeof g.freezeLeft === 'boolean') o.freezeLeft = g.freezeLeft;
   if (g.freezeBones?.length) o.freezeBones = g.freezeBones.filter((n) => (ARM_BONES as readonly string[]).includes(n));
   if (typeof g.yaw === 'number') o.yaw = g.yaw;
+  const swing = parseSwing(g.swing);
+  if (swing) o.swing = swing;
   return o;
 }
 export function readObjGrip(obj: THREE.Object3D): RifleGrip {
@@ -322,6 +324,62 @@ export function blendColpoSaved(model: THREE.Object3D, amount: number) {
     bone.quaternion.slerp(_colpoAim, k);
     bone.position.lerp(_p.set(m.p[0], m.p[1], m.p[2]), k);
   }
+}
+const _swA = new THREE.Quaternion();
+const _swB = new THREE.Quaternion();
+const _swPa = new THREE.Vector3();
+const _swPb = new THREE.Vector3();
+export function emptySwing(dur = 2): SwingClip {
+  return { dur: Math.min(5, Math.max(1, dur)), keys: [] };
+}
+export function readColpoSwing(): SwingClip {
+  return parseSwing(gripAt('enemy', 'axe', 'Colpo2').swing) ?? emptySwing();
+}
+export function writeSwing(next: SwingClip | null) {
+  const g = copyGrip(gripAt('enemy', 'axe', 'Colpo2'));
+  const swing = next ? parseSwing(next) : undefined;
+  if (swing) g.swing = swing;
+  else delete g.swing;
+  putGripAt('enemy', 'axe', 'Colpo2', g);
+}
+/** authored upper-body keys. False when the creator has not marked a frame yet. */
+export function applySwingPose(model: THREE.Object3D, time: number): boolean {
+  const swing = readColpoSwing();
+  if (!swing.keys.length) return false;
+  const names = new Set<string>();
+  for (const k of swing.keys) for (const bn in k.arms) names.add(bn);
+  const put = (bn: string, a: { p: number[]; q: number[] }, q: THREE.Quaternion, p: THREE.Vector3) => {
+    const m = boneFromHero(bn, a.p, a.q);
+    q.set(m.q[0], m.q[1], m.q[2], m.q[3]);
+    p.set(m.p[0], m.p[1], m.p[2]);
+  };
+  for (const bn of names) {
+    const bone = findBone(model, bn);
+    if (!bone) continue;
+    let prev: SwingClip['keys'][number] | null = null;
+    let next: SwingClip['keys'][number] | null = null;
+    for (const k of swing.keys) {
+      if (!k.arms[bn]) continue;
+      if (k.t <= time + 0.0001) prev = k;
+      if (k.t >= time - 0.0001 && !next) next = k;
+    }
+    if (!prev && !next) continue;
+    if (prev && next && prev !== next) {
+      const span = next.t - prev.t || 1;
+      const u = Math.min(1, Math.max(0, (time - prev.t) / span));
+      put(bn, prev.arms[bn], _swA, _swPa);
+      put(bn, next.arms[bn], _swB, _swPb);
+      if (_swA.dot(_swB) < 0) _swB.set(-_swB.x, -_swB.y, -_swB.z, -_swB.w);
+      bone.quaternion.copy(_swA).slerp(_swB, u);
+      bone.position.lerpVectors(_swPa, _swPb, u);
+    } else if (prev || (next && time >= next.t - 0.0001)) {
+      const a = (prev ?? next)!.arms[bn];
+      put(bn, a, _swA, _swPa);
+      bone.quaternion.copy(_swA);
+      bone.position.copy(_swPa);
+    }
+  }
+  return true;
 }
 export function upperBones() { return ARM_BONES; }
 export type ArmSide = 'right' | 'left';

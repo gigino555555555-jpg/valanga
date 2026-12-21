@@ -4,7 +4,7 @@ import { G, notify } from './state';
 import { heightAt, POI, PLAY, MAPK, normalAt, snowThick, waterDepth } from './terrain';
 import { navMaskOn, navSpawnRank, navOffCamera, navLineBlocked, navFlowAt, navChase, navMayChase, navShoreDir, navRedStuck, raiderMouth, NAV_FAR } from './nav';
 import { agentSteer, settleAgentY, getWalkableSurfaceY, matchIdleClip, pinIdleFrame, steerAround } from './steer';
-import { applyFit, dominantClip, ENEMY_AXE_ANIMS, ENEMY_RIFLE_ANIMS, applyColpoSwing, blendColpoSaved, colpoPhase } from './gear';
+import { applyFit, dominantClip, ENEMY_AXE_ANIMS, ENEMY_RIFLE_ANIMS, applyColpoSwing, applySwingPose, colpoPhase, readColpoSwing } from './gear';
 import { spawnChar, gltfs, clips, Anim, findBone, makeRifleMesh, makeAxeMesh, tuneRaiderAnim } from './models';
 import { blocked, query, moveCircle, blockingCol } from './collide';
 import { bloodDrop, bloodPool } from './blood';
@@ -1391,6 +1391,7 @@ function pickSweep(r) {
 /** upper body only: a heavy wind-up, then the axe drops through in front of the player. Legs stay on the gait. */
 function poseAxeSwing(r, player) {
 	if (!r.axePh) return;
+	if (applySwingPose(r.obj, r.axeT || 0)) return;
 	const w = colpoPhase(r.axePh, r.axeT || 0);
 	let aim = 0;
 	if (player) {
@@ -1398,10 +1399,28 @@ function poseAxeSwing(r, player) {
 		aim = Math.max(-0.6, Math.min(0.6, angleDiff(r.heading || 0, Math.atan2(dx, dz))));
 	}
 	applyColpoSwing(r.obj, w, aim);
-	blendColpoSaved(r.obj, w.through);
+}
+function authoredSwing() {
+	const s = readColpoSwing();
+	return s.keys.length ? s : null;
 }
 function stepAxeSwing(r, dist, dt) {
 	if (r.weapon !== "axe" || !r.axePh) return;
+	const made = authoredSwing();
+	if (made) {
+		r.axeT = (r.axeT || 0) + dt;
+		const prev = r.axeT - dt;
+		const hit = made.dur * 0.45;
+		if (prev < hit && r.axeT >= hit) {
+			r.axeHit = 0.12;
+			r.axeKind = "axe";
+		}
+		if (r.axeT >= made.dur) {
+			r.axePh = 0;
+			r.axeT = 0;
+		}
+		return;
+	}
 	r.axeT = (r.axeT || 0) + dt;
 	if (r.axePh === 1) {
 		const armed = r.axeT > 0.4 && (dist <= 2.45 || (r.axeT > 0.9 && dist < 3.5));

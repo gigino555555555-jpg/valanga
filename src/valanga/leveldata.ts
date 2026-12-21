@@ -93,10 +93,38 @@ export function defaultPackFit(): PackFit {
 /** rifle on a bone, one pose per clip so each animation can hold it differently.
  *  arms, when set, replace that clip's arm pose while the rifle is out. */
 export interface ArmPose { p: number[]; q: number[] }
-export interface RifleGrip { bone: string; p: number[]; q: number[]; s: number[]; yaw?: number; arms?: Record<string, ArmPose>; freezeArms?: boolean; freezeRight?: boolean; freezeLeft?: boolean; freezeBones?: string[] }
+/** upper-body keys for the enemy axe swing. t is seconds from the start, dur is the whole move (1–5s). */
+export interface SwingKey { t: number; arms: Record<string, ArmPose> }
+export interface SwingClip { dur: number; keys: SwingKey[] }
+export interface RifleGrip { bone: string; p: number[]; q: number[]; s: number[]; yaw?: number; arms?: Record<string, ArmPose>; freezeArms?: boolean; freezeRight?: boolean; freezeLeft?: boolean; freezeBones?: string[]; swing?: SwingClip }
 export const RIFLE_BONES = ['RightHand', 'LeftHand', 'RightLowerArm', 'LeftLowerArm', 'RightUpperArm', 'LeftUpperArm', 'UpperChest', 'Chest', 'Spine'] as const;
 export const ARM_BONES = ['RightShoulder', 'RightUpperArm', 'RightLowerArm', 'RightHand', 'LeftShoulder', 'LeftUpperArm', 'LeftLowerArm', 'LeftHand'] as const;
 export const TORSO_BONES = ['Spine', 'Chest', 'UpperChest'] as const;
+const SWING_BONES = new Set<string>([...ARM_BONES, ...TORSO_BONES]);
+export function parseSwing(raw: unknown): SwingClip | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const s = raw as Record<string, unknown>;
+  const dur = typeof s.dur === 'number' && isFinite(s.dur) ? Math.min(5, Math.max(1, Math.round(s.dur * 10) / 10)) : 2;
+  const keys: SwingKey[] = [];
+  if (Array.isArray(s.keys)) {
+    for (const item of s.keys) {
+      if (!item || typeof item !== 'object' || keys.length >= 32) continue;
+      const k = item as Record<string, unknown>;
+      if (typeof k.t !== 'number' || !isFinite(k.t) || !k.arms || typeof k.arms !== 'object') continue;
+      const arms: Record<string, ArmPose> = {};
+      for (const [bn, ar] of Object.entries(k.arms as Record<string, unknown>)) {
+        if (!SWING_BONES.has(bn) || !ar || typeof ar !== 'object') continue;
+        const a = ar as Record<string, unknown>;
+        const ok = (v: unknown, n: number) => Array.isArray(v) && v.length === n && v.every((x) => typeof x === 'number' && isFinite(x) && Math.abs(x) < 8);
+        if (!ok(a.p, 3) || !ok(a.q, 4)) continue;
+        arms[bn] = { p: (a.p as number[]).slice(), q: (a.q as number[]).slice() };
+      }
+      if (Object.keys(arms).length) keys.push({ t: Math.min(dur, Math.max(0, k.t)), arms });
+    }
+  }
+  keys.sort((a, b) => a.t - b.t);
+  return { dur, keys };
+}
 export interface GearBook {
   player: { rifle: Record<string, RifleGrip>; axe: Record<string, RifleGrip>; bow: Record<string, RifleGrip>; arrow: Record<string, RifleGrip> };
   enemy: { rifle: Record<string, RifleGrip>; axe: Record<string, RifleGrip> };
@@ -545,6 +573,8 @@ export function adopt(src: unknown) {
         }
         if (Object.keys(arms).length) grip.arms = arms;
       }
+      const swing = parseSwing(g.swing);
+      if (swing) grip.swing = swing;
       out[k] = grip;
     }
     if (Object.keys(out).length) d.rifle = out;
@@ -576,6 +606,8 @@ export function adopt(src: unknown) {
         }
         if (Object.keys(arms).length) grip.arms = arms;
       }
+      const swing = parseSwing(g.swing);
+      if (swing) grip.swing = swing;
       grips[k] = grip;
     }
     return grips;
