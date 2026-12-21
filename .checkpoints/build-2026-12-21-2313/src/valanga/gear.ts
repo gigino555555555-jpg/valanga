@@ -5,14 +5,14 @@
 // Salva agganci writes public/assets/level/gear.json.
 import * as THREE from 'three';
 import { G } from './state';
-import { level, emptyGear, defaultRifleGrip, type GearBook, type RifleGrip, ARM_BONES, RIFLE_BONES, TORSO_BONES } from './leveldata';
+import { level, emptyGear, defaultRifleGrip, type GearBook, type RifleGrip, type SwingClip, ARM_BONES, RIFLE_BONES, TORSO_BONES, parseSwing } from './leveldata';
 import { spawnChar, clips, Anim, findBone, makeRifleMesh, makeAxeMesh, makeBowMesh, makeArrowMesh, tuneRaiderAnim, boneFromHero } from './models';
 
 export type FitWho = 'player' | 'enemy';
 export type FitTool = 'rifle' | 'axe' | 'bow' | 'arrow';
 export const AXE_ANIMS = ['Idle', 'Walk', 'Aim', 'AimWalk', 'Jog', 'Sprint', 'Axe', 'Chop', 'Attack'] as const;
 export const ENEMY_RIFLE_ANIMS = ['Idle', 'Walk', 'Jog', 'Sprint', 'Aim', 'AimWalk', 'Shoot'] as const;
-export const ENEMY_AXE_ANIMS = ['Idle', 'Walk', 'Jog', 'Sprint', 'Aim', 'AimWalk', 'Axe'] as const;
+export const ENEMY_AXE_ANIMS = ['Idle', 'Walk', 'Jog', 'Sprint', 'Aim', 'AimWalk', 'Axe', 'Colpo2'] as const;
 const RIFLE_CLIPS = ['Idle', 'Walk', 'Aim', 'AimWalk', 'Jog', 'Sprint', 'Shoot'] as const;
 const LS = 'valanga_gear';
 
@@ -85,6 +85,8 @@ export function copyGrip(g: RifleGrip): RifleGrip {
   if (typeof g.freezeLeft === 'boolean') o.freezeLeft = g.freezeLeft;
   if (g.freezeBones?.length) o.freezeBones = g.freezeBones.filter((n) => (ARM_BONES as readonly string[]).includes(n));
   if (typeof g.yaw === 'number') o.yaw = g.yaw;
+  const swing = parseSwing(g.swing);
+  if (swing) o.swing = swing;
   return o;
 }
 export function readObjGrip(obj: THREE.Object3D): RifleGrip {
@@ -222,7 +224,7 @@ export function dominantClip(anim: Anim | null, names: readonly string[], fallba
   return best;
 }
 /** move the weapon and, when the clip asks for it, hold the upper limbs still */
-export function applyFit(model: THREE.Object3D, weapon: THREE.Object3D, w: FitWho, t: FitTool, clip: string, dt: number, skipPose = false) {
+export function applyFit(model: THREE.Object3D, weapon: THREE.Object3D, w: FitWho, t: FitTool, clip: string, dt: number, skipPose = false, holdUpper = false) {
   const g = gripAt(w, t, clip);
   const bone = findBone(model, (RIFLE_BONES as readonly string[]).includes(g.bone) ? g.bone : 'RightHand');
   if (bone && weapon.parent !== bone) bone.add(weapon);
@@ -236,7 +238,8 @@ export function applyFit(model: THREE.Object3D, weapon: THREE.Object3D, w: FitWh
   if (skipPose || !g.arms) return;
   for (const bn in g.arms) {
     const torso = (TORSO_BONES as readonly string[]).includes(bn);
-    if (!torso && !armFrozen(g, bn)) continue;
+    const upper = /Spine|Chest|Neck|Head|Shoulder|Arm|Hand|Thumb|Index|Middle|Ring|Little/.test(bn);
+    if (!torso && !armFrozen(g, bn) && !(holdUpper && upper)) continue;
     const b = findBone(model, bn);
     const a = g.arms[bn];
     if (!b) continue;
@@ -250,6 +253,133 @@ export function applyFit(model: THREE.Object3D, weapon: THREE.Object3D, w: FitWh
     b.quaternion.set(qx, qy, qz, qw);
     b.position.set(px, py, pz);
   }
+}
+const _colpoQ = new THREE.Quaternion();
+const _colpoAim = new THREE.Quaternion();
+const _colpoCache = new WeakMap<THREE.Object3D, Record<string, THREE.Object3D | undefined>>();
+function colpoBones(model: THREE.Object3D) {
+  let hit = _colpoCache.get(model);
+  if (hit) return hit;
+  hit = {};
+  for (const n of ['Spine', 'Chest', 'UpperChest', 'RightShoulder', 'RightUpperArm', 'RightLowerArm', 'RightHand', 'LeftUpperArm']) {
+    hit[n] = findBone(model, n);
+  }
+  _colpoCache.set(model, hit);
+  return hit;
+}
+function addLocalBone(b: THREE.Object3D | undefined, x: number, y: number, z: number) {
+  if (!b || (x === 0 && y === 0 && z === 0)) return;
+  b.quaternion.multiply(_colpoQ.setFromEuler(_axeE.set(x, y, z, 'XYZ')));
+}
+const _axeE = new THREE.Euler();
+/** 1 wind-up, 2 strike, 3 recover. Same curve the raider uses in game. */
+export function colpoPhase(ph: number, t: number) {
+  let lift = 0, cut = 0, back = 0;
+  if (ph === 1) {
+    const u = Math.min(1, t / 0.48);
+    lift = 1 - Math.pow(1 - u, 1.85);
+  } else if (ph === 2) {
+    lift = 1;
+    cut = Math.pow(Math.min(1, t / 0.26), 0.4);
+  } else {
+    const u = Math.min(1, t / 0.52);
+    back = u * u * (3 - 2 * u);
+    cut = 1;
+    lift = 1 - back;
+  }
+  const through = cut * (1 - back);
+  const hold = lift * (1 - through);
+  const over = ph === 3 ? Math.sin(Math.min(1, t / 0.52) * Math.PI) * 0.2 : 0;
+  return { hold, through, over };
+}
+/** upper body only. Legs are whatever clip is already playing. */
+export function applyColpoSwing(model: THREE.Object3D, w: { hold: number; through: number; over: number }, aim = 0) {
+  const b = colpoBones(model);
+  const hold = w.hold, through = w.through, over = w.over;
+  const lean = -0.32 * hold + (0.82 + over) * through;
+  const elbowLag = through > 0.02 && hold > 0.2 ? Math.max(0, 1 - through * 1.35) : 0;
+  addLocalBone(b.Spine, lean * 0.5, aim * 0.3, 0);
+  addLocalBone(b.Chest, lean * 0.9, aim * 0.7, -0.14 * through);
+  addLocalBone(b.UpperChest, lean * 0.62, aim * 0.35, 0);
+  addLocalBone(b.RightShoulder, -0.12 * hold, -0.42 * hold + 0.18 * through, 0.22 * hold);
+  addLocalBone(b.RightUpperArm, 1.2 * hold + 0.4 * through, 0.42 * hold + 0.22 * through, -1.15 * hold + 1.9 * through + over);
+  addLocalBone(b.RightLowerArm, -0.15 * through, 0.3 * hold, 1.4 * Math.max(hold, elbowLag) - 0.2 * through);
+  addLocalBone(b.RightHand, -0.5 * hold + 0.4 * through, 0, 0.2 * through);
+  addLocalBone(b.LeftUpperArm, 0.3 * through - 0.15 * hold, 0, -0.4 * hold);
+}
+/** the strike the creator saved on Nemici → Ascia → Colpo2. Weight 0 leaves the procedural swing. */
+export function blendColpoSaved(model: THREE.Object3D, amount: number) {
+  if (amount < 0.04) return;
+  const g = gripAt('enemy', 'axe', 'Colpo2');
+  if (!g.arms) return;
+  const k = Math.min(1, amount);
+  for (const bn in g.arms) {
+    const bone = findBone(model, bn);
+    const a = g.arms[bn];
+    if (!bone) continue;
+    let px = a.p[0] || 0, py = a.p[1] || 0, pz = a.p[2] || 0;
+    let qx = a.q[0] || 0, qy = a.q[1] || 0, qz = a.q[2] || 0, qw = a.q[3] ?? 1;
+    const m = boneFromHero(bn, [px, py, pz], [qx, qy, qz, qw]);
+    _colpoAim.set(m.q[0], m.q[1], m.q[2], m.q[3]);
+    bone.quaternion.slerp(_colpoAim, k);
+    bone.position.lerp(_p.set(m.p[0], m.p[1], m.p[2]), k);
+  }
+}
+const _swA = new THREE.Quaternion();
+const _swB = new THREE.Quaternion();
+const _swPa = new THREE.Vector3();
+const _swPb = new THREE.Vector3();
+export function emptySwing(dur = 2): SwingClip {
+  return { dur: Math.min(5, Math.max(1, dur)), keys: [] };
+}
+export function readColpoSwing(): SwingClip {
+  return parseSwing(gripAt('enemy', 'axe', 'Colpo2').swing) ?? emptySwing();
+}
+export function writeSwing(next: SwingClip | null) {
+  const g = copyGrip(gripAt('enemy', 'axe', 'Colpo2'));
+  const swing = next ? parseSwing(next) : undefined;
+  if (swing) g.swing = swing;
+  else delete g.swing;
+  putGripAt('enemy', 'axe', 'Colpo2', g);
+}
+/** authored upper-body keys. False when the creator has not marked a frame yet. */
+export function applySwingPose(model: THREE.Object3D, time: number): boolean {
+  const swing = readColpoSwing();
+  if (!swing.keys.length) return false;
+  const names = new Set<string>();
+  for (const k of swing.keys) for (const bn in k.arms) names.add(bn);
+  const put = (bn: string, a: { p: number[]; q: number[] }, q: THREE.Quaternion, p: THREE.Vector3) => {
+    const m = boneFromHero(bn, a.p, a.q);
+    q.set(m.q[0], m.q[1], m.q[2], m.q[3]);
+    p.set(m.p[0], m.p[1], m.p[2]);
+  };
+  for (const bn of names) {
+    const bone = findBone(model, bn);
+    if (!bone) continue;
+    let prev: SwingClip['keys'][number] | null = null;
+    let next: SwingClip['keys'][number] | null = null;
+    for (const k of swing.keys) {
+      if (!k.arms[bn]) continue;
+      if (k.t <= time + 0.0001) prev = k;
+      if (k.t >= time - 0.0001 && !next) next = k;
+    }
+    if (!prev && !next) continue;
+    if (prev && next && prev !== next) {
+      const span = next.t - prev.t || 1;
+      const u = Math.min(1, Math.max(0, (time - prev.t) / span));
+      put(bn, prev.arms[bn], _swA, _swPa);
+      put(bn, next.arms[bn], _swB, _swPb);
+      if (_swA.dot(_swB) < 0) _swB.set(-_swB.x, -_swB.y, -_swB.z, -_swB.w);
+      bone.quaternion.copy(_swA).slerp(_swB, u);
+      bone.position.lerpVectors(_swPa, _swPb, u);
+    } else if (prev || (next && time >= next.t - 0.0001)) {
+      const a = (prev ?? next)!.arms[bn];
+      put(bn, a, _swA, _swPa);
+      bone.quaternion.copy(_swA);
+      bone.position.copy(_swPa);
+    }
+  }
+  return true;
 }
 export function upperBones() { return ARM_BONES; }
 export type ArmSide = 'right' | 'left';

@@ -1,0 +1,1892 @@
+// @ts-nocheck
+import * as THREE from 'three';
+import { G, notify } from './state';
+import { heightAt, POI, PLAY, MAPK, normalAt, snowThick, waterDepth } from './terrain';
+import { navMaskOn, navSpawnRank, navOffCamera, navLineBlocked, navFlowAt, navChase, navMayChase, navShoreDir, navRedStuck, raiderMouth, NAV_FAR } from './nav';
+import { agentSteer, settleAgentY, getWalkableSurfaceY, matchIdleClip, pinIdleFrame, steerAround } from './steer';
+import { applyFit, dominantClip, ENEMY_AXE_ANIMS, ENEMY_RIFLE_ANIMS } from './gear';
+import { spawnChar, gltfs, clips, Anim, findBone, makeRifleMesh, makeAxeMesh, tuneRaiderAnim } from './models';
+import { blocked, query, moveCircle, blockingCol } from './collide';
+import { bloodDrop, bloodPool } from './blood';
+import { angleDiff, clamp, mulberry32 } from './util';
+import { sfx } from './audio';
+import { fires } from './entities';
+import { spots } from './world';
+import { stamp, tossClumps } from './snowlayer';
+import { buildWolf, armWolf, stepWolf, directPack, noteWolfDeath, noteWolfHit, dropWolf } from './wolf';
+import { faunaSuspended } from './blizzard';
+import { bestCover, advanceCover, atSpot, peekSide, losClear, clipShot, bulletImpact, pushOffTrunks } from './cover';
+const R = mulberry32(31);
+export const ACFG: Record<string, any> = {
+	rabbit: {
+		scale: 1,
+		hp: 10,
+		walk: .8,
+		run: 7,
+		base: .8,
+		flee: 9,
+		aggro: 0,
+		dmg: 0,
+		yields: [["raw", 1]],
+		name: "Coniglio"
+	},
+	deer: {
+		scale: 1.35,
+		hp: 50,
+		walk: 1.3,
+		run: 9,
+		base: 1.3,
+		flee: 20,
+		aggro: 0,
+		dmg: 0,
+		yields: [["raw", 3], ["hide", 1]],
+		name: "Cervo"
+	},
+	boar: {
+		scale: 1.7,
+		hp: 80,
+		walk: 1.1,
+		run: 8.5,
+		base: 1,
+		flee: 0,
+		aggro: 9,
+		dmg: 16,
+		yields: [["raw", 2], ["hide", 1]],
+		name: "Cinghiale"
+	},
+	bear: {
+		scale: 2.3,
+		hp: 260,
+		walk: 1.2,
+		run: 6.4,
+		base: 1.1,
+		flee: 0,
+		aggro: 15,
+		dmg: 28,
+		yields: [["raw", 3], ["hide", 2]],
+		name: "Orso"
+	},
+	wolf: {
+		scale: 1.3,
+		hp: 45,
+		walk: 1.4,
+		run: 7.6,
+		base: 1.4,
+		flee: 0,
+		aggro: 30,
+		dmg: 9,
+		yields: [["raw", 1], ["hide", 1]],
+		name: "Lupo"
+	}
+};
+export const animals: any[] = [];
+export function spawnAnimal(type, x, z) {
+	const c = ACFG[type];
+	let obj = null;
+	let wanim = null;
+	if (type === "wolf") {
+		const built = buildWolf();
+		if (built) {
+			obj = built.obj;
+			wanim = built.wanim;
+			obj.scale.setScalar(0.92);
+		}
+	}
+	if (!obj) {
+		obj = spawnChar(type);
+		obj.scale.setScalar(c.scale);
+	}
+	G.scene.add(obj);
+	let anim = null;
+	const g = gltfs[type];
+	if (!wanim && g && g.animations.length) {
+		const set = {};
+		for (const a of g.animations) set[a.name] = a;
+		anim = new Anim(obj, set);
+		anim.play("Idle");
+		anim.mixer.setTime(R() * 3);
+	}
+	const a = {
+		type,
+		obj,
+		anim,
+		wanim,
+		pos: obj.position,
+		heading: R() * 6.28,
+		speed: 0,
+		hp: c.hp,
+		state: "idle",
+		timer: R() * 3,
+		tx: x,
+		tz: z,
+		dead: false,
+		harvested: false,
+		cool: 0,
+		orbit: R() * 6.28,
+		scared: 0,
+		home: new THREE.Vector3(x, 0, z),
+		hitFlash: 0,
+		stepD: 0,
+		tag: '' as string,
+		zone: 0
+	};
+	obj.position.set(x, heightAt(x, z), z);
+	animals.push(a);
+	if (wanim) armWolf(a);
+	return a;
+}
+export function removeAnimal(a) {
+	if (a.wanim) dropWolf(a);
+	G.scene.remove(a.obj);
+	animals.splice(animals.indexOf(a), 1);
+}
+export function populateAnimals() {
+	const rnd = (r) => {
+		if (!navMaskOn()) {
+			for (;;) {
+				const x = (R() * 2 - 1) * r, z = (R() * 2 - 1) * r;
+				if (Math.hypot(x, z) < r && Math.hypot(x - POI.start.x, z - POI.start.z) > 40) return { x, z };
+			}
+		}
+		let mid = null;
+		for (let t = 0; t < 64; t++) {
+			const x = (R() * 2 - 1) * r, z = (R() * 2 - 1) * r;
+			if (Math.hypot(x, z) >= r || Math.hypot(x - POI.start.x, z - POI.start.z) <= 40) continue;
+			const rank = navSpawnRank('fauna', x, z);
+			if (!rank) continue;
+			if (rank === 2 && navOffCamera(x, z)) return { x, z };
+			if (!mid) mid = { x, z };
+		}
+		if (mid) return mid;
+		for (;;) {
+			const x = (R() * 2 - 1) * r, z = (R() * 2 - 1) * r;
+			if (Math.hypot(x, z) < r && Math.hypot(x - POI.start.x, z - POI.start.z) > 40) return { x, z };
+		}
+	};
+	for (let i = 0; i < Math.round(16 * Math.min(MAPK, 2)); i++) {
+		const p = rnd(215 * MAPK);
+		spawnAnimal("rabbit", p.x, p.z);
+	}
+	for (let i = 0; i < Math.round(11 * Math.min(MAPK, 2)); i++) {
+		const p = rnd(215 * MAPK);
+		spawnAnimal("deer", p.x, p.z);
+	}
+	for (let i = 0; i < Math.round(6 * Math.min(MAPK, 2)); i++) {
+		const p = rnd(215 * MAPK);
+		spawnAnimal("boar", p.x, p.z);
+	}
+	const den = spots.find((s) => s.kind === "bearden");
+	if (den) spawnAnimal("bear", den.x, den.z).state = "den";
+	spawnAnimal("bear", 150 * MAPK, -160 * MAPK);
+}
+export function fireNear(x, z, r) {
+	for (const f of fires) if (f.fuel > 0 && Math.hypot(f.pos.x - x, f.pos.z - z) < r) return true;
+	return false;
+}
+export function damageAnimal(a, dmg, from, zone) {
+	if (a.dead) return;
+	a.hp -= dmg;
+	a.barT = G.t;
+	if (zone === "body") a.bleed = (a.bleed ?? 0) + ACFG[a.type].hp * .03;
+	else if (zone === "limb") a.bleed = (a.bleed ?? 0) + ACFG[a.type].hp * .012;
+	if (zone) for (let k = 0; k < 3; k++) bloodDrop(a.pos.x + (Math.random() - .5), a.pos.z + (Math.random() - .5), .06 + Math.random() * .08);
+	a.hitFlash = .2;
+	bloodPuff(a.pos.x, a.pos.y + .5 * ACFG[a.type].scale * .5, a.pos.z);
+	if (a.hp <= 0) {
+		a.dead = true;
+		a.state = "dead";
+		a.timer = 0;
+		if (zoneOrBleed(a)) bloodPool(a.pos.x, a.pos.z, .4 + ACFG[a.type].scale * .25);
+		if (a.anim) a.anim.mixer.timeScale = 0;
+		if (a.type === "wolf") sfx.wolfDie();
+		if (a.wanim) noteWolfDeath(a);
+		G.killed++;
+		notify(`${ACFG[a.type].name} abbattuto. [E] per scuoiarlo`, "good");
+		return;
+	}
+	if (a.type === "rabbit" || a.type === "deer") {
+		a.state = "flee";
+		a.timer = 6;
+	} else if (a.type === "wolf" && a.wanim) {
+		noteWolfHit(a);
+	} else if (a.type === "wolf") {
+		a.state = "flee";
+		a.timer = 2.5 + R() * 2;
+		a.scared = 3;
+	} else {
+		a.state = "chase";
+		a.timer = 10;
+	}
+	if (a.type === "wolf") sfx.wolfHit();
+	else if (a.type === "bear") sfx.growl();
+	else if (a.type === "boar") sfx.snarl();
+	void from;
+}
+const zoneOrBleed = (a) => (a.bleed ?? 0) > 0 || a.type !== "rabbit";
+export function bloodPuff(x, y, z) {
+	for (let i = 0; i < Math.round(16 * Math.min(MAPK, 2)); i++) G.smoke.emit({
+		x,
+		y,
+		z,
+		vx: (Math.random() - .5) * 3,
+		vy: Math.random() * 2,
+		vz: (Math.random() - .5) * 3,
+		grav: 6,
+		max: .6,
+		s0: .12,
+		s1: .05,
+		r: .5,
+		g: .03,
+		b: .03,
+		a: .9,
+		drag: 1
+	});
+}
+let packId = 1;
+function litOrbit(x, z) {
+	for (const f of fires) if (f.fuel > 0 && Math.hypot(f.pos.x - x, f.pos.z - z) < 11) return true;
+	return false;
+}
+function spawnBlocked(x, z) {
+	if (Math.hypot(x, z) > PLAY - 8) return true;
+	if (waterDepth(x, z) > 0.05) return true;
+	if (litOrbit(x, z)) return true;
+	query(x, z, 1.6, _cols);
+	for (const c of _cols) {
+		if (c.kind !== "c" || !c.active) continue;
+		if (c.tag !== "tree" && c.tag !== "rock") continue;
+		if (Math.hypot(x - c.x, z - c.z) < c.r + 0.9) return true;
+	}
+	return false;
+}
+/** outside the camera, and still outside 6 m closer to the framed centre */
+function offScreen(x, z, cx, cz) {
+	frameFrustum();
+	if (!_frOn) return !spawnBlocked(x, z);
+	_fp.set(x, heightAt(x, z) + 0.9, z);
+	if (_fr.containsPoint(_fp)) return false;
+	const dx = cx - x, dz = cz - z, L = Math.hypot(dx, dz) || 1;
+	const mx = x + dx / L * 6, mz = z + dz / L * 6;
+	_fp.set(mx, heightAt(mx, mz) + 0.9, mz);
+	return !_fr.containsPoint(_fp);
+}
+function hiddenSpot(cx, cz) {
+	let mid = null;
+	for (let i = 0; i < 36; i++) {
+		const ang = R() * Math.PI * 2;
+		const dist = 26 + R() * 10;
+		const x = cx + Math.cos(ang) * dist, z = cz + Math.sin(ang) * dist;
+		if (spawnBlocked(x, z) || !offScreen(x, z, cx, cz)) continue;
+		if (!navMaskOn()) return { x, z };
+		const rank = navSpawnRank('fauna', x, z);
+		if (rank === 2) return { x, z };
+		if (rank === 1 && !mid) mid = { x, z };
+	}
+	return mid;
+}
+export function spawnWolfPack(px, pz, toward = null, zone = false) {
+	const aim = toward && isFinite(toward.x) && isFinite(toward.z) ? toward : { x: px, z: pz };
+	const atFire = Math.hypot(aim.x - px, aim.z - pz) > 1.5;
+	const spot = hiddenSpot(aim.x, aim.z) || hiddenSpot(px, pz);
+	if (!spot) return;
+	const id = packId++;
+	const face = Math.atan2(aim.x - spot.x, aim.z - spot.z);
+	const rx = Math.cos(face), rz = -Math.sin(face);
+	for (let i = 0; i < 3; i++) {
+		const side = (i - 1) * 2.1;
+		let x = spot.x + rx * side, z = spot.z + rz * side;
+		if (spawnBlocked(x, z) || !offScreen(x, z, aim.x, aim.z) || (navMaskOn() && !navSpawnRank('fauna', x, z))) { x = spot.x; z = spot.z; }
+		const w = spawnAnimal("wolf", x, z);
+		w.pack = id;
+		w.state = "approach";
+		w.timer = 12;
+		w.heading = Math.atan2(aim.x - x, aim.z - z);
+		w.speed = 5.2;
+		w.home.set(spot.x, 0, spot.z);
+		w.zone = zone ? 1 : 0;
+		if (atFire) {
+			const vx = x - aim.x, vz = z - aim.z, L = Math.hypot(vx, vz) || 1;
+			w.beacon = { x: aim.x + vx / L * 9.2, z: aim.z + vz / L * 9.2 };
+		}
+	}
+	sfx.howl(1.5);
+	notify("Ululati vicini... un branco di lupi ti ha fiutato.", "bad");
+}
+const _fr = new THREE.Frustum();
+const _fm = new THREE.Matrix4();
+const _fp = new THREE.Vector3();
+let _frOn = false;
+function frameFrustum() {
+	const cam = G.camera;
+	_frOn = !!cam;
+	if (!cam) return;
+	_fm.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+	_fr.setFromProjectionMatrix(_fm);
+}
+function offCamera(a) {
+	if (!_frOn) return false;
+	_fp.set(a.pos.x, a.pos.y + 1, a.pos.z);
+	return !_fr.containsPoint(_fp);
+}
+function parkStorm(a) {
+	a.stormHide = true;
+	a.stormRun = true;
+	a.obj.visible = false;
+	if (a.col) a.col.active = false;
+}
+function wakeStorm(a) {
+	a.stormHide = false;
+	a.stormRun = false;
+	a.obj.visible = true;
+	a.pos.x = a.home.x;
+	a.pos.z = a.home.z;
+	a.pos.y = getWalkableSurfaceY(a.pos.x, a.pos.z);
+	a.state = "idle";
+	a.timer = 2 + R() * 2;
+	a.speed = 0;
+	a.atk = undefined;
+	if (a.col) { a.col.active = true; moveCircle(a.col, a.pos.x, a.pos.z); }
+}
+function releaseStorm(a) {
+	a.stormRun = false;
+	if (a.dead) return;
+	a.state = "idle";
+	a.timer = 1.4 + R() * 2;
+	a.speed = 0;
+	a.atk = undefined;
+}
+/** don't start a charge that can only run into a red river, and don't growl every frame about it */
+function faunaMayStart(a, px, pz, need) {
+	if ((a.navCool ?? 0) > 0) return false;
+	if (Math.hypot(px - a.pos.x, pz - a.pos.z) >= need) return false;
+	if (a.zone && a.type === "wolf" && !navMayChase("fauna", a.pos.x, a.pos.z, px, pz, 14, 28)) return false;
+	if (navLineBlocked("fauna", a.pos.x, a.pos.z, px, pz)) {
+		const flow = navFlowAt("fauna", a.pos.x, a.pos.z);
+		if (flow.dist >= NAV_FAR || (flow.x === 0 && flow.z === 0)) {
+			a.navCool = 6;
+			return false;
+		}
+	}
+	return true;
+}
+/** shared AI for animals; player is passed as target */
+export function updateAnimals(dt, player) {
+	frameFrustum();
+	directPack(dt, animals, { pos: player.pos, heading: player.heading, torch: !!player.torch, inCar: !!player.inCar });
+	for (let i = animals.length - 1; i >= 0; i--) {
+		const a = animals[i];
+		const c = ACFG[a.type];
+		const dx = player.pos.x - a.pos.x, dz = player.pos.z - a.pos.z;
+		const dist = Math.hypot(dx, dz);
+		const storm = faunaSuspended();
+		if (a.stormHide && !a.dead) {
+			if (storm) { a.obj.visible = false; if (a.col) a.col.active = false; continue; }
+			wakeStorm(a);
+		}
+		if (!storm && a.stormRun && !a.dead) releaseStorm(a);
+		if (a.anim) a.anim.update(dt * (a.dead ? 0 : 1));
+		if (a.dead) {
+			a.timer += dt;
+			if (a.wanim) a.wanim.update(dt);
+			else {
+				a.obj.rotation.z = Math.min(Math.PI / 2, a.timer * 4);
+				a.obj.position.y = heightAt(a.pos.x, a.pos.z) + Math.min(1, a.timer * 4) * .12 * c.scale;
+			}
+			if (a.harvested || a.timer > 400 && dist > 60) removeAnimal(a);
+			continue;
+		}
+		if (!storm && dist > 140 && a.type === "wolf" && !a.tag) {
+			removeAnimal(a);
+			continue;
+		}
+		if (dist > 170 && !storm) continue;
+		if (a.bleed && a.bleed > 0) {
+			a.hp -= a.bleed * dt;
+			a.dripT = (a.dripT ?? 0) - dt;
+			if (a.dripT <= 0) {
+				a.dripT = .4 + Math.random() * .4;
+				bloodDrop(a.pos.x, a.pos.z, .05 + Math.random() * .05);
+			}
+			if (a.hp <= 0) {
+				damageAnimal(a, 1, a.pos);
+				continue;
+			}
+		}
+		a.cool -= dt;
+		a.timer -= dt;
+		a.scared -= dt;
+		a.hitFlash -= dt;
+		if (a.wanim) {
+			if (storm) { a.stormRun = true; a.state = "flee"; a.timer = 1e6; a.atk = undefined; }
+			stepWolf(a, dt, {
+				pos: player.pos,
+				inCar: !!player.inCar,
+				torch: !!player.torch,
+				heading: player.heading,
+				hurt: player.hurt,
+				dmg: c.dmg
+			}, dist, dx, dz, !!(player.torch || fireNear(player.pos.x, player.pos.z, 8)), animals);
+			if (storm && (offCamera(a) || dist > 96)) parkStorm(a);
+			continue;
+		}
+		if ((a.navCool ?? 0) > 0) a.navCool = Math.max(0, a.navCool - dt);
+		const fireRepel = player.torch || fireNear(player.pos.x, player.pos.z, 7);
+		let want = 0;
+		let navPress = false;
+		let tx = a.tx, tz = a.tz;
+		const sees = dist < (player.noise > .5 ? 1.6 : 1) * (c.flee || c.aggro);
+		if (storm) {
+			tx = a.pos.x - dx * 4;
+			tz = a.pos.z - dz * 4;
+			want = Math.max(4.5, c.run || 4);
+			a.stormRun = true;
+			a.state = "flee";
+			a.timer = 1e6;
+		} else switch (a.type) {
+			case "rabbit":
+			case "deer": {
+				if (a.state !== "flee" && sees && !player.inCar) {
+					a.state = "flee";
+					a.timer = 5 + R() * 3;
+				}
+				if (a.state !== "flee" && player.inCar && dist < 14) {
+					a.state = "flee";
+					a.timer = 4;
+				}
+				if (a.state === "flee") {
+					tx = a.pos.x - dx * 3 + Math.sin(G.t * 3 + i) * (a.type === "rabbit" ? 6 : 1);
+					tz = a.pos.z - dz * 3;
+					want = c.run;
+					if (a.timer <= 0) a.state = "idle";
+				} else wander(a, dt);
+				want = a.state === "flee" ? c.run : a.state === "walk" ? c.walk : 0;
+				break;
+			}
+			case "boar": {
+				if (a.state === "charge") {
+					want = c.run;
+					tx = a.tx;
+					tz = a.tz;
+					if (dist < 1.3 && a.cool <= 0) {
+						player.hurt(c.dmg, "Incornato da un cinghiale");
+						a.cool = 1.5;
+						sfx.snarl();
+						a.state = "retreat";
+						a.timer = 2;
+					}
+					if (a.timer <= 0 || Math.hypot(a.tx - a.pos.x, a.tz - a.pos.z) < 1) {
+						a.state = "retreat";
+						a.timer = 2.5;
+					}
+				} else if (a.state === "retreat") {
+					want = c.walk * 2;
+					tx = a.pos.x - dx;
+					tz = a.pos.z - dz;
+					if (a.timer <= 0) a.state = dist < 9 ? "warn" : "idle";
+				} else if (a.state === "warn" || a.state === "chase") {
+					want = 0;
+					a.heading += angleDiff(a.heading, Math.atan2(dx, dz)) * Math.min(1, dt * 4);
+					if (a.state === "chase" || a.timer <= 0) {
+						a.state = "charge";
+						a.tx = player.pos.x + dx * .4;
+						a.tz = player.pos.z + dz * .4;
+						a.timer = 3;
+						sfx.snarl();
+					}
+					if (dist > 14) a.state = "idle";
+				} else {
+					wander(a, dt);
+					want = a.state === "walk" ? c.walk : 0;
+					if (!player.inCar && faunaMayStart(a, player.pos.x, player.pos.z, c.aggro)) {
+						a.state = "warn";
+						a.timer = 1.2;
+						sfx.snarl();
+					}
+				}
+				break;
+			}
+			case "bear": {
+				if (a.state === "den") {
+					want = 0;
+					if (!player.inCar && faunaMayStart(a, player.pos.x, player.pos.z, 12)) {
+						a.state = "chase";
+						sfx.growl();
+						notify("Un orso! Scappa o combatti...", "bad");
+					}
+					break;
+				}
+				if (a.state === "chase") {
+					tx = player.pos.x;
+					tz = player.pos.z;
+					want = c.run;
+					if (player.inCar) {
+						want = c.walk;
+						if (dist < 6) {
+							a.state = "idle";
+						}
+					}
+					if (fireRepel && dist < 5 && R() < dt) {
+						a.state = "retreatB";
+						a.timer = 3;
+					}
+					if (dist < 2) {
+						want = 0;
+						if (a.cool <= 0) {
+							player.hurt(c.dmg, "Sbranato da un orso");
+							a.cool = 1.8;
+							sfx.growl();
+						}
+					}
+					if (dist > 40) a.state = "idle";
+				} else if (a.state === "retreatB") {
+					tx = a.pos.x - dx;
+					tz = a.pos.z - dz;
+					want = c.walk * 2;
+					if (a.timer <= 0) a.state = "chase";
+				} else {
+					wander(a, dt);
+					want = a.state === "walk" ? c.walk : 0;
+					if (!player.inCar && faunaMayStart(a, player.pos.x, player.pos.z, c.aggro)) {
+						a.state = "chase";
+						sfx.growl();
+					}
+				}
+				break;
+			}
+			case "wolf": {
+				if (a.state === "flee") {
+					tx = a.pos.x - dx * 2;
+					tz = a.pos.z - dz * 2;
+					want = c.run;
+					if (a.timer <= 0) a.state = "stalk";
+				} else if (player.inCar) {
+					a.state = "stalk";
+					want = c.walk * 2;
+					tx = a.pos.x - dx;
+					tz = a.pos.z - dz;
+				} else {
+					const keep = fireRepel ? 10 : 7 + Math.sin(G.t * .3 + i) * 1.5;
+					a.orbit += dt * .35 * (i % 2 ? 1 : -1);
+					if (a.state === "lunge") {
+						tx = player.pos.x;
+						tz = player.pos.z;
+						want = c.run * 1.15;
+						if (fireRepel && dist > 3) {
+							a.state = "stalk";
+						}
+						if (dist < 1.3) {
+							if (a.cool <= 0) {
+								player.hurt(c.dmg, "Sbranato dai lupi");
+								a.cool = 1;
+								sfx.wolfAttack();
+							}
+							a.state = "back";
+							a.timer = 1.4;
+						}
+						if (a.timer <= 0) a.state = "back";
+					} else if (a.state === "back") {
+						tx = a.pos.x - dx;
+						tz = a.pos.z - dz;
+						want = c.run * .8;
+						if (a.timer <= 0) a.state = "stalk";
+					} else {
+						// circle the prey
+						tx = player.pos.x + Math.cos(a.orbit) * keep;
+						tz = player.pos.z + Math.sin(a.orbit) * keep;
+						const d2 = Math.hypot(tx - a.pos.x, tz - a.pos.z);
+						want = d2 > 3 ? dist > 20 ? c.run * .75 : c.walk * 2.2 : c.walk * .8;
+						if (a.timer <= 0 && !fireRepel && faunaMayStart(a, player.pos.x, player.pos.z, 12) && R() < dt * .35) {
+							a.state = "lunge";
+							a.timer = 2.5;
+							sfx.wolfAttack();
+						}
+						if (a.timer <= 0) a.timer = 1 + R() * 2;
+					}
+				}
+				// howl now and then
+				if (a.state !== "lunge" && a.state !== "flee" && R() < dt * .01) sfx.wolfCircle();
+				break;
+			}
+		}
+		if (!storm) {
+			const pursuing = a.state === "chase" || a.state === "charge" || a.state === "lunge" || a.state === "warn" || a.state === "attack" || a.state === "stalk";
+			if (pursuing && navLineBlocked("fauna", a.pos.x, a.pos.z, player.pos.x, player.pos.z)) {
+				const opt = a.zone && a.type === "wolf" ? { aggro: 14, pathMax: 28 } : undefined;
+				const ch = navChase("fauna", a.pos.x, a.pos.z, player.pos.x, player.pos.z, opt);
+				if (ch.mode === "detour") {
+					tx = ch.x;
+					tz = ch.z;
+					navPress = want > 1;
+				} else if (ch.mode === "none") {
+					a.navCool = 6;
+					a.state = "idle";
+					want = 0;
+				}
+			}
+		}
+		// run-over by the car
+		if (player.inCar && player.carSpeed > 6 && Math.hypot(player.carPos.x - a.pos.x, player.carPos.z - a.pos.z) < 2) damageAnimal(a, player.carSpeed * 8, player.carPos);
+		// steer — horizontal only; the shared controller owns Y and obstacle slide
+		const ddx = tx - a.pos.x, ddz = tz - a.pos.z;
+		if (want > 0 && Math.hypot(ddx, ddz) > .3) a.heading += angleDiff(a.heading, Math.atan2(ddx, ddz)) * Math.min(1, dt * (a.type === "rabbit" ? 8 : 4));
+		a.speed += (want - a.speed) * Math.min(1, dt * 3);
+		const px = a.pos.x, pz = a.pos.z;
+		const radA = .3 * c.scale;
+		const stepped = agentSteer.step(a, {
+			kind: "fauna", heading: a.heading, wishSpeed: a.speed, dt, radius: radA, footOffset: 0,
+			pressing: want > .2, followFlow: navPress,
+		});
+		a.heading = stepped.heading;
+		if (Math.hypot(a.pos.x, a.pos.z) > PLAY - .05) a.heading += Math.PI * dt;
+		const travel = agentSteer.commit(a, "fauna", px, pz, dt, want > .2, radA);
+		const movedA = Math.hypot(a.pos.x - px, a.pos.z - pz);
+		const stuckA = navRedStuck(a, "fauna", a.pos.x, a.pos.z, dt, movedA, navPress && a.speed > 1);
+		if (stuckA === "giveup") {
+			a.navCool = 6;
+			a.state = "idle";
+			a.speed = 0;
+		} else if (stuckA === "slide") {
+			const shore = navShoreDir("fauna", a.pos.x, a.pos.z);
+			if (shore && shore.dist < NAV_FAR && (shore.x || shore.z)) {
+				const nx = a.pos.x + shore.x * 0.35, nz = a.pos.z + shore.z * 0.35;
+				if (!navLineBlocked("fauna", a.pos.x, a.pos.z, nx, nz)) {
+					a.pos.x = nx;
+					a.pos.z = nz;
+				}
+			}
+		}
+		const hop = a.type === "rabbit" && travel.actual > .5 ? Math.abs(Math.sin(G.t * 12 + i)) * .25 : 0;
+		settleAgentY(a.pos, dt, 0, hop, false);
+		if (storm && (offCamera(a) || dist > 96)) parkStorm(a);
+		a.obj.rotation.y = a.heading;
+		const n = normalAt(a.pos.x, a.pos.z);
+		a.obj.rotation.x = clamp(-(n.z * Math.cos(a.heading) + n.x * Math.sin(a.heading)) * .8, -.4, .4) * 0 + (a.type === "rabbit" && travel.actual > .5 ? -Math.sin(G.t * 12 + i) * .2 : 0);
+		if (a.anim) {
+			if (!travel.idle) {
+				const rate = travel.actual / (c.base || 1);
+				const speed = storm ? Math.min(2.4, Math.max(1.35, rate)) : Math.max(.6, rate);
+				a.anim.play("Walk", .25, speed);
+				const act = a.anim.acts.Walk;
+				if (act) act.timeScale = speed;
+			} else {
+				const fromGltf = matchIdleClip(gltfs[a.type]?.animations?.map((clip) => clip.name));
+				const idle = fromGltf && a.anim.acts[fromGltf] ? fromGltf : matchIdleClip(Object.keys(a.anim.acts));
+				if (idle && a.anim.acts[idle]) {
+					a.anim.play(idle, .3, 1);
+					a.anim.acts[idle].timeScale = 1;
+				} else pinIdleFrame(a.anim.acts[a.anim.base] || a.anim.acts.Walk);
+			}
+		}
+		// tracks
+		a.stepD += movedA;
+		if (a.stepD > .7 * c.scale && dist < 50) {
+			a.stepD = 0;
+			stamp(a.pos.x, a.pos.z, .12 * c.scale + .05, .85);
+			if (travel.actual > Math.max(1.8, (c.walk || 1) * 1.45) && snowThick(a.pos.x, a.pos.z) > .14) tossClumps(a.pos.x, a.pos.z, a.heading, 1, .65 + Math.min(.5, travel.actual / 5), Math.random() < .5 ? 1 : -1);
+			if (dist < 30 && G.quality > 0) for (let i = 0; i < 2; i++) G.smoke.emit({
+				x: a.pos.x,
+				y: a.pos.y + .08,
+				z: a.pos.z,
+				vx: (Math.random() - .5) * .8,
+				vy: .4 + Math.random() * .5,
+				vz: (Math.random() - .5) * .8,
+				grav: 3,
+				max: .5,
+				s0: .04,
+				s1: .16 * c.scale + .08,
+				r: .95,
+				g: .97,
+				b: 1,
+				a: .35,
+				drag: 1.4
+			});
+			G.tracks.add(a.pos.x, a.pos.z, a.heading, 1, .22 * c.scale, .22 * c.scale, .6);
+		}
+		// breath vapour
+		if (dist < 30 && R() < dt * .5) breath(a.pos.x + Math.sin(a.heading) * .5 * c.scale, a.pos.y + .55 * c.scale * (a.type === "deer" ? 1.6 : 1), a.pos.z + Math.cos(a.heading) * .5 * c.scale, a.heading);
+	}
+}
+function wander(a, dt) {
+	if (a.timer <= 0) {
+		if (a.state === "walk") {
+			a.state = "idle";
+			a.timer = 2 + R() * 4;
+		} else {
+			a.state = "walk";
+			a.timer = 3 + R() * 5;
+			const ang = R() * 6.28;
+			a.tx = a.home.x + Math.cos(ang) * 25 * R();
+			a.tz = a.home.z + Math.sin(ang) * 25 * R();
+		}
+	}
+	void dt;
+}
+export function breath(x, y, z, heading) {
+	for (let k = 0; k < 3; k++) G.smoke.emit({
+		x,
+		y,
+		z,
+		vx: Math.sin(heading) * (.5 + k * .2),
+		vy: .15,
+		vz: Math.cos(heading) * (.5 + k * .2),
+		max: 1.4,
+		s0: .08,
+		s1: .5,
+		r: .9,
+		g: .93,
+		b: .97,
+		a: .32,
+		drag: 1.2
+	});
+}
+export const raiders: any[] = [];
+const wood = new THREE.MeshStandardMaterial({
+	color: 4864554,
+	roughness: .9
+});
+const steel = new THREE.MeshStandardMaterial({
+	color: 5593696,
+	metalness: .85,
+	roughness: .38
+});
+function weaponMesh(w) {
+	const g = new THREE.Group();
+	if (w === "rifle") {
+		const m = makeRifleMesh();
+		if (m) g.add(m);
+		else {
+			const stock = new THREE.Mesh(new THREE.BoxGeometry(.06, .12, .55), wood);
+			stock.position.set(0, -.02, -.12);
+			const barrel = new THREE.Mesh(new THREE.CylinderGeometry(.018, .018, .75, 6), steel);
+			barrel.rotation.x = Math.PI / 2;
+			barrel.position.set(0, .03, .48);
+			g.add(stock, barrel);
+			g.rotation.set(0, 0, Math.PI / 2);
+		}
+	} else if (w === "axe") {
+		const m = makeAxeMesh("raider");
+		if (m) g.add(m);
+		else {
+			const h = new THREE.Mesh(new THREE.CylinderGeometry(.025, .03, .75, 6), wood);
+			h.position.y = .3;
+			const head = new THREE.Mesh(new THREE.BoxGeometry(.03, .14, .2), steel);
+			head.position.set(0, .6, .08);
+			g.add(h, head);
+		}
+	} else if (w === "club") {
+		const club = new THREE.Mesh(new THREE.CylinderGeometry(.03, .05, .8, 6), wood);
+		club.position.set(0, .35, .02);
+		const spike = new THREE.Mesh(new THREE.BoxGeometry(.12, .12, .12), steel);
+		spike.position.y = .38;
+		club.add(spike);
+		g.add(club);
+	}
+	return g;
+}
+export function spawnRaider(x, z, o = {}) {
+	const obj = spawnChar("raider");
+	G.scene.add(obj);
+	const weapon = o.weapon ?? "club";
+	const set = { ...clips.raider ?? {} };
+	const anim = new Anim(obj, set);
+	tuneRaiderAnim(anim);
+	anim.play("Idle");
+	anim.mixer.setTime(R() * 2);
+	const hand = findBone(obj, "RightHand");
+	let weaponObj = null;
+	if (hand && weapon !== "none") {
+		const m = weaponMesh(weapon);
+		m.scale.setScalar(1 / (hand.getWorldScale(new THREE.Vector3()).x || 1));
+		hand.add(m);
+		weaponObj = m;
+	}
+	obj.position.set(x, heightAt(x, z), z);
+	obj.rotation.order = 'YXZ';
+	const hp = o.hp ?? 90;
+	const r = {
+		obj,
+		anim,
+		pos: obj.position,
+		heading: R() * 6.28,
+		hp,
+		maxHp: hp,
+		state: "idle",
+		timer: R() * 3,
+		home: new THREE.Vector3(x, 0, z),
+		cool: 0,
+		dead: false,
+		looted: false,
+		stepD: 0,
+		speed: 0,
+		weapon,
+		ammo: weapon === "rifle" ? Math.max(0, Math.round(o.ammo ?? 6)) : 0,
+		hostile: o.hostile ?? true,
+		roam: o.roam ?? 4,
+		loot: o.loot ?? true,
+		bleed: 0,
+		dripT: 0,
+		aim: 0,
+		deadT: 0,
+		weaponObj,
+		tag: '' as string,
+		heals: 2,
+		alert: 0,
+		seeker: Math.random() < 0.15,
+		mad: weapon === "axe" || Math.random() < 0.2,
+		marksman: (o.weapon ?? "club") === "rifle" && Math.random() < 0.2,
+		healT: 0,
+		lose: 0,
+		susT: 0,
+		holdAim: false,
+		aimNeed: 0.6,
+		side: 1,
+		flankT: 0,
+		useAlt: false,
+		face: R() * 6.28,
+		bank: 0,
+		stormHide: false
+	};
+	raiders.push(r);
+	return r;
+}
+export function removeRaider(r) {
+	if (r.laser) {
+		r.laser.removeFromParent();
+		r.laser.geometry.dispose();
+		(r.laser.material as THREE.Material).dispose();
+		r.laser = null;
+	}
+	r.obj.removeFromParent();
+	const i = raiders.indexOf(r);
+	if (i >= 0) raiders.splice(i, 1);
+}
+/** the game's own raiders, used when the map has none of its own yet */
+export function defaultRaiderSpots() {
+	const c = POI.camp, m = POI.mine;
+	return [
+		[c.x + 2, c.z + 1.5],
+		[c.x - 2, c.z - 1.5],
+		[c.x + 1, c.z - 3],
+		[m.x - 1, m.z - 2],
+		[m.x + 2, m.z - 10],
+		[m.x + 5, m.z + 12]
+	];
+}
+export function populateRaiders() {/* raiders now come from the map's entities (see spawns.ts) */}
+export function rollZone(precision) {
+	// precision 0..1: how well the shot was placed
+	const r = Math.random();
+	if (r < .04 + precision * .16) return "head";
+	if (r < .35 + precision * .45) return "body";
+	return "limb";
+}
+export function damageRaider(r, dmg, zone, shot) {
+	if (r.dead) return;
+	r.hostile = true;
+	if (zone === "head") dmg = Math.max(dmg, r.maxHp * 2);
+	else if (zone === "body") {
+		dmg = Math.max(dmg * .6, r.maxHp * .55);
+		r.bleed += 3.5;
+	} else if (zone === "limb") {
+		dmg *= .25;
+		r.bleed += 1.2;
+	}
+	r.hp -= dmg;
+	r.barT = G.t;
+	r.healT = 0;
+	r.holdAim = false;
+	r.aim = 0;
+	r.alert = 2;
+	r.lose = 8;
+	r.susT = 0;
+	bloodPuff(r.pos.x, r.pos.y + 1.2, r.pos.z);
+	if (zone) for (let k = 0; k < 4; k++) bloodDrop(r.pos.x + (Math.random() - .5) * 1.2, r.pos.z + (Math.random() - .5) * 1.2, .08 + Math.random() * .1);
+	if (r.hp <= 0) {
+		killRaider(r);
+		return;
+	}
+	r.anim.oneShot("Hit", .08, 1.3);
+	r.state = "chase";
+	r.timer = 15;
+	if (shot && r.weapon === "axe") {
+		r.fleeHeal = true;
+		r.axeYell = false;
+	}
+	sfx.shout();
+}
+function killRaider(r) {
+	r.dead = true;
+	r.state = "dead";
+	r.deadT = 0;
+	r.anim.oneShot("Death", .1, 1, true);
+	if (r.laser) r.laser.visible = false;
+	G.killed++;
+	bloodPool(r.pos.x, r.pos.z, .6 + Math.min(.6, r.bleed * .1));
+	notify("Predone a terra. [E] per frugare", "good");
+}
+export function executeRaider(r) {
+	if (!r || r.dead) return;
+	r.hp = 0;
+	r.healT = 0;
+	killRaider(r);
+}
+export function alertRaiders(x, z, rad) {
+	let turned = false;
+	for (const rd of raiders) {
+		if (rd.dead || Math.hypot(rd.pos.x - x, rd.pos.z - z) >= rad) continue;
+		if ((rd.alert ?? 0) >= 2) continue;
+		if (rd.onShot && (rd.susT ?? 0) > 0) continue;
+		rd.hostile = true;
+		if (rd.hunt && (rd.susT ?? 0) > 0) continue;
+		rd.searchX = x;
+		rd.searchZ = z;
+		if (rd.searchX != null) {
+			const open = nearestOpen(rd.searchX, rd.searchZ);
+			rd.searchX = open.x; rd.searchZ = open.z;
+		}
+		if ((rd.alert ?? 0) < 1) {
+			turned = true;
+			if (rd.fromX == null) { rd.fromX = rd.pos.x; rd.fromZ = rd.pos.z; }
+		}
+		rd.back = false;
+		rd.lookT = null;
+		rd.alert = 1;
+		rd.susT = 7;
+		if (rd.state !== "chase") {
+			rd.state = "patrol";
+			rd.timer = 6;
+		}
+	}
+	if (turned) sfx.alertYellow();
+}
+/** one invisible gunshot mark. Replaced by the next shot, gone 50 real seconds after the last one. */
+let gunWp: { x: number; z: number; life: number } | null = null;
+function nearestOpen(x, z) {
+	if (!navMaskOn()) {
+		if (!blocked(x, z, x + 0.05, z + 0.05)) return { x, z };
+	} else {
+		const rank = navSpawnRank('raider', x, z);
+		const solid = blocked(x, z, x + 0.05, z + 0.05);
+		if (rank !== 0 && !solid) return { x, z };
+		for (let rad = 2; rad <= 80; rad += 2) {
+			const n = Math.max(8, Math.round(rad * 1.6));
+			for (let k = 0; k < n; k++) {
+				const a = (k / n) * 6.28;
+				const px = x + Math.sin(a) * rad, pz = z + Math.cos(a) * rad;
+				if (navSpawnRank('raider', px, pz) !== 2) continue;
+				if (blocked(px, pz, px + 0.05, pz)) continue;
+				return { x: px, z: pz };
+			}
+		}
+	}
+	for (let rad = 1.6; rad <= 8; rad += 1.6) {
+		for (let k = 0; k < 8; k++) {
+			const a = (k / 8) * 6.28;
+			const px = x + Math.sin(a) * rad, pz = z + Math.cos(a) * rad;
+			if (!spotOpen(px, pz)) continue;
+			if (blocked(px, pz, px + 0.05, pz)) continue;
+			return { x: px, z: pz };
+		}
+	}
+	return { x, z };
+}
+/** player rifle only. One invisible mark, replaced every shot, gone 50 real seconds after the last. */
+export function markGunshot(x, z) {
+	const spot = nearestOpen(x, z);
+	gunWp = { x: spot.x, z: spot.z, life: 50 };
+	let turned = false;
+	for (const rd of raiders) {
+		if (rd.dead || (rd.alert ?? 0) >= 2) continue;
+		if (Math.hypot(rd.pos.x - x, rd.pos.z - z) >= 70) {
+			if (rd.onShot) calmShot(rd);
+			continue;
+		}
+		if ((rd.alert ?? 0) < 1) turned = true;
+		if (rd.fromX == null) { rd.fromX = rd.pos.x; rd.fromZ = rd.pos.z; }
+		rd.back = false;
+		rd.lookT = null;
+		rd.hostile = true;
+		rd.alert = 1;
+		rd.hunt = true;
+		rd.onShot = true;
+		rd.susT = 40;
+		rd.searchX = spot.x;
+		rd.searchZ = spot.z;
+		rd.sweepX = null;
+		rd.sweeping = false;
+		rd.sweepLook = false;
+		rd.holdAim = false;
+		rd.state = "search";
+	}
+	if (turned) sfx.alertYellow();
+}
+function calmShot(rd) {
+	if (!rd.onShot || (rd.alert ?? 0) >= 2) return;
+	rd.onShot = false;
+	rd.hunt = false;
+	rd.alert = 0;
+	rd.searchX = null;
+	rd.sweepX = null;
+	rd.sweeping = false;
+}
+/** nothing solid (a wall, a tree trunk, a rock) between the two points */
+const _cols = [];
+export function lineClear(ax, az, bx, bz) {
+	if (blocked(ax, az, bx, bz)) return false;
+	const L = Math.hypot(bx - ax, bz - az), steps = Math.ceil(L / 1.2);
+	for (let s = 1; s < steps; s++) {
+		const x = ax + (bx - ax) * s / steps, z = az + (bz - az) * s / steps;
+		query(x, z, .1, _cols);
+		for (const c of _cols) if (c.kind === "c" && Math.hypot(x - c.x, z - c.z) < c.r * .6) return false;
+	}
+	return true;
+}
+const _muzzle = new THREE.Vector3();
+function muzzleOf(r) {
+	const w = r.weaponObj;
+	if (w) {
+		w.updateWorldMatrix(true, false);
+		_muzzle.set(0, 0.02, 0.78).applyMatrix4(w.matrixWorld);
+		return _muzzle;
+	}
+	_muzzle.set(r.pos.x + Math.sin(r.heading) * 0.55, r.pos.y + 1.45, r.pos.z + Math.cos(r.heading) * 0.55);
+	return _muzzle;
+}
+function ensureLaser(r) {
+	if (r.laser) return r.laser;
+	const geo = new THREE.BufferGeometry();
+	geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+	const mat = new THREE.LineBasicMaterial({ color: 0xff2218, transparent: true, opacity: 0.55, depthWrite: false });
+	const line = new THREE.Line(geo, mat);
+	line.frustumCulled = false;
+	line.visible = false;
+	line.renderOrder = 3;
+	G.scene.add(line);
+	r.laser = line;
+	return line;
+}
+function hideLaser(r) {
+	if (r.laser) r.laser.visible = false;
+}
+/** the red beam stops on the first thing the shot itself would hit */
+function paintLaser(r) {
+	const line = ensureLaser(r);
+	const m = muzzleOf(r);
+	const a = r.aimAt;
+	let dx = a.x - m.x, dy = a.y - m.y, dz = a.z - m.z;
+	const len = Math.hypot(dx, dy, dz) || 1;
+	dx /= len; dy /= len; dz /= len;
+	const reach = Math.min(26, len);
+	const hit = clipShot(m.x, m.y, m.z, m.x + dx * reach, m.y + dy * reach, m.z + dz * reach, 0.02, 1);
+	const dist = hit ? Math.max(0.04, hit.t * reach) : reach;
+	const pos = line.geometry.attributes.position;
+	pos.setXYZ(0, m.x, m.y, m.z);
+	pos.setXYZ(1, m.x + dx * dist, m.y + dy * dist, m.z + dz * dist);
+	pos.needsUpdate = true;
+	line.geometry.computeBoundingSphere();
+	line.visible = true;
+}
+function trackAim(r, player, dt) {
+	const cx = player.pos.x, cy = player.pos.y + 1.15, cz = player.pos.z;
+	if (!r.aimAt) r.aimAt = { x: cx, y: cy, z: cz };
+	const still = (player.speed ?? 0) < 0.35;
+	const tau = still ? 0.06 : (r.marksman ? 0.1 : 0.38);
+	const k = 1 - Math.exp(-dt / Math.max(0.04, tau));
+	r.aimAt.x += (cx - r.aimAt.x) * k;
+	r.aimAt.y += (cy - r.aimAt.y) * k;
+	r.aimAt.z += (cz - r.aimAt.z) * k;
+}
+function yawStep(from, to, dt, rate) {
+	const d = angleDiff(from, to);
+	const m = rate * dt;
+	return from + Math.max(-m, Math.min(m, d));
+}
+function wakeRaiderStorm(r) {
+	let x = 0, z = 0, found = false;
+	for (let i = 0; i < 24; i++) {
+		const a = R() * 6.28, rad = 18 + R() * 28;
+		const sx = r.home.x + Math.cos(a) * rad, sz = r.home.z + Math.sin(a) * rad;
+		if (navMaskOn() && !navSpawnRank('raider', sx, sz)) continue;
+		if (!navOffCamera(sx, sz)) continue;
+		x = sx; z = sz; found = true; break;
+	}
+	if (!found) return;
+	r.pos.x = x;
+	r.pos.z = z;
+	r.pos.y = getWalkableSurfaceY(x, z);
+	r.obj.visible = true;
+	r.stormHide = false;
+	r.alert = 0;
+	r.state = 'patrol';
+	r.speed = 0;
+	r.holdAim = false;
+	r.aim = 0;
+	r.timer = 2 + R() * 2;
+}
+function fireAt(r, player, dist, onMove) {
+	if (r.ammo <= 0 || !r.aimAt) return false;
+	const chestX = player.pos.x, chestY = player.pos.y + 1.15, chestZ = player.pos.z;
+	const ax = r.aimAt.x - chestX, ay = r.aimAt.y - chestY, az = r.aimAt.z - chestZ;
+	if (ax * ax + ay * ay + az * az > 1.75 * 1.75) return false;
+	const m = muzzleOf(r);
+	let dx = r.aimAt.x - m.x, dy = r.aimAt.y - m.y, dz = r.aimAt.z - m.z;
+	const L = Math.hypot(dx, dy, dz) || 1;
+	dx /= L; dy /= L; dz /= L;
+	const px = chestX - m.x, py = chestY - m.y, pz = chestZ - m.z;
+	const along = px * dx + py * dy + pz * dz;
+	const off = Math.hypot(px - dx * along, py - dy * along, pz - dz * along);
+	const reach = Math.min(26, Math.max(4, along + 2, dist));
+	r.ammo--;
+	const mx = m.x, my = m.y, mz = m.z;
+	sfx.shot();
+	if (dist < 25) G.shake = Math.max(G.shake, .25);
+	r.anim.oneShot('Shoot', .05, 1, false, !!onMove);
+	for (let i = 0; i < 8; i++) G.add.emit({
+		x: mx, y: my, z: mz,
+		vx: dx * 8 + (Math.random() - .5) * 2,
+		vy: dy * 4 + (Math.random() - .5) * 2,
+		vz: dz * 8 + (Math.random() - .5) * 2,
+		max: .12, s0: .5, s1: .1, r: 1, g: .8, b: .4, a: 1, drag: 4
+	});
+	for (let i = 0; i < 5; i++) G.smoke.emit({
+		x: mx, y: my, z: mz,
+		vx: dx * 2, vy: .4, vz: dz * 2,
+		max: 1.5, s0: .2, s1: 1.2, r: .7, g: .7, b: .7, a: .35, drag: 2
+	});
+	alertRaiders(r.pos.x, r.pos.z, 40);
+	const ex = mx + dx * reach, ey = my + dy * reach, ez = mz + dz * reach;
+	const blockedShot = clipShot(mx, my, mz, ex, ey, ez);
+	const span = Math.hypot(ex - mx, ey - my, ez - mz);
+	const hitDist = blockedShot ? blockedShot.t * span : reach;
+	if (player.inCar) return true;
+	if (along > 0.6 && along < hitDist + 0.2 && off < 0.5) {
+		const zone = rollZone(off < 0.18 ? 0.85 : 0.45);
+		if (player.wound) player.wound(zone === "head" ? 95 : zone === "body" ? 42 : 16, zone === "head" ? 3 : zone === "body" ? 1.1 : .35, "Colpito da un fucile", zone);
+		else player.hurt(zone === "head" ? 95 : 40, "Colpito da un fucile");
+		return true;
+	}
+	if (blockedShot) bulletImpact(blockedShot.x, blockedShot.y, blockedShot.z);
+	return true;
+}
+const R_GAIT = {
+	Walk: { nat: 1.6, cyc: 1 },
+	Jog: { nat: 3.2, cyc: 1 },
+	Sprint: { nat: 4.8, cyc: 1 },
+	NativeWalk: { nat: 1.6, cyc: 1 },
+	NativeRun: { nat: 4.8, cyc: 1 }
+};
+const SPD_WALK = 1.6, SPD_JOG = 3.2, SPD_SPRINT = 4.8;
+/** keep the clip until the speed has clearly left its band, so the body does not pop at the edge */
+function gaitOf(r, speed) {
+	let g = r.gaitName || 'Idle';
+	if (g === 'Sprint') g = speed < 3.35 ? 'Jog' : 'Sprint';
+	else if (g === 'Jog') g = speed >= 4.25 ? 'Sprint' : speed < 1.9 ? 'Walk' : 'Jog';
+	else if (g === 'Walk') g = speed >= 2.75 ? 'Jog' : speed < 0.18 ? 'Idle' : 'Walk';
+	else g = speed >= 0.46 ? 'Walk' : 'Idle';
+	if (g === 'Jog' && speed < 1.9) g = speed < 0.18 ? 'Idle' : 'Walk';
+	if (g === 'Walk' && speed < 0.18) g = 'Idle';
+	if (g === 'Jog' && speed >= 4.25) g = 'Sprint';
+	r.gaitName = g;
+	return g;
+}
+function driveLegs(anim, name, speed) {
+	const act = anim.acts[name];
+	const g = R_GAIT[name];
+	if (!act || !g || speed < 0.05) { anim.phaseRate = 0; return; }
+	anim.phaseRate = (speed / g.nat) * g.cyc / act.getClip().duration;
+}
+function dropAimUpper(anim) {
+	const up = anim.uppers && anim.uppers.Aim;
+	if (up) up.setEffectiveWeight(0);
+}
+function holdAimUpper(anim) {
+	const up = anim.upperAct('Aim');
+	if (!up) return;
+	up.enabled = true;
+	up.paused = true;
+	up.timeScale = 0;
+	const dur = up.getClip().duration;
+	if (up.time < 0.02 || up.time > dur - 0.02) up.time = Math.min(0.12, dur * 0.72);
+	if (!up.isRunning()) up.play();
+	up.setEffectiveWeight(0.985 / 0.015);
+}
+function raiderMove(anim, r, s) {
+	dropAimUpper(anim);
+	let name = gaitOf(r, s);
+	if (!anim.acts[name]) {
+		if (name === 'Sprint' && anim.acts.Jog) name = 'Jog';
+		else if ((name === 'Sprint' || name === 'Jog') && anim.acts.Walk) name = 'Walk';
+		else name = 'Idle';
+	}
+	anim.blend({ [name]: 1 }, 0.38);
+	if (anim.acts.Aim) anim.acts.Aim.paused = false;
+	if (name === 'Idle') anim.phaseRate = 0;
+	else driveLegs(anim, name, Math.max(s, 0.32));
+	return name;
+}
+/** Aim stays held on the torso. Legs are the native walk under 3 m/s and the native run above it. */
+function raiderAim(anim, r, s, shootUpper) {
+	const aim = anim.acts.Aim;
+	if (!aim) return raiderMove(anim, r, s);
+	if (aim.time < 0.02) aim.time = Math.min(0.12, aim.getClip().duration);
+	aim.paused = true;
+	aim.timeScale = 0;
+	let moving = r.aimMove === true;
+	if (s >= 0.55) moving = true;
+	else if (s < 0.26) moving = false;
+	r.aimMove = moving;
+	if (!moving) {
+		dropAimUpper(anim);
+		r.aimRun = false;
+		anim.blend({ Aim: 1 }, 0.28);
+		anim.phaseRate = 0;
+		return 'Aim';
+	}
+	let run = r.aimRun === true;
+	if (s >= 3.25) run = true;
+	else if (s < 2.4) run = false;
+	r.aimRun = run;
+	const legs = run && anim.acts.NativeRun ? 'NativeRun' : anim.acts.NativeWalk ? 'NativeWalk' : anim.acts.Walk ? 'Walk' : '';
+	if (!legs) {
+		dropAimUpper(anim);
+		anim.blend({ Aim: 1 }, 0.28);
+		anim.phaseRate = 0;
+		return 'Aim';
+	}
+	anim.blend({ [legs]: 1 }, 0.28);
+	driveLegs(anim, legs, s);
+	if (shootUpper) dropAimUpper(anim);
+	else holdAimUpper(anim);
+	return 'Aim';
+}
+function seenCone(r, player, los) {
+	const rifle = r.weapon === 'rifle';
+	const reach = rifle ? 21 : 12;
+	const half = (rifle ? 96 : 88) * Math.PI / 360;
+	const dx = player.pos.x - r.pos.x, dz = player.pos.z - r.pos.z;
+	const dist = Math.hypot(dx, dz);
+	if (dist > reach || dist < 0.05) return dist < 1.8 && los;
+	const ang = Math.atan2(dx, dz);
+	return Math.abs(angleDiff(r.heading, ang)) <= half && los;
+}
+/** drop from combat into a yellow search of the last place the player was seen. */
+function beginSearch(r) {
+	if (r.hunt && r.alert === 1 && (r.susT ?? 0) > 0 && !r.back) return;
+	if (r.fromX == null) { r.fromX = r.pos.x; r.fromZ = r.pos.z; }
+	r.back = false;
+	r.lookT = null;
+	r.alert = 1;
+	r.susT = 40;
+	r.axeYell = false;
+	sfx.alertYellow();
+	r.hunt = true;
+	r.searchX = r.seenX != null ? r.seenX : r.searchX;
+	r.searchZ = r.seenZ != null ? r.seenZ : r.searchZ;
+	if (r.searchX != null) {
+		const open = nearestOpen(r.searchX, r.searchZ);
+		r.searchX = open.x; r.searchZ = open.z;
+	}
+	r.sweepX = null;
+	r.sweeping = false;
+	r.holdAim = false;
+	r.aim = 0;
+	r.state = "search";
+}
+function calmYellow(r) {
+	r.alert = 0;
+	r.hunt = false;
+	r.onShot = false;
+	r.back = false;
+	r.lookT = null;
+	r.fromX = null;
+	r.searchX = null;
+	r.sweepX = null;
+	r.sweeping = false;
+	r.susT = 0;
+}
+/** stand beside an ally, never inside him */
+function beside(r, tx, tz) {
+	let x = tx, z = tz, close = false;
+	for (const o of raiders) {
+		if (o === r || o.dead) continue;
+		const dx = r.pos.x - o.pos.x, dz = r.pos.z - o.pos.z;
+		const d = Math.hypot(dx, dz);
+		if (d > 1.7 || d < 0.02) continue;
+		const s = (1.7 - d) / 1.7;
+		x += (dx / d) * s * 1.7;
+		z += (dz / d) * s * 1.7;
+		close = true;
+	}
+	return { x, z, close };
+}
+function shoveAllies(r) {
+	for (const o of raiders) {
+		if (o === r || o.dead) continue;
+		let dx = r.pos.x - o.pos.x, dz = r.pos.z - o.pos.z;
+		let d = Math.hypot(dx, dz);
+		if (d >= 1.05) continue;
+		if (d < 0.02) { dx = 0.02; dz = 0; d = 0.02; }
+		const push = (1.05 - d) * 0.5;
+		const nx = r.pos.x + (dx / d) * push, nz = r.pos.z + (dz / d) * push;
+		if (blocked(r.pos.x, r.pos.z, nx, nz)) continue;
+		r.pos.x = nx; r.pos.z = nz;
+	}
+}
+function spotOpen(x, z) {
+	return !navMaskOn() || navSpawnRank('raider', x, z) !== 0;
+}
+function pathOpen(ax, az, bx, bz) {
+	if (!spotOpen(bx, bz)) return false;
+	if (navLineBlocked('raider', ax, az, bx, bz)) return false;
+	if (blocked(ax, az, bx, bz)) return false;
+	return true;
+}
+/** a point just past the near end of the wall, rock or prop that stands between here and the goal. */
+function skirt(ax, az, gx, gz) {
+	const wall = steerAround(ax, az, gx, gz);
+	const col = blockingCol(ax, az, gx, gz);
+	if (!col) return wall;
+	const b = col.kind === 'c'
+		? { minX: col.x - col.r, maxX: col.x + col.r, minZ: col.z - col.r, maxZ: col.z + col.r }
+		: col;
+	if (b.maxX - b.minX > 70 || b.maxZ - b.minZ > 70) return wall;
+	const pad = 1.8;
+	const mx = (b.minX + b.maxX) * 0.5, mz = (b.minZ + b.maxZ) * 0.5;
+	const pts = [
+		{ x: b.minX - pad, z: mz },
+		{ x: b.maxX + pad, z: mz },
+		{ x: mx, z: b.minZ - pad },
+		{ x: mx, z: b.maxZ + pad },
+	];
+	let best = null, cost = 1e9;
+	for (const p of pts) {
+		if (blockingCol(ax, az, p.x, p.z)) continue;
+		if (navMaskOn() && navSpawnRank('raider', p.x, p.z) === 0) continue;
+		const c = Math.hypot(p.x - ax, p.z - az) + Math.hypot(gx - p.x, gz - p.z);
+		if (c < cost) { cost = c; best = p; }
+	}
+	if (!best) return wall;
+	if (!wall) return best;
+	const cw = Math.hypot(wall.x - ax, wall.z - az) + Math.hypot(gx - wall.x, gz - wall.z);
+	return cw < cost ? wall : best;
+}
+function pickLook(r) {
+	const a = (r.face || 0) + (R() < 0.5 ? -1 : 1) * (0.7 + R() * 1.5);
+	r.sweepX = r.pos.x + Math.sin(a) * 1.4;
+	r.sweepZ = r.pos.z + Math.cos(a) * 1.4;
+	r.sweepT = 1.3 + R() * 0.9;
+	r.sweepLook = true;
+}
+function pickSweep(r) {
+	const sx = r.searchX as number, sz = r.searchZ as number;
+	for (let n = 0; n < 10; n++) {
+		const a = R() * 6.28, rad = 2 + R() * 4;
+		const x = sx + Math.sin(a) * rad, z = sz + Math.cos(a) * rad;
+		if (Math.hypot(x - r.pos.x, z - r.pos.z) < 1.5) continue;
+		if (!pathOpen(r.pos.x, r.pos.z, x, z)) continue;
+		r.sweepX = x;
+		r.sweepZ = z;
+		r.sweepT = 5 + R() * 2;
+		r.sweepLook = false;
+		return;
+	}
+	pickLook(r);
+}
+/** Colpo is the Axe clip, upper body only. Legs stay on idle, walk, jog or sprint. */
+function swingColpo(r) {
+	if (!r.anim?.acts?.Axe) return false;
+	const playing = r.anim.ones?.some((o) => o.active && /Axe/i.test(o.a?.getClip?.().name || ''));
+	if (playing) return true;
+	const dur = r.anim.oneShot('Axe', 0.1, 1, false, true) || 1.1;
+	r.axeHit = Math.max(0.12, dur * 0.45);
+	r.axeKind = 'axe';
+	r.cool = dur + 0.45;
+	r.axePh = 0;
+	return true;
+}
+export function updateRaiders(dt, player) {
+	frameFrustum();
+	if (gunWp) {
+		gunWp.life -= dt;
+		if (gunWp.life <= 0) {
+			gunWp = null;
+			for (const rd of raiders) calmShot(rd);
+		}
+	}
+	for (const r of raiders) {
+		const dx = player.pos.x - r.pos.x, dz = player.pos.z - r.pos.z, dist = Math.hypot(dx, dz);
+		if (r.stormHide && !r.dead) {
+			if (faunaSuspended()) { r.obj.visible = false; hideLaser(r); continue; }
+			wakeRaiderStorm(r);
+			if (r.stormHide) continue;
+		}
+		if (dist > 150 && !r.bleed && !r.stormHide) continue;
+		if (r.dead) {
+			r.anim.update(dt);
+			r.deadT += dt;
+			hideLaser(r);
+			if (r.weaponObj && (r.weapon === "rifle" || r.weapon === "axe")) applyFit(r.obj, r.weaponObj, "enemy", r.weapon, "Idle", dt, true);
+			continue;
+		}
+		r.cool -= dt;
+		r.timer -= dt;
+		if ((r.axeHit ?? 0) > 0) {
+			r.axeHit -= dt;
+			if (r.axeHit <= 0) {
+				r.axeHit = 0;
+				if (!player.inCar && Math.hypot(player.pos.x - r.pos.x, player.pos.z - r.pos.z) <= 2.3) {
+					if (r.axeKind === "axe") {
+						if (player.wound) player.wound(24, Math.random() < .6 ? .45 : 0, "Ucciso da un predone con l'ascia");
+						else player.hurt(24, "Ucciso dai predoni");
+					} else player.hurt(r.axeKind === "none" ? 7 : 12, "Ucciso dai predoni");
+				}
+			}
+		}
+		if (r.bleed > 0) {
+			r.hp -= r.bleed * dt;
+			r.dripT -= dt * (.6 + r.bleed * .8);
+			if (r.dripT <= 0) {
+				r.dripT = .35 + Math.random() * .4;
+				bloodDrop(r.pos.x + (Math.random() - .5) * .3, r.pos.z + (Math.random() - .5) * .3, .05 + Math.min(.12, r.bleed * .02));
+			}
+			if (r.hp <= 0) { killRaider(r); continue; }
+		}
+		trackAim(r, player, dt);
+		const gun = r.weapon === "rifle" && r.ammo > 0;
+		const melee = r.weapon === "axe" || r.weapon === "none" || r.weapon === "club" || (r.weapon === "rifle" && r.ammo <= 0);
+		const eye = r.pos.y + 1.55, ply = player.pos.y + 1.15;
+		const los = dist < 1.8 || losClear(r.pos.x, eye, r.pos.z, player.pos.x, ply, player.pos.z);
+		const cone = seenCone(r, player, los);
+		const carSafe = player.inCar && !gun;
+		const storm = faunaSuspended();
+		const playerGun = G.held === "rifle" || G.held === "bow";
+		const inCam = !offCamera(r);
+		if ((r.navCool ?? 0) > 0) r.navCool = Math.max(0, r.navCool - dt);
+		// a rifle opens only when it is on screen and its cone is already on the player
+		const rifleLive = gun && inCam && cone;
+		const axeLive = !gun && (cone || (r.alert === 2 && los && dist < 14));
+		if (r.hostile !== false && (rifleLive || axeLive) && !carSafe && !storm) {
+			if ((r.alert ?? 0) < 2) {
+				sfx.spotted();
+				notify(gun ? "Un predone col fucile ti ha visto!" : "Predoni! Ti hanno visto.", "bad");
+			}
+			r.alert = 2;
+			r.hunt = false;
+			r.onShot = false;
+			r.back = false;
+			r.lookT = null;
+			r.seenX = player.pos.x;
+			r.seenZ = player.pos.z;
+			r.lose = 0.55;
+			r.state = "chase";
+			r.timer = 12;
+		} else if (r.alert === 2 && !storm) {
+			r.lose = (r.lose ?? 0.4) - dt;
+			if (r.lose <= 0) beginSearch(r);
+		}
+		if (r.alert === 1) {
+			r.susT = (r.susT ?? 4) - dt;
+			if (r.susT <= 0) calmYellow(r);
+		}
+		const sees = r.alert === 2 && !carSafe && !storm;
+		let want = 0, tx = r.home.x, tz = r.home.z, healing = false;
+		r.holdAim = false;
+		const needsCover = sees && ((melee && playerGun && !r.mad) || (gun && playerGun) || r.hp < r.maxHp * 0.98 || (r.weapon === "axe" && r.fleeHeal));
+		let spot = null;
+		if (needsCover) {
+			if (r.coverT == null) r.coverT = G.t + Math.random() * 0.4;
+			if (r.coverT <= G.t) {
+				r.coverT = G.t + 0.45;
+				r.cover = bestCover(r.pos.x, r.pos.z, player.pos.x, player.pos.z);
+				r.hop = r.useAlt && r.cover ? advanceCover(r.pos.x, r.pos.z, player.pos.x, player.pos.z, r.cover) : null;
+			}
+			spot = r.cover || null;
+		} else { r.cover = null; r.hop = null; }
+		if (storm) {
+			tx = r.pos.x - dx;
+			tz = r.pos.z - dz;
+			want = SPD_SPRINT;
+			r.alert = Math.min(r.alert ?? 0, 1);
+			r.holdAim = false;
+			r.aim = 0;
+		} else if (!sees) {
+			if (r.alert === 1 && (r.back || r.searchX != null)) {
+				if (r.fromX == null) { r.fromX = r.home.x; r.fromZ = r.home.z; }
+				if (r.back) {
+					const bx = r.fromX as number, bz = r.fromZ as number;
+					const at = Math.hypot(bx - r.pos.x, bz - r.pos.z);
+					tx = bx; tz = bz;
+					want = at < 1.8 ? 0 : at > 10 ? SPD_JOG : SPD_WALK;
+					if (at < 1.8) calmYellow(r);
+				} else {
+					const gx = r.searchX as number, gz = r.searchZ as number;
+					const at = Math.hypot(gx - r.pos.x, gz - r.pos.z);
+					if (at < 2.4) {
+						tx = r.pos.x; tz = r.pos.z;
+						want = 0;
+						r.lookT = (r.lookT ?? 2) - dt;
+						if (r.lookT <= 0) { r.back = true; r.lookT = null; r.sweeping = false; }
+					} else {
+						r.lookT = null;
+						tx = gx; tz = gz;
+						want = at > 10 ? SPD_JOG : SPD_WALK;
+					}
+				}
+				r.state = "search";
+			} else {
+				const mouth = raiderMouth(r.pos.x, r.pos.z);
+				if (mouth) {
+					tx = mouth.x; tz = mouth.z;
+					want = Math.hypot(tx - r.pos.x, tz - r.pos.z) > 1.15 ? SPD_WALK : 0;
+					r.state = "patrol";
+				} else if (r.alert === 1 && r.searchX != null) {
+					let gx = r.searchX, gz = r.searchZ;
+					const at = Math.hypot(gx - r.pos.x, gz - r.pos.z);
+					if (r.hunt) {
+						if (!r.sweeping) {
+							if (at > 2.2 && pathOpen(r.pos.x, r.pos.z, gx, gz)) want = at > 12 ? SPD_JOG : SPD_WALK;
+							else { r.sweeping = true; r.sweepX = null; }
+						}
+						if (r.sweeping) {
+							const going = r.sweepX != null && !r.sweepLook;
+							const sd = going ? Math.hypot((r.sweepX as number) - r.pos.x, (r.sweepZ as number) - r.pos.z) : 99;
+							const lost = going && !pathOpen(r.pos.x, r.pos.z, r.sweepX, r.sweepZ);
+							if (r.sweepX == null || (r.sweepT ?? 0) <= 0 || (going && sd < 1.35) || lost) pickSweep(r);
+							r.sweepT -= dt;
+							gx = r.sweepX; gz = r.sweepZ;
+							if (r.sweepLook) want = 0;
+							else {
+								const left = Math.hypot((gx as number) - r.pos.x, (gz as number) - r.pos.z);
+								want = left < 1.2 ? 0 : left > 10 ? SPD_JOG : SPD_WALK;
+							}
+						}
+					} else want = at > 1.2 ? SPD_WALK : 0;
+					tx = gx; tz = gz;
+					r.state = "search";
+				} else if (r.seeker) {
+					r.seekT = (r.seekT ?? 0) - dt;
+					const arrived = r.seekX != null && Math.hypot((r.seekX as number) - r.pos.x, (r.seekZ as number) - r.pos.z) < 1.7;
+					if (r.seekT <= 0 || r.seekX == null || arrived) {
+						if (r.backHome) {
+							let hx = r.home.x, hz = r.home.z, bd = 1e9;
+							for (const o of raiders) {
+								if (!o.home || o.dead) continue;
+								const d = Math.hypot(o.home.x - r.pos.x, o.home.z - r.pos.z);
+								if (d < bd) { bd = d; hx = o.home.x; hz = o.home.z; }
+							}
+							r.seekX = hx; r.seekZ = hz; r.backHome = false; r.seekT = 12;
+						} else {
+							let sx = r.home.x, sz = r.home.z;
+							for (let n = 0; n < 8; n++) {
+								const a = R() * 6.28, rad = 12 + R() * 22;
+								const px = r.home.x + Math.cos(a) * rad, pz = r.home.z + Math.sin(a) * rad;
+								if (navMaskOn() && !navSpawnRank('raider', px, pz)) continue;
+								sx = px; sz = pz; break;
+							}
+							r.seekX = sx; r.seekZ = sz; r.backHome = true; r.seekT = 12;
+						}
+					}
+					tx = r.seekX; tz = r.seekZ;
+					want = Math.hypot(tx - r.pos.x, tz - r.pos.z) > 1.4 ? SPD_WALK : 0;
+					r.state = "patrol";
+				} else if (r.state === "idle") {
+					want = 0;
+					if (r.timer <= 0) { r.state = "patrol"; r.timer = 4 + R() * 4; }
+				} else {
+					const roam = r.roam || 4;
+					const ang = Math.atan2(r.pos.x - r.home.x, r.pos.z - r.home.z);
+					const ring = Math.hypot(r.pos.x - r.home.x, r.pos.z - r.home.z);
+					const ahead = (ring < 0.4 ? (r.face || 0) : ang) + 0.9;
+					tx = r.home.x + Math.sin(ahead) * roam;
+					tz = r.home.z + Math.cos(ahead) * roam;
+					want = SPD_WALK;
+					r.state = "patrol";
+					if (r.timer <= 0) { r.state = "idle"; r.timer = 3 + R() * 3; }
+				}
+			}
+		} else {
+			r.state = "chase";
+			r.timer = 12;
+			const wounded = r.hp < r.maxHp * 0.98;
+			const low = r.hp < r.maxHp * 0.3 && (r.heals ?? 0) <= 0;
+			const here = !!(spot && atSpot(r.pos.x, r.pos.z, spot, 1.05));
+			const hidden = here && !los;
+			if ((r.healGap ?? 0) > 0) r.healGap = Math.max(0, r.healGap - dt);
+			const canHeal = (r.heals ?? 0) > 0 && wounded && hidden && dist > 3 && (r.healGap ?? 0) <= 0 && !(r.anim.busy() && !(r.anim.ones && r.anim.ones.some((o) => o.upper)));
+			if (canHeal && spot) {
+				want = 0;
+				tx = spot.x; tz = spot.z;
+				healing = true;
+				if ((r.healT ?? 0) <= 0) r.healT = 2.5;
+				r.healT -= dt;
+				if (r.healT <= 0) {
+					r.hp = Math.min(r.maxHp, r.hp + r.maxHp * 0.35);
+					r.heals = (r.heals ?? 1) - 1;
+					r.healT = 0;
+					r.healGap = 0.45;
+					healing = false;
+				}
+			} else if (!hidden || (r.anim.busy() && !(r.anim.ones && r.anim.ones.some((o) => o.upper)))) r.healT = 0;
+			const axeFlee = r.weapon === "axe" && r.fleeHeal;
+			if (!healing && axeFlee) {
+				const tucked = hidden && dist > 4;
+				const far = dist > 13;
+				if (!tucked && !far) {
+					tx = r.pos.x - dx;
+					tz = r.pos.z - dz;
+					want = SPD_SPRINT;
+					r.holdAim = false;
+				} else if ((r.heals ?? 0) > 0 && wounded && (r.healGap ?? 0) <= 0) {
+					want = 0;
+					tx = tucked && spot ? spot.x : r.pos.x;
+					tz = tucked && spot ? spot.z : r.pos.z;
+					healing = true;
+					if ((r.healT ?? 0) <= 0) r.healT = 2.5;
+					r.healT -= dt;
+					if (r.healT <= 0) {
+						r.hp = Math.min(r.maxHp, r.hp + r.maxHp * 0.35);
+						r.heals = (r.heals ?? 1) - 1;
+						r.healT = 0;
+						r.healGap = 0.45;
+						r.fleeHeal = false;
+						r.axeYell = false;
+						healing = false;
+					}
+				} else {
+					r.fleeHeal = false;
+					r.axeYell = false;
+				}
+			} else if (!healing && low) {
+				tx = r.pos.x - dx; tz = r.pos.z - dz;
+				want = dist < 18 ? SPD_SPRINT : SPD_JOG;
+				r.holdAim = false;
+			} else if (!healing && melee) {
+				const useCover = playerGun && !r.mad && spot;
+				if (useCover) {
+					if ((r.flankT ?? 0) <= G.t) {
+						r.flankT = G.t + 3.2;
+						r.useAlt = !r.useAlt;
+						r.hop = r.useAlt && spot ? advanceCover(r.pos.x, r.pos.z, player.pos.x, player.pos.z, spot) : null;
+					}
+					const hop = r.useAlt ? r.hop : null;
+					const goal = hop || spot;
+					tx = goal.x; tz = goal.z;
+					const left = Math.hypot(tx - r.pos.x, tz - r.pos.z);
+					want = left < 0.9 ? 0 : left > 7 ? SPD_SPRINT : SPD_JOG;
+					if (!hop && here && dist < 7) { tx = player.pos.x; tz = player.pos.z; want = dist > 2.2 ? SPD_SPRINT : 0; }
+				} else if (dist <= 2.2) {
+					if (r.weapon !== "axe" && r.cool <= 0 && !player.inCar && (r.axeHit ?? 0) <= 0) {
+						const scale = r.weapon === "none" ? 1.5 : 1.2;
+						r.cool = 1.53 / scale;
+						want = 0;
+						r.anim.oneShot("Attack", .1, scale);
+						r.axeHit = 0.42 / scale;
+						r.axeKind = r.weapon;
+					}
+					if (r.weapon === "axe") {
+						if (r.cool <= 0 && !player.inCar && (r.axeHit ?? 0) <= 0) swingColpo(r);
+						tx = player.pos.x; tz = player.pos.z;
+						want = dist > 1.15 ? SPD_WALK : 0;
+					} else if ((r.axeHit ?? 0) <= 0) {
+						const side = r.side || 1;
+						const nx = -dz / (dist || 1), nz = dx / (dist || 1);
+						tx = r.pos.x + nx * side * 1.6;
+						tz = r.pos.z + nz * side * 1.6;
+						want = SPD_WALK;
+						if (r.cool < 0.45) r.side = -side;
+					} else want = 0;
+				} else {
+					tx = player.pos.x; tz = player.pos.z;
+					want = SPD_SPRINT;
+					if (r.weapon === "axe" && r.cool <= 0 && dist < 3.6 && !player.inCar) swingColpo(r);
+					if (r.weapon === "axe" && !r.axeYell && dist < 8) {
+						r.axeYell = true;
+						sfx.axeRush();
+					}
+				}
+			} else if (!healing && gun && !playerGun) {
+				r.holdAim = inCam && cone && los && dist < 21;
+				if (dist < 9) { tx = r.pos.x - dx; tz = r.pos.z - dz; want = SPD_WALK; }
+				else if (dist > 16) { tx = player.pos.x; tz = player.pos.z; want = SPD_WALK; }
+				else { want = 0; tx = r.pos.x; tz = r.pos.z; }
+			} else if (!healing && gun) {
+				r.holdAim = inCam && cone;
+				if (dist < 5) {
+					tx = spot ? spot.x : r.pos.x - dx;
+					tz = spot ? spot.z : r.pos.z - dz;
+					want = SPD_SPRINT;
+				} else if (spot && !atSpot(r.pos.x, r.pos.z, spot, 1.15)) {
+					tx = spot.x; tz = spot.z;
+					const left = Math.hypot(tx - r.pos.x, tz - r.pos.z);
+					want = left > 8 ? SPD_SPRINT : SPD_JOG;
+				} else if (spot) {
+					const peek = peekSide(spot, player.pos.x, ply, player.pos.z, eye);
+					if ((r.peekHold ?? 0) > 0) {
+						r.peekHold -= dt;
+						tx = spot.x; tz = spot.z;
+						want = atSpot(r.pos.x, r.pos.z, spot, 0.7) ? 0 : SPD_JOG;
+					} else if (peek) {
+						tx = peek.x; tz = peek.z;
+						const pd = Math.hypot(r.pos.x - peek.x, r.pos.z - peek.z);
+						want = pd < 0.45 ? 0 : SPD_WALK;
+					} else { want = 0; tx = spot.x; tz = spot.z; }
+				} else if (dist < 9) {
+					tx = r.pos.x - dx; tz = r.pos.z - dz; want = SPD_JOG;
+				} else { want = 0; }
+			}
+			if (!healing && gun && r.holdAim && los && !r.anim.busy()) {
+				if (!r.aimNeed) r.aimNeed = playerGun ? 0.45 + Math.random() * 0.25 : 0.7 + Math.random() * 0.25;
+				r.aim = (r.aim ?? 0) + dt;
+				if (r.aim > r.aimNeed && (r.aimCool ?? 0) <= 0 && fireAt(r, player, dist, want >= 0.8)) {
+					r.aim = 0;
+					r.aimNeed = 0;
+					r.aimCool = 3 + Math.random() * 0.4;
+					if (spot && playerGun) r.peekHold = 0.7;
+				}
+			} else if (!r.holdAim) r.aim = 0;
+			if ((r.aimCool ?? 0) > 0) r.aimCool -= dt;
+			const mouth = raiderMouth(r.pos.x, r.pos.z);
+			if (mouth) {
+				tx = mouth.x; tz = mouth.z;
+				const md = Math.hypot(tx - r.pos.x, tz - r.pos.z);
+				want = md > 1.15 ? Math.max(want, SPD_WALK) : 0;
+				if (md < 1.3) want = 0;
+			}
+			if (dist > 48 || (player.inCar && dist > 12 && !gun)) {
+				beginSearch(r);
+				r.aim = 0;
+				r.holdAim = false;
+				want = 0;
+			}
+		}
+		const upper = r.anim.ones && r.anim.ones.find((o) => o.active && o.upper);
+		const upperName = upper ? (upper.a.getClip().name || '') : '';
+		const upperShot = /Shoot/i.test(upperName);
+		const upperAxe = /Axe/i.test(upperName);
+		if (r.anim.busy() && !upper && !healing) want = 0;
+		const looking = r.alert === 1 && !sees && !r.back && r.lookT != null;
+		const sideBy = beside(r, tx, tz);
+		if (sideBy.close && !looking) {
+			tx = sideBy.x; tz = sideBy.z;
+			if (want < SPD_WALK) want = SPD_WALK;
+		}
+		if (want > 0.15) {
+			const side = skirt(r.pos.x, r.pos.z, tx, tz);
+			if (side) {
+				const lost = r.skirtX == null || (r.skirtT ?? 0) <= 0 || blockingCol(r.pos.x, r.pos.z, r.skirtX, r.skirtZ);
+				if (lost) { r.skirtX = side.x; r.skirtZ = side.z; r.skirtT = 1.8; }
+				r.skirtT -= dt;
+				tx = r.skirtX; tz = r.skirtZ;
+			} else r.skirtT = 0;
+		}
+		const prevFace = r.face ?? r.heading;
+		const ox = r.pos.x, oz = r.pos.z;
+		const goalD = Math.hypot(tx - r.pos.x, tz - r.pos.z);
+		if (want > 0 && goalD < 1.45) want *= Math.max(0, (goalD - 0.2) / 1.25);
+		const cruise = r.cruise || 0;
+		const rate = (want > cruise ? 6.4 : want < 0.05 ? 14 : 8.2) * dt;
+		r.cruise = cruise + Math.max(-rate, Math.min(rate, want - cruise));
+		if (r.cruise < 0.05) r.cruise = 0;
+		const desired = Math.atan2(tx - r.pos.x, tz - r.pos.z);
+		const goalNearPlayer = Math.hypot(tx - player.pos.x, tz - player.pos.z) < 2.5;
+		const follow = sees && goalNearPlayer && r.cruise > 0.25 && navLineBlocked("raider", r.pos.x, r.pos.z, tx, tz);
+		const steppedR = agentSteer.step(r, {
+			kind: "raider", heading: desired, wishSpeed: r.cruise, dt, radius: .35, footOffset: 0,
+			pressing: r.cruise > .2, followFlow: follow,
+		});
+		const travelR = agentSteer.commit(r, "raider", ox, oz, dt, r.cruise > .2, .35);
+		pushOffTrunks(r.pos, 0.35);
+		shoveAllies(r);
+		const movedR = Math.hypot(r.pos.x - ox, r.pos.z - oz);
+		if (!sees && r.alert === 1 && want > 0.35 && movedR < 0.012) {
+			r.stall = (r.stall || 0) + dt;
+			if (r.stall > 0.45) {
+				r.stall = 0;
+				r.cruise = 0;
+				if (!r.back) { r.back = true; r.lookT = null; r.sweeping = false; }
+				else calmYellow(r);
+			}
+		} else if (sees && r.cruise > 0.45 && movedR < 0.012) {
+			r.stall = (r.stall || 0) + dt;
+			if (r.stall > 0.3) {
+				r.stall = 0;
+				r.cruise = SPD_WALK;
+				const nx = -(tz - oz), nz = tx - ox;
+				const n = Math.hypot(nx, nz) || 1;
+				r.skirtX = r.pos.x + (nx / n) * 2.4;
+				r.skirtZ = r.pos.z + (nz / n) * 2.4;
+				r.skirtT = 0.7;
+			}
+		} else r.stall = 0;
+		const stuckR = navRedStuck(r, "raider", r.pos.x, r.pos.z, dt, movedR, follow && r.cruise > 1);
+		if (stuckR === "giveup") {
+			r.navCool = 6;
+			r.state = "patrol";
+			r.timer = 4;
+			r.aim = 0;
+		}
+		settleAgentY(r.pos, dt, 0, 0, false);
+		if (r.holdAim) r.aimPose = 0.24;
+		else r.aimPose = Math.max(0, (r.aimPose || 0) - dt);
+		const aiming = gun && !healing && (r.holdAim || (sees && r.aimPose > 0));
+		if (aiming && r.aimAt) r.face = yawStep(prevFace, Math.atan2(r.aimAt.x - r.pos.x, r.aimAt.z - r.pos.z), dt, 8);
+		else if (movedR > 0.07) r.face = yawStep(prevFace, Math.atan2(r.pos.x - ox, r.pos.z - oz), dt, 8);
+		else if (r.cruise > 0.4 && movedR < 0.02) r.face = prevFace;
+		else if (want < 0.15) r.face = yawStep(prevFace, desired, dt, 1.6);
+		else r.face = yawStep(prevFace, desired, dt, 4);
+		r.heading = r.face;
+		const yawVel = angleDiff(prevFace, r.face) / Math.max(dt, 0.001);
+		const bankTo = aiming ? 0 : Math.max(-0.09, Math.min(0.09, -yawVel * 0.008));
+		r.bank += (bankTo - (r.bank || 0)) * Math.min(1, dt * 4);
+		if (r.obj.rotation.order !== 'YXZ') r.obj.rotation.order = 'YXZ';
+		r.obj.rotation.y = r.face;
+		r.obj.rotation.z = r.bank || 0;
+		const movedSpd = dt > 1e-4 ? movedR / dt : 0;
+		r.animSpd = (r.animSpd || 0) + (movedSpd - (r.animSpd || 0)) * (1 - Math.exp(-dt * 5));
+		r.speed += (r.animSpd - r.speed) * Math.min(1, dt * 4);
+		let pose = "Idle", skipFit = false;
+		if (r.anim.busy() && !upper) {
+			dropAimUpper(r.anim);
+			const shot = r.anim.one?.getClip()?.name || "";
+			if (/Shoot/i.test(shot)) pose = "Shoot";
+			else if (/Axe/i.test(shot)) pose = "Axe";
+			else if (/Attack/i.test(shot)) pose = "Attack";
+			else if (/Hit/i.test(shot) || /Death/i.test(shot)) skipFit = true;
+		} else if (healing) {
+			pose = raiderMove(r.anim, r, 0);
+		} else if (aiming && r.anim.acts.Aim) {
+			pose = raiderAim(r.anim, r, r.animSpd, upperShot);
+		} else {
+			pose = raiderMove(r.anim, r, r.animSpd);
+		}
+		if (upperShot) pose = "Shoot";
+		else if (upperAxe) pose = "Axe";
+		r.anim.update(dt);
+		if (r.weaponObj && (r.weapon === "rifle" || r.weapon === "axe") && !skipFit) {
+			const names = r.weapon === "rifle" ? ENEMY_RIFLE_ANIMS : ENEMY_AXE_ANIMS;
+			if (pose !== "Attack" && !(names as readonly string[]).includes(pose)) pose = dominantClip(r.anim, names, "Idle");
+			const liveClip = pose === "Shoot" || pose === "Attack" || (pose === "Axe" && !upperAxe);
+			applyFit(r.obj, r.weaponObj, "enemy", r.weapon, pose, dt, liveClip, upperAxe);
+		}
+		if (storm && offCamera(r) && dist > 14) {
+			r.stormHide = true;
+			r.obj.visible = false;
+			hideLaser(r);
+		} else if (aiming || upperShot) paintLaser(r);
+		else hideLaser(r);
+		r.stepD += movedR;
+		if (r.stepD > .75 && movedR > 0.01) {
+			r.stepD = 0;
+			stamp(r.pos.x, r.pos.z, .3, .9);
+			if (travelR.actual > 2.2 && snowThick(r.pos.x, r.pos.z) > .14) tossClumps(r.pos.x, r.pos.z, r.heading, 1, .7, Math.random() < .5 ? 1 : -1);
+			G.tracks.add(r.pos.x, r.pos.z, r.heading, 0, .3, .42, .5);
+		}
+		if (R() < dt * .3) breath(r.pos.x + Math.sin(r.heading) * .25, r.pos.y + 1.65, r.pos.z + Math.cos(r.heading) * .25, r.heading);
+	}
+}
+
+
+export type Weapon = 'rifle' | 'axe' | 'club' | 'none';
+export type AType = 'rabbit' | 'deer' | 'boar' | 'wolf' | 'bear';
+export type Raider = any;
+export type Animal = any;

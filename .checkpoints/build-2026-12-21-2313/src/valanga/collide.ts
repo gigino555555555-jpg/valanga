@@ -374,3 +374,44 @@ export function blocked(ax: number, az: number, bx: number, bz: number) {
   }
   return false;
 }
+const blockSeen = new Set<Poly>();
+/** first wall, rock, tree or scene prop the segment actually crosses. Null when the way is open. */
+export function blockingCol(ax: number, az: number, bx: number, bz: number): Col | null {
+  const len = Math.hypot(bx - ax, bz - az);
+  if (len < 0.25) return null;
+  const steps = Math.max(1, Math.ceil(len / 0.55));
+  let best: Col | null = null;
+  let bestD = 1e9;
+  blockSeen.clear();
+  for (let s = 1; s <= steps; s++) {
+    const t = s / steps;
+    const x = ax + (bx - ax) * t, z = az + (bz - az) * t;
+    query(x, z, 1.35, tmp);
+    for (const c of tmp) {
+      let hit = false;
+      if (c.kind === 'b') hit = segHitsAabb(ax, az, bx, bz, c.minX, c.maxX, c.minZ, c.maxZ);
+      else if (c.kind === 'c') hit = c.r >= 0.4 && Math.hypot(x - c.x, z - c.z) < c.r + 0.2;
+      else if (!blockSeen.has(c)) {
+        blockSeen.add(c);
+        hit = polyBlocksSegment(c, ax, az, bx, bz);
+      }
+      if (!hit) continue;
+      const d = t * len;
+      if (d < bestD) { bestD = d; best = c; }
+    }
+  }
+  return best;
+}
+function segHitsAabb(ax: number, az: number, bx: number, bz: number, minX: number, maxX: number, minZ: number, maxZ: number) {
+  let t0 = 0, t1 = 1;
+  const dx = bx - ax, dz = bz - az;
+  const p = [-dx, dx, -dz, dz];
+  const q = [ax - minX, maxX - ax, az - minZ, maxZ - az];
+  for (let i = 0; i < 4; i++) {
+    if (Math.abs(p[i]) < 1e-8) { if (q[i] < 0) return false; continue; }
+    const t = q[i] / p[i];
+    if (p[i] < 0) { if (t > t1) return false; if (t > t0) t0 = t; }
+    else { if (t < t0) return false; if (t < t1) t1 = t; }
+  }
+  return t0 <= t1 && t1 >= 0 && t0 <= 1;
+}

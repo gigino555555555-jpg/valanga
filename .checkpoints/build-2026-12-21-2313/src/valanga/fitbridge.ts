@@ -4,17 +4,113 @@ import * as THREE from 'three';
 import { G } from './state';
 import { P, enterCar } from './player';
 import { findBone, boneFromHero, boneToHero, type Anim } from './models';
-import { ARM_BONES, RIFLE_BONES, TORSO_BONES, type RifleGrip } from './leveldata';
+import { ARM_BONES, RIFLE_BONES, TORSO_BONES, type RifleGrip, type SwingClip } from './leveldata';
 import {
   applyFit, armFrozen, armSides, boneSide, captureBase, clipNames, copyGrip, dominantClip, dropGrip,
   enemyAnim, enemyModel, enemyRoot, enemyWeapon, gearTool, gearWho, gripAt, hideEnemy,
-  putGrip, putGripAt, saveGear, showEnemy, useGear, type ArmSide, type FitTool, type FitWho,
+  putGrip, putGripAt, saveGear, showEnemy, useGear, applySwingPose, readColpoSwing, writeSwing, type ArmSide, type FitTool, type FitWho,
 } from './gear';
 
 let editing = false;
 let preview = false;
 let paused = true;
 let clip = '';
+let colpoGait: 'Idle' | 'Walk' | 'Jog' | 'Sprint' = 'Walk';
+let colpoClock = 0;
+const COLPO_BONES = [...ARM_BONES, ...TORSO_BONES];
+export function colpoTime() { return colpoClock; }
+export function colpoDur() { return readColpoSwing().dur || 2; }
+export function colpoKeyTimes() { return readColpoSwing().keys.map((k) => k.t); }
+function clampClock() {
+  colpoClock = Math.min(colpoDur(), Math.max(0, colpoClock));
+}
+function paintAuthored() {
+  const model = fitModel();
+  if (model) applySwingPose(model, colpoClock);
+  const weapon = fitWeapon();
+  if (weapon) weapon.visible = true;
+}
+export function setColpoTime(t: number) {
+  colpoClock = t;
+  clampClock();
+  paused = true;
+  const anim = fitAnim();
+  if (!anim || clip !== 'Colpo2') return;
+  const leg = colpoLeg(anim);
+  if (!leg) return;
+  leg.act.paused = true;
+  anim.phaseRate = 0;
+  anim.update(0);
+  paintAuthored();
+}
+export function setColpoDur(sec: number) {
+  const s = readColpoSwing();
+  const next = Math.min(5, Math.max(1, Math.round(sec * 10) / 10));
+  const scale = s.dur > 0 ? next / s.dur : 1;
+  s.dur = next;
+  for (const k of s.keys) k.t = Math.round(Math.min(next, Math.max(0, k.t * scale)) * 20) / 20;
+  writeSwing(s);
+  clampClock();
+  if (clip === 'Colpo2') setColpoTime(colpoClock);
+}
+function keyAt(s: SwingClip, t: number) {
+  const stamp = Math.round(Math.min(s.dur, Math.max(0, t)) * 20) / 20;
+  let key = s.keys.find((k) => Math.abs(k.t - stamp) < 0.03);
+  if (!key) {
+    if (s.keys.length >= 32) return null;
+    key = { t: stamp, arms: {} };
+    s.keys.push(key);
+    s.keys.sort((a, b) => a.t - b.t);
+  }
+  return key;
+}
+function keyColpoBone(name: string, p: number[], q: number[]) {
+  if (!(COLPO_BONES as readonly string[]).includes(name)) return;
+  const s = readColpoSwing();
+  const key = keyAt(s, colpoClock);
+  if (!key) return;
+  const r = (n: number) => Math.round(n * 10000) / 10000;
+  key.arms[name] = { p: p.map(r), q: q.map(r) };
+  writeSwing(s);
+}
+export function markColpoFrame() {
+  const model = fitModel();
+  if (!model || clip !== 'Colpo2') return false;
+  const s = readColpoSwing();
+  const key = keyAt(s, colpoClock);
+  if (!key) return false;
+  const r = (n: number) => Math.round(n * 10000) / 10000;
+  for (const n of COLPO_BONES) {
+    const b = findBone(model, n);
+    if (!b) continue;
+    let p = [b.position.x, b.position.y, b.position.z];
+    let qq = [b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w];
+    if (gearWho() === 'enemy') {
+      const back = boneToHero(n, p, qq);
+      if (!back) continue;
+      p = back.p; qq = back.q;
+    }
+    key.arms[n] = { p: p.map(r), q: qq.map(r) };
+  }
+  writeSwing(s);
+  return true;
+}
+export function deleteColpoFrame() {
+  const s = readColpoSwing();
+  const t = colpoClock;
+  const next = s.keys.filter((k) => Math.abs(k.t - t) >= 0.03);
+  if (next.length === s.keys.length) return false;
+  s.keys = next;
+  writeSwing(s);
+  if (clip === 'Colpo2') setColpoTime(colpoClock);
+  return true;
+}
+export function colpoGaitName() { return colpoGait; }
+export function setColpoGait(name: string) {
+  if (name !== 'Idle' && name !== 'Walk' && name !== 'Jog' && name !== 'Sprint') return;
+  colpoGait = name;
+  if (clip === 'Colpo2') showRifleClip('Colpo2', paused);
+}
 
 function asObj(v: unknown): THREE.Object3D | null {
   return v instanceof THREE.Object3D ? v : null;
@@ -149,6 +245,10 @@ export function rememberArmBone(obj: THREE.Object3D) {
   if (gearWho() === 'enemy') {
     const back = boneToHero(obj.name, p, qq);
     if (back) { p = back.p; qq = back.q; }
+  }
+  if (clip === 'Colpo2') {
+    keyColpoBone(obj.name, p, qq);
+    return;
   }
   g.arms = g.arms ?? {};
   g.arms[obj.name] = {
@@ -367,6 +467,7 @@ export function showRifleClip(name: string, hold: boolean) {
   const anim = fitAnim();
   if (!anim) return false;
   if (name === 'AimWalk') return showAimWalk(anim, hold);
+  if (name === 'Colpo2') return showColpo2(anim, hold);
   if (!anim.acts[name]) return false;
   for (const o of anim.ones) o.active = false;
   const act = anim.acts[name];
@@ -418,6 +519,35 @@ function showAimWalk(anim: Anim, hold: boolean) {
   if (w) w.visible = true;
   return true;
 }
+function colpoLeg(anim: Anim) {
+  const act = anim.acts[colpoGait];
+  if (act) return { key: colpoGait, act };
+  if (anim.acts.Walk) return { key: 'Walk' as const, act: anim.acts.Walk };
+  if (anim.acts.Idle) return { key: 'Idle' as const, act: anim.acts.Idle };
+  return null;
+}
+function paintColpo() {
+  paintAuthored();
+}
+function showColpo2(anim: Anim, hold: boolean) {
+  const leg = colpoLeg(anim);
+  if (!leg) return false;
+  for (const o of anim.ones) o.active = false;
+  const act = leg.act;
+  act.reset();
+  act.setLoop(THREE.LoopRepeat, Infinity);
+  act.clampWhenFinished = false;
+  act.paused = false;
+  act.timeScale = 1;
+  act.enabled = true;
+  anim.blend({ [leg.key]: 1 }, 0.12);
+  for (let i = 0; i < 8; i++) anim.update(0.04);
+  act.paused = hold;
+  applyRifleGrip(gripAt(gearWho(), gearTool(), 'Colpo2'));
+  paintColpo();
+  applyEditorYaw();
+  return true;
+}
 function parkMate(name: string) {
   if (gearTool() !== 'bow' && gearTool() !== 'arrow') return;
   const model = fitModel();
@@ -432,6 +562,28 @@ export function stepRifleEditor(dt: number) {
   if (!editing || !clip) return false;
   const anim = fitAnim();
   if (!anim) return false;
+  if (clip === 'Colpo2') {
+    const leg = colpoLeg(anim);
+    if (!leg) return false;
+    if (paused) return false;
+    const act = leg.act;
+    act.paused = false;
+    const speed = colpoGait === 'Walk' || colpoGait === 'Jog' || colpoGait === 'Sprint';
+    if (speed && anim.sync?.includes(leg.key)) {
+      const cyc = anim.syncCyc?.[leg.key] ?? 1;
+      anim.phaseRate = cyc / Math.max(0.05, act.getClip().duration);
+      act.timeScale = 0;
+    } else {
+      anim.phaseRate = 0;
+      act.timeScale = 1;
+    }
+    const dur = colpoDur();
+    colpoClock += dt;
+    if (colpoClock > dur) colpoClock = colpoClock % dur;
+    anim.update(dt);
+    paintAuthored();
+    return false;
+  }
   if (clip === 'AimWalk') {
     const leg = aimWalkLeg(anim);
     const aim = anim.acts.Aim;

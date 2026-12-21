@@ -1,6 +1,6 @@
 // @ts-nocheck
 import * as THREE from 'three';
-import { G, notify } from './state';
+import { G, notify, STAMINA_MAX } from './state';
 import { heightAt, POI, mapEdge, snowDepth, onRiver, roadAt, waterDepth, waterSurface, liftAt, terrainFaceAt, terrainMesh } from './terrain';
 import { level, defaultPackFit } from './leveldata';
 import { nearAxe } from './worldaxe';
@@ -10,7 +10,7 @@ import { resolve, query, moveCircle } from './collide';
 import { ITEMS, RECIPES, carrySize } from './items';
 import { felled, buildings, setCutaway, treeAssets } from './world';
 import { pickups, removePickup, logs, spawnLog, containers, fires, spawnFire, shelters, spawnShelter, snares, spawnSnare, spawnPickup } from './entities';
-import { animals, damageAnimal, ACFG, raiders, damageRaider, alertRaiders, breath, spawnWolfPack, rollZone, lineClear, executeRaider } from './actors';
+import { animals, damageAnimal, ACFG, raiders, damageRaider, alertRaiders, markGunshot, breath, spawnWolfPack, rollZone, lineClear, executeRaider } from './actors';
 import { faunaSuspended, blizzardLocksWeather } from './blizzard';
 import { bloodDrop } from './blood';
 import { floorAt } from './terrain';
@@ -1753,7 +1753,7 @@ function shoot(target) {
 		const max = "type" in target ? ACFG[target.type].hp : target.maxHp || 90;
 		if (head) {
 			if ("type" in target) damageAnimal(target, max, P.pos, "head");
-			else damageRaider(target, max, "head");
+			else damageRaider(target, max, "head", true);
 			for (let i = 0; i < 14; i++) G.add.emit({
 				x: target.pos.x,
 				y: (target.pos.y || P.pos.y) + 1.55,
@@ -1773,7 +1773,7 @@ function shoot(target) {
 			notify("Colpo alla testa.", "good");
 		} else {
 			if ("type" in target) damageAnimal(target, max * .55, P.pos, "body");
-			else damageRaider(target, max * .55, "body");
+			else damageRaider(target, max * .55, "body", true);
 			shove(target, .45);
 		}
 	}
@@ -1784,7 +1784,7 @@ function shoot(target) {
 			a.timer = 6;
 		}
 	}
-	alertRaiders(P.pos.x, P.pos.z, 55);
+	markGunshot(P.pos.x, P.pos.z);
 }
 const bolts: { obj: THREE.Object3D; v: THREE.Vector3; life: number; stuck: boolean }[] = [];
 const _boltX = new THREE.Vector3();
@@ -1854,7 +1854,6 @@ function looseArrow(target) {
 	for (const a of animals) if (!a.dead && a.pos.distanceTo(P.pos) < 28) {
 		if (a.type === "rabbit" || a.type === "deer") { a.state = "flee"; a.timer = 3; }
 	}
-	alertRaiders(P.pos.x, P.pos.z, 22);
 }
 function stickBolt(b, x, y, z) {
 	b.stuck = true;
@@ -1899,11 +1898,11 @@ function stepBolts(dt) {
 			const max = "type" in hit ? ACFG[hit.type].hp : hit.maxHp || 90;
 			if (head) {
 				if ("type" in hit) damageAnimal(hit, max, P.pos, "head");
-				else damageRaider(hit, max, "head");
+				else damageRaider(hit, max, "head", true);
 				notify("Freccia in testa.", "good");
 			} else {
 				if ("type" in hit) damageAnimal(hit, max * .42, P.pos, "body");
-				else damageRaider(hit, max * .42, "body");
+				else damageRaider(hit, max * .42, "body", true);
 				shove(hit, .28);
 			}
 			G.scene.remove(b.obj);
@@ -2672,7 +2671,7 @@ function survival(dt, sprinting) {
 	st.water = Math.max(0, st.water - dt * .088);
 	const moving = P.speed > .4 && !P.inCar;
 	const climbing = climbMode() === "climb" || climbMode() === "attach" || climbMode() === "mantle" || climbMode() === "ragdoll";
-	if (!climbing && !(P.speed > 3.5) && !(moving && (G.snowEff ?? 0) > .12)) st.stamina = Math.min(100, st.stamina + dt * (st.warmth < 20 ? 6 : 12) * (st.food > 10 ? 1 : .5) * (moving ? .7 : 1.2));
+	if (!climbing && !(P.speed > 3.5) && !(moving && (G.snowEff ?? 0) > .12)) st.stamina = Math.min(STAMINA_MAX, st.stamina + dt * (st.warmth < 20 ? 6 : 12) * (st.food > 10 ? 1 : .5) * (moving ? .7 : 1.2));
 	if (P.bleed > 0) {
 		// an open wound: health runs out and drops mark the snow; a light one slowly closes by itself
 		st.hp -= P.bleed * dt;

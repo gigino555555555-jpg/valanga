@@ -5,6 +5,8 @@ export class Sfx {
   private clips = new Map<string, AudioBuffer>();
   private beds = false;
   private circleAt = 0;
+  private yellowAt = 0;
+  private heyAt = 0;
   private intro: 'off' | 'wait' | 'go' | 'on' | 'done' = 'off';
   private introG: GainNode | null = null;
   private introS: AudioBufferSourceNode | null = null;
@@ -49,7 +51,7 @@ export class Sfx {
       return C.decodeAudioData(await r.arrayBuffer());
     };
     try {
-      const [wind, storm, howl, attack, hit, die, c1, c2, c3, intro] = await Promise.all([
+      const [wind, storm, howl, attack, hit, die, c1, c2, c3, intro, rifle, yellow, hey, axeRun] = await Promise.all([
         grab('/assets/audio/vento.mp3'),
         grab('/assets/audio/bufera.mp3'),
         grab('/assets/audio/ululato.mp3'),
@@ -60,6 +62,10 @@ export class Sfx {
         grab('/assets/audio/accerchiamento2.mp3'),
         grab('/assets/audio/accerchiamento3.mp3'),
         grab('/assets/audio/attraversamento.mp3'),
+        grab('/assets/audio/fucile.mp3'),
+        grab('/assets/audio/giallo.mp3'),
+        grab('/assets/audio/hei.mp3'),
+        grab('/assets/audio/ascia-corsa.mp3'),
       ]);
       this.clips.set('howl', howl);
       this.clips.set('attack', attack);
@@ -69,6 +75,10 @@ export class Sfx {
       this.clips.set('c2', c2);
       this.clips.set('c3', c3);
       this.clips.set('intro', intro);
+      this.clips.set('rifle', rifle);
+      this.clips.set('yellow', yellow);
+      this.clips.set('hey', hey);
+      this.clips.set('axeRun', axeRun);
       const loop = (buf: AudioBuffer, g: GainNode) => {
         const s = C.createBufferSource();
         s.buffer = buf; s.loop = true; s.connect(g); s.start();
@@ -156,7 +166,24 @@ export class Sfx {
   swing() { this.noise(0.18, 1800, 0.12, 'bandpass', false, 1.5); }
   hit() { this.tone(120, 50, 0.12, 0.35, 'square'); this.noise(0.1, 600, 0.25); }
   hurt() { this.tone(260, 120, 0.25, 0.18, 'sawtooth'); }
-  shot() { this.noise(0.9, 800, 1.0, 'lowpass', true, 0.8); this.tone(90, 30, 0.5, 0.7, 'sine'); }
+  shot() {
+    if (this.clips.get('rifle')) { this.playClip('rifle', 0.7); return; }
+    this.noise(0.9, 800, 1.0, 'lowpass', true, 0.8); this.tone(90, 30, 0.5, 0.7, 'sine');
+  }
+  /** cone just turned yellow: the raiders are alerted */
+  alertYellow() {
+    if (!this.ctx || this.t() < this.yellowAt) return;
+    this.yellowAt = this.t() + 0.5;
+    this.playClip('yellow', 0.62);
+  }
+  /** cone just turned red: they have seen the player */
+  spotted() {
+    if (!this.ctx || this.t() < this.heyAt) return;
+    this.heyAt = this.t() + 0.7;
+    this.playClip('hey', 0.7);
+  }
+  /** the axe raider, once, as he closes in */
+  axeRush() { this.playClip('axeRun', 0.66); }
   twang() { this.tone(220, 90, 0.16, 0.22, 'triangle'); this.noise(0.12, 2400, 0.05, 'highpass'); }
   click() { this.tone(900, 600, 0.05, 0.08, 'square'); }
   pick() { this.tone(600, 900, 0.08, 0.08, 'triangle'); }

@@ -1,7 +1,7 @@
 // Shelter volumes. The editor shows a translucent box; the game does not.
 // Walking in can block a blizzard, warm or chill, and optionally pull the camera close.
 import * as THREE from 'three';
-import { G, notify } from './state';
+import { G, notify, STAMINA_MAX } from './state';
 import { level, type ShelterZone } from './leveldata';
 import { clamp } from './util';
 
@@ -154,7 +154,7 @@ export function updateShelters(dt: number, x: number, y: number, z: number): str
     if (t < 0 && s.id.startsWith('shack') && G.nearFire > 0.25) t = 0;
     st.warmth = clamp(st.warmth + t * dt, 0, 100);
   }
-  if (s.stamOn) st.stamina = clamp(st.stamina + (s.stam || 0) * dt, 0, 100);
+  if (s.stamOn) st.stamina = clamp(st.stamina + (s.stam || 0) * dt, 0, STAMINA_MAX);
   if (s.hpOn) {
     st.hp = clamp(st.hp + (s.hp || 0) * dt, 0, 100);
     if (st.hp <= 0 && (s.hp || 0) < 0) return 'Zona riparo';

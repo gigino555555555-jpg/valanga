@@ -1,10 +1,8 @@
-Checkpoint build 2026-12-20 12:13 CET
-Commit: vedi il tag git checkpoint-2026-12-20-1213 su main
-Codice ripristinabile: .checkpoints/build-2026-12-20-1213 (copiare src/ sopra /workspace/src)
-Per tornare a tutta la build: git checkout checkpoint-2026-12-20-1213
-Il tag precedente checkpoint-2026-12-20 resta dov'era (commit f8255a6) e non è stato spostato.
+Checkpoint build 2026-12-21 23:13 CET
+Commit: tag git checkpoint-2026-12-21-2313 su main
+Codice ripristinabile: .checkpoints/build-2026-12-21-2313 (copiare src/ sopra /workspace/src)
+Per tornare a tutta la build: git checkout checkpoint-2026-12-21-2313
+I checkpoint e i tag precedenti sono stati eliminati.
 Include la build attuale:
-- Predone su Raider nuovo.glb, con le clip del player ricalcolate sul suo riposo più Walking e Running del file.
-- Pose di fucile e ascia dei nemici separate da quelle del player. Si può fermare un osso solo.
-- Taglio di alberi, alberi a terra e tronchi: clip Taglio dell'ascia, in avanti, con la posa salvata in editor. I primi fotogrammi restano lenti, poi il colpo accelera.
-La cartella del checkpoint del 18 dicembre è stata tolta. Quel punto resta nel tag e nella history.
+- Attacco ascia dei predoni: la posa Colpo salvata in editor (Salva agganci e Salva il mondo) sta su busto e braccia.
+- Le gambe restano fermo, camminata, corsa o sprint, in base a come si muove il predone.

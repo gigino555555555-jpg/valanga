@@ -1865,8 +1865,8 @@ export function updateRaiders(dt, player) {
 		if (r.weaponObj && (r.weapon === "rifle" || r.weapon === "axe") && !skipFit) {
 			const names = r.weapon === "rifle" ? ENEMY_RIFLE_ANIMS : ENEMY_AXE_ANIMS;
 			if (pose !== "Attack" && !(names as readonly string[]).includes(pose)) pose = dominantClip(r.anim, names, "Idle");
-			const liveClip = pose === "Shoot" || pose === "Axe" || pose === "Attack";
-			applyFit(r.obj, r.weaponObj, "enemy", r.weapon, pose, dt, liveClip);
+			const liveClip = pose === "Shoot" || pose === "Attack" || (pose === "Axe" && !upperAxe);
+			applyFit(r.obj, r.weaponObj, "enemy", r.weapon, pose, dt, liveClip, upperAxe);
 		}
 		if (storm && offCamera(r) && dist > 14) {
 			r.stormHide = true;

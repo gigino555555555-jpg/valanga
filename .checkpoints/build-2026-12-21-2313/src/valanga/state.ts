@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { Grid, Stack } from './items';
 import type { Particles, Tracks, LightPool } from './fx';
 
+export const STAMINA_MAX = 150;
+
 export const G = {
   scene: null as unknown as THREE.Scene,
   camera: null as unknown as THREE.PerspectiveCamera,
@@ -16,7 +18,7 @@ export const G = {
   windDir: new THREE.Vector3(1, 0, 0.4).normalize(),
   windVec: new THREE.Vector3(),
   outsideT: -8,
-  stats: { hp: 72, warmth: 55, stamina: 100, food: 70, water: 65 },
+  stats: { hp: 72, warmth: 55, stamina: STAMINA_MAX, food: 70, water: 65 },
   inv: new Grid(4, 3, 'Inventario'),
   worn: { jacket: null as Stack | null, suit: null as Stack | null, bag: null as Stack | null, backpack: null as Stack | null },
   axeDur: 70,

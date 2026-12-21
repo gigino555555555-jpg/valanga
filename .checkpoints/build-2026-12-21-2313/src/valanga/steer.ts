@@ -19,7 +19,7 @@ const SIDE_HOLD = 1.1;
 const STUCK_T = 0.35;
 const STUCK_M = 0.12;
 const CELL = 8;
-const FAN = [0, 28, -28, 58, -58];
+const FAN = [0, 32, -32, 64, -64, 96, -96];
 const SIDE_LOCK = 0.45;
 const HARD_BLOCK = 0.8;
 const DIR_RATE = 6;
@@ -168,6 +168,79 @@ function overlap(px: number, pz: number, pad: number): { nx: number; nz: number;
     }
     if (!best || pen > best.pen) best = { nx, nz, pen };
   });
+  return best;
+}
+
+function localOf(o: Obb, x: number, z: number) {
+  const dx = x - o.cx, dz = z - o.cz;
+  return { x: dx * o.c + dz * o.s, z: -dx * o.s + dz * o.c };
+}
+function worldOf(o: Obb, lx: number, lz: number) {
+  return { x: o.cx + lx * o.c - lz * o.s, z: o.cz + lx * o.s + lz * o.c };
+}
+function slabT(ax: number, az: number, bx: number, bz: number, minX: number, maxX: number, minZ: number, maxZ: number) {
+  let t0 = 0, t1 = 1;
+  const dx = bx - ax, dz = bz - az;
+  const p = [-dx, dx, -dz, dz];
+  const q = [ax - minX, maxX - ax, az - minZ, maxZ - az];
+  for (let i = 0; i < 4; i++) {
+    if (Math.abs(p[i]) < 1e-8) { if (q[i] < 0) return null; continue; }
+    const t = q[i] / p[i];
+    if (p[i] < 0) { if (t > t1) return null; if (t > t0) t0 = t; }
+    else { if (t < t0) return null; if (t < t1) t1 = t; }
+  }
+  if (t0 > t1 || t1 < 0 || t0 > 1) return null;
+  return Math.max(0, t0);
+}
+/** point just past the near end of the wall, rock or prop that crosses the segment. */
+export function steerAround(ax: number, az: number, gx: number, gz: number): { x: number; z: number } | null {
+  const len = Math.hypot(gx - ax, gz - az);
+  if (len < 1.3) return null;
+  let hit: Obs | null = null;
+  let hitT = 1e9;
+  for (const o of obs) {
+    if (!o.ok()) continue;
+    let t: number | null = null;
+    if (o.t === 'b') {
+      const a = localOf(o, ax, az), b = localOf(o, gx, gz);
+      t = slabT(a.x, a.z, b.x, b.z, -o.hx, o.hx, -o.hz, o.hz);
+    } else if (o.t === 'c') {
+      const dx = gx - ax, dz = gz - az;
+      const fx = ax - o.x, fz = az - o.z;
+      const A = dx * dx + dz * dz, B = 2 * (fx * dx + fz * dz), C = fx * fx + fz * fz - (o.r + 0.3) * (o.r + 0.3);
+      const disc = B * B - 4 * A * C;
+      if (disc >= 0 && A > 1e-6) {
+        const t0 = (-B - Math.sqrt(disc)) / (2 * A);
+        t = t0 >= 0 && t0 <= 1 ? t0 : null;
+      }
+    } else {
+      t = slabT(ax, az, gx, gz, o.poly.minX, o.poly.maxX, o.poly.minZ, o.poly.maxZ);
+    }
+    if (t != null && t < hitT) { hitT = t; hit = o; }
+  }
+  if (!hit || hitT > 0.98) return null;
+  const pad = 1.8;
+  const pts: { x: number; z: number }[] = [];
+  if (hit.t === 'b') {
+    const longX = hit.hx >= hit.hz * 1.35;
+    const longZ = hit.hz >= hit.hx * 1.35;
+    if (!longZ) pts.push(worldOf(hit, hit.hx + pad, 0), worldOf(hit, -(hit.hx + pad), 0));
+    if (!longX) pts.push(worldOf(hit, 0, hit.hz + pad), worldOf(hit, 0, -(hit.hz + pad)));
+  } else if (hit.t === 'c') {
+    const dx = ax - hit.x, dz = az - hit.z, d = Math.hypot(dx, dz) || 1;
+    const nx = dx / d, nz = dz / d, rr = hit.r + pad;
+    pts.push({ x: hit.x + nz * rr, z: hit.z - nx * rr }, { x: hit.x - nz * rr, z: hit.z + nx * rr });
+  } else {
+    const p = hit.poly;
+    const mx = (p.minX + p.maxX) * 0.5, mz = (p.minZ + p.maxZ) * 0.5;
+    pts.push({ x: p.minX - pad, z: mz }, { x: p.maxX + pad, z: mz }, { x: mx, z: p.minZ - pad }, { x: mx, z: p.maxZ + pad });
+  }
+  let best: { x: number; z: number } | null = null;
+  let cost = 1e9;
+  for (const p of pts) {
+    const c = Math.hypot(p.x - ax, p.z - az) + Math.hypot(gx - p.x, gz - p.z);
+    if (c < cost) { cost = c; best = p; }
+  }
   return best;
 }
 
@@ -536,8 +609,15 @@ export class AgentSteeringController {
         nz = pos.z + slide.z * stepLen;
         if (blockedPoint(opt.kind, pos.x, pos.z, nx, nz, pad)) { nx = pos.x; nz = pos.z; }
       }
+      const keptX = nx, keptZ = nz;
       const nav = steerNav(opt.kind, pos.x, pos.z, nx, nz);
-      nx = nav.x; nz = nav.z;
+      // a green cell does not cancel a wall or a prop: the baked footprint wins
+      if (overlap(nav.x, nav.z, pad)) {
+        nx = keptX; nz = keptZ;
+        if (overlap(nx, nz, pad)) { nx = pos.x; nz = pos.z; }
+      } else {
+        nx = nav.x; nz = nav.z;
+      }
       if (rampZone(nx, nz) === 'bank') {
         const esc = rampEscape(nx, nz);
         if (esc) { nx += esc.x; nz += esc.z; }
