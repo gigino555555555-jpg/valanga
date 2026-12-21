@@ -1,8 +1,10 @@
-Checkpoint build 2026-12-21 23:13 CET
-Commit: tag git checkpoint-2026-12-21-2313 su main
-Codice ripristinabile: .checkpoints/build-2026-12-21-2313 (copiare src/ sopra /workspace/src)
-Per tornare a tutta la build: git checkout checkpoint-2026-12-21-2313
-I checkpoint e i tag precedenti sono stati eliminati.
+Checkpoint build 2026-12-22 00:04 CET
+Commit: tag git checkpoint-2026-12-22-0004 su main
+Codice ripristinabile: .checkpoints/build-2026-12-22-0004 (copiare src/ sopra /workspace/src)
+Per tornare a tutta la build: git checkout checkpoint-2026-12-22-0004
+Il checkpoint precedente è stato eliminato.
 Include la build attuale:
-- Attacco ascia dei predoni: la posa Colpo salvata in editor (Salva agganci e Salva il mondo) sta su busto e braccia.
-- Le gambe restano fermo, camminata, corsa o sprint, in base a come si muove il predone.
+- Il fendente procedurale dell'ascia è tolto.
+- Colpo dei predoni è la clip di colpo di ascia.glb, solo dal busto in su.
+- Bacino e gambe restano Idle, Walk, Jog o Sprint.
+- In editor, Nemici -> Ascia -> Colpo mostra le gambe su Idle e il busto sulla clip.

@@ -1392,16 +1392,17 @@ function pickSweep(r) {
 	}
 	pickLook(r);
 }
-/** Colpo is the Axe clip, upper body only. Legs stay on idle, walk, jog or sprint. */
+/** Colpo from colpo di ascia.glb, upper body only. Legs stay on the gait. */
 function swingColpo(r) {
 	if (!r.anim?.acts?.Axe) return false;
-	const playing = r.anim.ones?.some((o) => o.active && /Axe/i.test(o.a?.getClip?.().name || ''));
+	const playing = r.anim.ones?.some((o) => o.active && o.upper && /Axe/i.test(o.a?.getClip?.().name || ''));
 	if (playing) return true;
-	const dur = r.anim.oneShot('Axe', 0.1, 1, false, true) || 1.1;
-	r.axeHit = Math.max(0.12, dur * 0.45);
+	const dur = r.anim.oneShot('Axe', 0.1, 1.15, false, true);
+	const shot = r.anim.ones?.find((o) => o.active && o.upper);
+	if (shot) shot.fout = 0.15;
+	r.axeHit = 0.42 / 1.15;
 	r.axeKind = 'axe';
-	r.cool = dur + 0.45;
-	r.axePh = 0;
+	r.cool = (dur || 2.4 / 1.15) + 0.15;
 	return true;
 }
 export function updateRaiders(dt, player) {
@@ -1860,13 +1861,12 @@ export function updateRaiders(dt, player) {
 			pose = raiderMove(r.anim, r, r.animSpd);
 		}
 		if (upperShot) pose = "Shoot";
-		else if (upperAxe) pose = "Axe";
 		r.anim.update(dt);
 		if (r.weaponObj && (r.weapon === "rifle" || r.weapon === "axe") && !skipFit) {
 			const names = r.weapon === "rifle" ? ENEMY_RIFLE_ANIMS : ENEMY_AXE_ANIMS;
-			if (pose !== "Attack" && !(names as readonly string[]).includes(pose)) pose = dominantClip(r.anim, names, "Idle");
+			if (!upperAxe && pose !== "Attack" && !(names as readonly string[]).includes(pose)) pose = dominantClip(r.anim, names, "Idle");
 			const liveClip = pose === "Shoot" || pose === "Attack" || (pose === "Axe" && !upperAxe);
-			applyFit(r.obj, r.weaponObj, "enemy", r.weapon, pose, dt, liveClip, upperAxe);
+			applyFit(r.obj, r.weaponObj, "enemy", r.weapon, upperAxe ? "Axe" : pose, dt, liveClip, false, upperAxe);
 		}
 		if (storm && offCamera(r) && dist > 14) {
 			r.stormHide = true;

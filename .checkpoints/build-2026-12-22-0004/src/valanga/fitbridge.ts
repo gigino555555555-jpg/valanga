@@ -460,6 +460,61 @@ function poseArms(name: string) {
     b.position.set(px, py, pz);
   }
 }
+function poseHeldArms(name: string) {
+  const [pw, pt] = poseSlot();
+  const g = gripAt(pw, pt, name);
+  const model = fitModel();
+  if (!g.arms || !model) return;
+  for (const bn in g.arms) {
+    if (!armFrozen(g, bn)) continue;
+    const b = findBone(model, bn);
+    const a = g.arms[bn];
+    if (!b) continue;
+    let px = a.p[0] || 0, py = a.p[1] || 0, pz = a.p[2] || 0;
+    let qx = a.q[0] || 0, qy = a.q[1] || 0, qz = a.q[2] || 0, qw = a.q[3] ?? 1;
+    if (pw === 'enemy') {
+      const m = boneFromHero(bn, [px, py, pz], [qx, qy, qz, qw]);
+      px = m.p[0]; py = m.p[1]; pz = m.p[2];
+      qx = m.q[0]; qy = m.q[1]; qz = m.q[2]; qw = m.q[3];
+    }
+    b.quaternion.set(qx, qy, qz, qw);
+    b.position.set(px, py, pz);
+  }
+}
+function enemyColpoOn() {
+  return gearWho() === 'enemy' && gearTool() === 'axe';
+}
+function showEnemyColpo(anim: Anim, hold: boolean) {
+  const idle = anim.acts.Idle;
+  const up = anim.upperAct('Axe');
+  if (!idle || !up) return false;
+  for (const o of anim.ones) o.active = false;
+  idle.reset();
+  idle.setLoop(THREE.LoopRepeat, Infinity);
+  idle.clampWhenFinished = false;
+  idle.paused = false;
+  idle.timeScale = 1;
+  idle.enabled = true;
+  up.reset();
+  up.setLoop(THREE.LoopRepeat, Infinity);
+  up.clampWhenFinished = false;
+  up.paused = false;
+  up.timeScale = 1;
+  up.enabled = true;
+  up.play();
+  up.setEffectiveWeight(0.985 / 0.015);
+  anim.blend({ Idle: 1 }, 0.12);
+  anim.phaseRate = 0;
+  for (let i = 0; i < 8; i++) anim.update(0.04);
+  idle.paused = hold;
+  up.paused = hold;
+  applyRifleGrip(gripAt(gearWho(), gearTool(), 'Axe'));
+  poseHeldArms('Axe');
+  applyEditorYaw();
+  const w = fitWeapon();
+  if (w) w.visible = true;
+  return true;
+}
 export function rifleEditorClip() { return clip; }
 export function showRifleClip(name: string, hold: boolean) {
   paused = hold;
@@ -468,6 +523,7 @@ export function showRifleClip(name: string, hold: boolean) {
   if (!anim) return false;
   if (name === 'AimWalk') return showAimWalk(anim, hold);
   if (name === 'Colpo2') return showColpo2(anim, hold);
+  if (name === 'Axe' && enemyColpoOn()) return showEnemyColpo(anim, hold);
   if (!anim.acts[name]) return false;
   for (const o of anim.ones) o.active = false;
   const act = anim.acts[name];
@@ -582,6 +638,22 @@ export function stepRifleEditor(dt: number) {
     if (colpoClock > dur) colpoClock = colpoClock % dur;
     anim.update(dt);
     paintAuthored();
+    return false;
+  }
+  if (clip === 'Axe' && enemyColpoOn()) {
+    const idle = anim.acts.Idle;
+    const up = anim.upperAct('Axe');
+    if (!idle || !up) return false;
+    const playing = !paused;
+    idle.paused = !playing;
+    up.paused = !playing;
+    anim.phaseRate = 0;
+    if (playing) { idle.timeScale = 1; up.timeScale = 1; }
+    up.setEffectiveWeight(0.985 / 0.015);
+    anim.update(playing ? dt : 0);
+    poseHeldArms('Axe');
+    const w = fitWeapon();
+    if (w) w.visible = true;
     return false;
   }
   if (clip === 'AimWalk') {

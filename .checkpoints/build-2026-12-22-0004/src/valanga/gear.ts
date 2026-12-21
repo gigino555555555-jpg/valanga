@@ -224,7 +224,7 @@ export function dominantClip(anim: Anim | null, names: readonly string[], fallba
   return best;
 }
 /** move the weapon and, when the clip asks for it, hold the upper limbs still */
-export function applyFit(model: THREE.Object3D, weapon: THREE.Object3D, w: FitWho, t: FitTool, clip: string, dt: number, skipPose = false, holdUpper = false) {
+export function applyFit(model: THREE.Object3D, weapon: THREE.Object3D, w: FitWho, t: FitTool, clip: string, dt: number, skipPose = false, holdUpper = false, freezeOnly = false) {
   const g = gripAt(w, t, clip);
   const bone = findBone(model, (RIFLE_BONES as readonly string[]).includes(g.bone) ? g.bone : 'RightHand');
   if (bone && weapon.parent !== bone) bone.add(weapon);
@@ -239,7 +239,8 @@ export function applyFit(model: THREE.Object3D, weapon: THREE.Object3D, w: FitWh
   for (const bn in g.arms) {
     const torso = (TORSO_BONES as readonly string[]).includes(bn);
     const upper = /Spine|Chest|Neck|Head|Shoulder|Arm|Hand|Thumb|Index|Middle|Ring|Little/.test(bn);
-    if (!torso && !armFrozen(g, bn) && !(holdUpper && upper)) continue;
+    if (freezeOnly) { if (!armFrozen(g, bn)) continue; }
+    else if (!torso && !armFrozen(g, bn) && !(holdUpper && upper)) continue;
     const b = findBone(model, bn);
     const a = g.arms[bn];
     if (!b) continue;
