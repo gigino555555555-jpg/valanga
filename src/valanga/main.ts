@@ -281,7 +281,6 @@ async function boot() {
   const camTarget = new THREE.Vector3().copy(P.pos);
   setCamTargetRef(camTarget);
   const lookAhead = new THREE.Vector2();
-  let aimDirX = 0, aimDirZ = 0;
   const ray = new THREE.Raycaster(), plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), ndc = new THREE.Vector2();
   const resize = () => {
     const w = host.clientWidth, h = host.clientHeight;
@@ -311,18 +310,17 @@ async function boot() {
     if (dbg.on) sharedUniforms.uPlayerP.value.set(0, -9999, 0); // nothing turns see-through while editing
     if (!dbg.on) uiKeys();
     const playing = started && G.mode !== 'title' && !dbg.on;
+    let pointerOn = false;
     if (inp.mouse.has && playing && !G.uiOpen) {
       const el = document.elementFromPoint(inp.mouse.x, inp.mouse.y);
       const onCanvas = !el || el === renderer.domElement || renderer.domElement.contains(el);
       if (onCanvas) {
         const r = renderer.domElement.getBoundingClientRect();
         ndc.set(((inp.mouse.x - r.left) / r.width) * 2 - 1, -((inp.mouse.y - r.top) / r.height) * 2 + 1);
+        pointerOn = true;
         ray.setFromCamera(ndc, camera);
         plane.constant = -(P.pos.y + 1.1);
-        if (ray.ray.intersectPlane(plane, P.aim)) {
-          P.aim.x -= lookAhead.x;
-          P.aim.z -= lookAhead.y;
-        }
+        ray.ray.intersectPlane(plane, P.aim);
       }
     }
     if (!playing && renderer.domElement) renderer.domElement.style.cursor = '';
@@ -368,16 +366,19 @@ async function boot() {
     const aimCam = started && !dbg.on && !mapOn && !indoors && G.uiOpen !== 'inv' && G.uiOpen !== 'craft' && G.uiOpen !== 'pause' && !P.inCar && inp.mouse.right && (G.held === 'rifle' || G.held === 'bow' || G.held === 'axe');
     let wantX = 0, wantZ = 0;
     if (aimCam) {
-      const adx = P.aim.x - P.pos.x, adz = P.aim.z - P.pos.z, ad = Math.hypot(adx, adz);
-      if (ad >= 1.2) { aimDirX = adx / ad; aimDirZ = adz / ad; }
-      const ndcLen = Math.hypot(ndc.x, ndc.y);
-      const u = Math.min(1, Math.max(0, (ndcLen - 0.08) / 0.54));
-      const screenK = u * u * (3 - 2 * u);
-      const reach = (G.held === 'axe' ? 1.8 : 4.5) * screenK;
-      wantX = aimDirX * reach;
-      wantZ = aimDirZ * reach;
+      const len = Math.hypot(ndc.x, ndc.y);
+      if (len >= 0.12) {
+        const sy = Math.sin(yaw), cy = Math.cos(yaw);
+        const rx = cy, rz = -sy;
+        const fx = -sy, fz = -cy;
+        const dx = rx * ndc.x + fx * ndc.y, dz = rz * ndc.x + fz * ndc.y;
+        const dl = Math.hypot(dx, dz) || 1;
+        const reach = (G.held === 'axe' ? 3 : 7.5) * Math.min(1, len / 0.85);
+        wantX = dx / dl * reach;
+        wantZ = dz / dl * reach;
+      }
     }
-    const lookK = 1 - Math.exp(-(aimCam ? 5.5 : 7) * rdt);
+    const lookK = 1 - Math.exp(-(aimCam ? 5.5 : 6.5) * rdt);
     lookAhead.x += (wantX - lookAhead.x) * lookK;
     lookAhead.y += (wantZ - lookAhead.y) * lookK;
     const lx = lookAhead.x, lz = lookAhead.y;
@@ -392,6 +393,11 @@ async function boot() {
     updateBars(playing ? rdt : 0);
     updateEditor(rdt);
     camera.updateMatrixWorld();
+    if (pointerOn) {
+      ray.setFromCamera(ndc, camera);
+      plane.constant = -(P.pos.y + 1.1);
+      ray.ray.intersectPlane(plane, P.aim);
+    }
     updateTreeLod(camera);
     syncAxe(dbg.on);
     if (playing) updateObjectiveHighlights(rdt, camera, P.pos);
