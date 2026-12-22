@@ -178,7 +178,7 @@ function locomotion(s, fat) {
 		walk.setLoop(THREE.LoopRepeat, Infinity);
 		walk.paused = false;
 		walk.enabled = true;
-		walk.timeScale = (dot < -0.15 ? -1 : 1) * (s / 1.55);
+		walk.timeScale = (dot < -0.15 ? -1 : 1) * (s / 1.35);
 		a.phaseRate = 0;
 		a.blend({ Walk: 1 }, .16);
 		const up = a.upperAct("Aim");
@@ -2111,7 +2111,7 @@ export function updatePlayer(dt) {
 		}
 		if (aiming) {
 			sprint = false;
-			target = Math.min(target, 1.55 * carryK * deepK * tired * wadeK);
+			target = Math.min(target, 1.35 * carryK * deepK * tired * wadeK);
 		}
 		const ix = Math.hypot(mv.x, mv.y) > .1 ? mv.x : P.inX, iy = Math.hypot(mv.x, mv.y) > .1 ? mv.y : P.inY;
 		camAxes();
@@ -2119,8 +2119,19 @@ export function updatePlayer(dt) {
 		const dx = screenR.x * ix + screenF.x * iy, dz = screenR.z * ix + screenF.z * iy;
 		const prevH = P.heading;
 		if (aiming) {
-			const face = angleDiff(P.heading, P.aimYaw);
-			P.heading += face * (1 - Math.exp(-dt * 5));
+			let faceTo = P.aimYaw;
+			const armed = G.held === "rifle" || G.held === "bow" || G.held === "axe";
+			if (armed && Math.hypot(dx, dz) > .05 && P.lock <= .05 && !uiBlock) {
+				const ml = Math.hypot(dx, dz);
+				const mx = dx / ml, mz = dz / ml;
+				const ax = Math.sin(P.aimYaw), az = Math.cos(P.aimYaw);
+				const dot = mx * ax + mz * az;
+				const want = dot < -0.15 ? Math.atan2(-mx, -mz) : Math.atan2(mx, mz);
+				const off = THREE.MathUtils.clamp(angleDiff(P.aimYaw, want), -78 * Math.PI / 180, 78 * Math.PI / 180);
+				faceTo = P.aimYaw + off;
+			}
+			const face = angleDiff(P.heading, faceTo);
+			P.heading += face * (1 - Math.exp(-dt * 8));
 			P.turnV *= Math.exp(-dt * 10);
 		} else if (Math.hypot(mv.x, mv.y) > .1 && P.lock <= .05 && !uiBlock) {
 			const diff = angleDiff(P.heading, Math.atan2(dx, dz));
@@ -2665,24 +2676,19 @@ function bodyLayer(dt) {
 	rotBone(b.Spine, _ax, (P.roll + sway) * .4);
 	rotBone(b.Chest, _ax, P.roll * .3 - sway * .3);
 	const armedAim = P.aiming && (G.held === "rifle" || G.held === "bow" || G.held === "axe");
-	const fwdDot = armedAim ? (P.aimDot ?? 1) : 1;
-	const side = armedAim ? THREE.MathUtils.clamp(P.aimSide || 0, -1, 1) : 0;
-	const cap = (Math.abs(fwdDot) < 0.35 ? 42 : 25) * Math.PI / 180;
-	const denom = Math.abs(fwdDot) < 0.35 ? 1 : 0.707;
-	let hipT = armedAim && s >= .12 ? Math.sign(side) * Math.min(1, Math.abs(side) / denom) * cap : 0;
-	if (fwdDot < -0.15) hipT = -hipT;
-	P.hipYaw = (P.hipYaw || 0) + (hipT - (P.hipYaw || 0)) * Math.min(1, dt * 8);
-	_ax.set(0, 1, 0);
-	rotBone(b.Hips, _ax, P.hipYaw);
-	rotBone(b.Spine, _ax, -P.hipYaw * .34);
-	rotBone(b.Chest, _ax, -P.hipYaw * .33);
-	rotBone(b.UpperChest, _ax, -P.hipYaw * .33);
 	const LIM = 50 * Math.PI / 180;
-	const torsoT = P.aiming ? THREE.MathUtils.clamp(angleDiff(h, P.aimYaw), -LIM, LIM) : 0;
+	const torsoT = !armedAim && P.aiming ? THREE.MathUtils.clamp(angleDiff(h, P.aimYaw), -LIM, LIM) : 0;
 	P.torsoYaw += (torsoT - P.torsoYaw) * Math.min(1, dt * 12);
 	_ax.set(0, 1, 0);
-	rotBone(b.Chest, _ax, P.torsoYaw * .45);
-	rotBone(b.UpperChest, _ax, P.torsoYaw * .55);
+	if (armedAim) {
+		const delta = angleDiff(h, P.aimYaw);
+		rotBone(b.Spine, _ax, delta * .35);
+		rotBone(b.Chest, _ax, delta * .35);
+		rotBone(b.UpperChest, _ax, delta * .30);
+	} else {
+		rotBone(b.Chest, _ax, P.torsoYaw * .45);
+		rotBone(b.UpperChest, _ax, P.torsoYaw * .55);
+	}
 	if (P.model) {
 		const face = G.held === "bow" && P.aiming ? (P.speed > .2 ? "AimWalk" : "Aim") : "";
 		P.model.rotation.y = face ? bowFaceYaw(face) : 0;
