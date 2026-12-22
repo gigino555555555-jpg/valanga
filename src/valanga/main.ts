@@ -280,6 +280,8 @@ async function boot() {
   }, { passive: false });
   const camTarget = new THREE.Vector3().copy(P.pos);
   setCamTargetRef(camTarget);
+  const lookAhead = new THREE.Vector2();
+  let aimDirX = 0, aimDirZ = 0;
   const ray = new THREE.Raycaster(), plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), ndc = new THREE.Vector2();
   const resize = () => {
     const w = host.clientWidth, h = host.clientHeight;
@@ -317,7 +319,10 @@ async function boot() {
         ndc.set(((inp.mouse.x - r.left) / r.width) * 2 - 1, -((inp.mouse.y - r.top) / r.height) * 2 + 1);
         ray.setFromCamera(ndc, camera);
         plane.constant = -(P.pos.y + 1.1);
-        ray.ray.intersectPlane(plane, P.aim);
+        if (ray.ray.intersectPlane(plane, P.aim)) {
+          P.aim.x -= lookAhead.x;
+          P.aim.z -= lookAhead.y;
+        }
       }
     }
     if (!playing && renderer.domElement) renderer.domElement.style.cursor = '';
@@ -358,9 +363,27 @@ async function boot() {
     const pitch = THREE.MathUtils.degToRad(started && !dbg.on ? shot.pitch : (P.inCar ? 52 : 56));
     const yaw = started && !dbg.on ? THREE.MathUtils.degToRad(shot.yaw) : Math.PI / 4;
     const D = zoom;
-    camera.position.set(camTarget.x + Math.cos(pitch) * D * Math.sin(yaw), camTarget.y + Math.sin(pitch) * D, camTarget.z + Math.cos(pitch) * D * Math.cos(yaw));
+    const mapOn = !!document.querySelector('.bigmap.on');
+    const indoors = buildingZoom || shelterZoomNow();
+    const aimCam = started && !dbg.on && !mapOn && !indoors && G.uiOpen !== 'inv' && G.uiOpen !== 'craft' && G.uiOpen !== 'pause' && !P.inCar && inp.mouse.right && (G.held === 'rifle' || G.held === 'bow' || G.held === 'axe');
+    let wantX = 0, wantZ = 0;
+    if (aimCam) {
+      const adx = P.aim.x - P.pos.x, adz = P.aim.z - P.pos.z, ad = Math.hypot(adx, adz);
+      if (ad >= 1.2) { aimDirX = adx / ad; aimDirZ = adz / ad; }
+      const ndcLen = Math.hypot(ndc.x, ndc.y);
+      const u = Math.min(1, Math.max(0, (ndcLen - 0.08) / 0.54));
+      const screenK = u * u * (3 - 2 * u);
+      const reach = (G.held === 'axe' ? 1.8 : 4.5) * screenK;
+      wantX = aimDirX * reach;
+      wantZ = aimDirZ * reach;
+    }
+    const lookK = 1 - Math.exp(-(aimCam ? 5.5 : 7) * rdt);
+    lookAhead.x += (wantX - lookAhead.x) * lookK;
+    lookAhead.y += (wantZ - lookAhead.y) * lookK;
+    const lx = lookAhead.x, lz = lookAhead.y;
+    camera.position.set(camTarget.x + lx + Math.cos(pitch) * D * Math.sin(yaw), camTarget.y + Math.sin(pitch) * D, camTarget.z + lz + Math.cos(pitch) * D * Math.cos(yaw));
     if (G.shake > 0) { G.shake = Math.max(0, G.shake - rdt); camera.position.x += (Math.random() - 0.5) * G.shake * 0.6; camera.position.y += (Math.random() - 0.5) * G.shake * 0.6; }
-    camera.lookAt(camTarget);
+    camera.lookAt(camTarget.x + lx, camTarget.y, camTarget.z + lz);
     if (G.wet > 0.04) {
       const m = 0.016 * G.wet * (G.stats.warmth < 22 ? 1.7 : 1);
       camera.position.x += Math.sin(G.t * 19) * m;
