@@ -172,22 +172,15 @@ function locomotion(s, fat) {
 			return;
 		}
 		const dot = P.aimDot ?? 1;
-		const strafe = Math.abs(dot) <= 0.45;
 		const walk = a.acts.Walk;
 		walk.aimDrive = true;
 		walk.clampWhenFinished = false;
 		walk.setLoop(THREE.LoopRepeat, Infinity);
 		walk.paused = false;
 		walk.enabled = true;
+		walk.timeScale = (dot < -0.15 ? -1 : 1) * (s / 1.55);
 		a.phaseRate = 0;
-		if (strafe) {
-			walk.timeScale = 0;
-			walk.time = 0;
-			a.blend({ Aim: 0.8, Walk: 0.2 }, .16);
-		} else {
-			walk.timeScale = dot < -0.45 ? -1 : 1;
-			a.blend({ Walk: 1 }, .16);
-		}
+		a.blend({ Walk: 1 }, .16);
 		const up = a.upperAct("Aim");
 		if (up) {
 			up.setLoop(THREE.LoopRepeat, Infinity);
@@ -2118,7 +2111,7 @@ export function updatePlayer(dt) {
 		}
 		if (aiming) {
 			sprint = false;
-			target = Math.min(target, 1.15 * carryK * deepK * tired * wadeK);
+			target = Math.min(target, 1.55 * carryK * deepK * tired * wadeK);
 		}
 		const ix = Math.hypot(mv.x, mv.y) > .1 ? mv.x : P.inX, iy = Math.hypot(mv.x, mv.y) > .1 ? mv.y : P.inY;
 		camAxes();
@@ -2673,18 +2666,17 @@ function bodyLayer(dt) {
 	rotBone(b.Chest, _ax, P.roll * .3 - sway * .3);
 	const armedAim = P.aiming && (G.held === "rifle" || G.held === "bow" || G.held === "axe");
 	const fwdDot = armedAim ? (P.aimDot ?? 1) : 1;
-	if (armedAim && s >= .12 && Math.abs(fwdDot) <= 0.45) {
-		P.strafePh = ((P.strafePh || 0) + dt * Math.max(1.15, s * 1.4)) % 1;
-		const travel = Math.sign(P.aimSide || 0) || 1;
-		const lead = Math.sin(P.strafePh * Math.PI * 2);
-		const open = 0.5, knee = 0.65;
-		_ax.set(Math.sin(h), 0, Math.cos(h));
-		rotBone(b.LeftUpperLeg, _ax, travel * lead * open);
-		rotBone(b.RightUpperLeg, _ax, -travel * lead * open);
-		_ax.set(Math.cos(h), 0, -Math.sin(h));
-		rotBone(b.LeftLowerLeg, _ax, Math.max(0, travel * lead) * knee);
-		rotBone(b.RightLowerLeg, _ax, Math.max(0, -travel * lead) * knee);
-	}
+	const side = armedAim ? THREE.MathUtils.clamp(P.aimSide || 0, -1, 1) : 0;
+	const cap = (Math.abs(fwdDot) < 0.35 ? 42 : 25) * Math.PI / 180;
+	const denom = Math.abs(fwdDot) < 0.35 ? 1 : 0.707;
+	let hipT = armedAim && s >= .12 ? Math.sign(side) * Math.min(1, Math.abs(side) / denom) * cap : 0;
+	if (fwdDot < -0.15) hipT = -hipT;
+	P.hipYaw = (P.hipYaw || 0) + (hipT - (P.hipYaw || 0)) * Math.min(1, dt * 8);
+	_ax.set(0, 1, 0);
+	rotBone(b.Hips, _ax, P.hipYaw);
+	rotBone(b.Spine, _ax, -P.hipYaw * .34);
+	rotBone(b.Chest, _ax, -P.hipYaw * .33);
+	rotBone(b.UpperChest, _ax, -P.hipYaw * .33);
 	const LIM = 50 * Math.PI / 180;
 	const torsoT = P.aiming ? THREE.MathUtils.clamp(angleDiff(h, P.aimYaw), -LIM, LIM) : 0;
 	P.torsoYaw += (torsoT - P.torsoYaw) * Math.min(1, dt * 12);
