@@ -1,10 +1,11 @@
-Checkpoint build 2026-12-22 00:04 CET
-Commit: tag git checkpoint-2026-12-22-0004 su main
-Codice ripristinabile: .checkpoints/build-2026-12-22-0004 (copiare src/ sopra /workspace/src)
-Per tornare a tutta la build: git checkout checkpoint-2026-12-22-0004
+Checkpoint build 2026-12-22 14:59 CET
+Commit: tag git checkpoint-2026-12-22-1459 su main
+Codice ripristinabile: .checkpoints/build-2026-12-22-1459 (copiare src/ sopra /workspace/src)
+Per tornare a tutta la build: git checkout checkpoint-2026-12-22-1459
 Il checkpoint precedente è stato eliminato.
 Include la build attuale:
-- Il fendente procedurale dell'ascia è tolto.
-- Colpo dei predoni è la clip di colpo di ascia.glb, solo dal busto in su.
-- Bacino e gambe restano Idle, Walk, Jog o Sprint.
-- In editor, Nemici -> Ascia -> Colpo mostra le gambe su Idle e il busto sulla clip.
+- In mira, WASD resta fisso sulla telecamera.
+- Le gambe usano la clip Walk verso la marcia, a 1,35 m/s, senza scivolare.
+- Indietro la stessa clip va al contrario, entro ±78° dalla mira.
+- Dopo le pose di gear.json, busto petto e spalle restano sul mirino.
+- Il fendente procedurale dell'ascia è tolto. Colpo dei predoni è la clip, solo dal busto in su.
