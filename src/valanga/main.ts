@@ -281,6 +281,7 @@ async function boot() {
   const camTarget = new THREE.Vector3().copy(P.pos);
   setCamTargetRef(camTarget);
   const lookAhead = new THREE.Vector2();
+  const smoothedNdc = new THREE.Vector2();
   const ray = new THREE.Raycaster(), plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), ndc = new THREE.Vector2();
   const resize = () => {
     const w = host.clientWidth, h = host.clientHeight;
@@ -364,21 +365,25 @@ async function boot() {
     const mapOn = !!document.querySelector('.bigmap.on');
     const indoors = buildingZoom || shelterZoomNow();
     const aimCam = started && !dbg.on && !mapOn && !indoors && G.uiOpen !== 'inv' && G.uiOpen !== 'craft' && G.uiOpen !== 'pause' && !P.inCar && inp.mouse.right && (G.held === 'rifle' || G.held === 'bow' || G.held === 'axe');
+    const ndcK = 1 - Math.exp(-3.2 * rdt);
+    const ntx = aimCam ? ndc.x : 0, nty = aimCam ? ndc.y : 0;
+    smoothedNdc.x += (ntx - smoothedNdc.x) * ndcK;
+    smoothedNdc.y += (nty - smoothedNdc.y) * ndcK;
     let wantX = 0, wantZ = 0;
     if (aimCam) {
-      const len = Math.hypot(ndc.x, ndc.y);
+      const len = Math.hypot(smoothedNdc.x, smoothedNdc.y);
       if (len >= 0.12) {
         const sy = Math.sin(yaw), cy = Math.cos(yaw);
         const rx = cy, rz = -sy;
         const fx = -sy, fz = -cy;
-        const dx = rx * ndc.x + fx * ndc.y, dz = rz * ndc.x + fz * ndc.y;
+        const dx = rx * smoothedNdc.x + fx * smoothedNdc.y, dz = rz * smoothedNdc.x + fz * smoothedNdc.y;
         const dl = Math.hypot(dx, dz) || 1;
         const reach = (G.held === 'axe' ? 3 : 7.5) * Math.min(1, len / 0.85);
         wantX = dx / dl * reach;
         wantZ = dz / dl * reach;
       }
     }
-    const lookK = 1 - Math.exp(-(aimCam ? 5.5 : 6.5) * rdt);
+    const lookK = 1 - Math.exp(-(aimCam ? 2.6 : 3.4) * rdt);
     lookAhead.x += (wantX - lookAhead.x) * lookK;
     lookAhead.y += (wantZ - lookAhead.y) * lookK;
     const lx = lookAhead.x, lz = lookAhead.y;
