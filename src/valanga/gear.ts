@@ -296,10 +296,9 @@ export function paintPoseLaser(on: boolean, clip: string, who: FitWho, model: TH
   const span = Math.hypot(dx, dy, dz) || 1;
   dx /= span; dy /= span; dz /= span;
   const reach = who === 'enemy' ? Math.min(readLaserFit(clip, 'enemy').len, span) : span;
-  const endX = _guideA.x + dx * reach, endY = _guideA.y + dy * reach, endZ = _guideA.z + dz * reach;
   const pos = aimGuide.geometry.attributes.position as THREE.BufferAttribute;
-  pos.setXYZ(0, _guideA.x, _guideA.y, _guideA.z);
-  pos.setXYZ(1, endX, endY, endZ);
+  pos.setXYZ(0, aimX - dx * reach, aimY - dy * reach, aimZ - dz * reach);
+  pos.setXYZ(1, aimX, aimY, aimZ);
   pos.needsUpdate = true;
   aimGuide.geometry.computeBoundingSphere();
   aimGuide.visible = true;
