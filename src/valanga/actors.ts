@@ -4,7 +4,7 @@ import { G, notify } from './state';
 import { heightAt, POI, PLAY, MAPK, normalAt, snowThick, waterDepth } from './terrain';
 import { navMaskOn, navSpawnRank, navOffCamera, navLineBlocked, navFlowAt, navChase, navMayChase, navShoreDir, navRedStuck, raiderMouth, NAV_FAR } from './nav';
 import { agentSteer, settleAgentY, getWalkableSurfaceY, matchIdleClip, pinIdleFrame, steerAround } from './steer';
-import { applyFit, dominantClip, ENEMY_AXE_ANIMS, ENEMY_RIFLE_ANIMS, gearBook, laserStart } from './gear';
+import { applyFit, dominantClip, ENEMY_AXE_ANIMS, ENEMY_RIFLE_ANIMS, gearBook, laserLength, laserStart } from './gear';
 import { spawnChar, gltfs, clips, Anim, findBone, makeRifleMesh, makeAxeMesh, tuneRaiderAnim } from './models';
 import { blocked, query, moveCircle, blockingCol } from './collide';
 import { bloodDrop, bloodPool } from './blood';
@@ -1081,7 +1081,8 @@ function paintLaser(r) {
 	let dx = a.x - m.x, dy = a.y - m.y, dz = a.z - m.z;
 	const len = Math.hypot(dx, dy, dz) || 1;
 	dx /= len; dy /= len; dz /= len;
-	const reach = Math.min(26, len);
+	const saved = laserLength(laserClipOf(r, (r.shotPose ?? 0) > 0));
+	const reach = Math.min(26, len, saved ?? 26);
 	const hit = clipShot(m.x, m.y, m.z, m.x + dx * reach, m.y + dy * reach, m.z + dz * reach, 0.02, 1);
 	const dist = hit ? Math.max(0.04, hit.t * reach) : reach;
 	const pos = line.geometry.attributes.position;
