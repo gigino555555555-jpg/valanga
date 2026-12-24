@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { G, notify } from './state';
 import { heightAt, waterDepth, floorAt, liftAt, placeGround } from './terrain';
 import { level, EntPlace, EntKind, ENT_DEFAULTS } from './leveldata';
-import { spawnRaider, removeRaider, raiders, Raider, Weapon, defaultRaiderSpots, alertRaiders, spawnAnimal, removeAnimal, animals, Animal, AType, spawnWolfPack } from './actors';
+import { spawnRaider, removeRaider, raiders, Raider, Weapon, defaultRaiderSpots, alertRaiders, spawnAnimal, removeAnimal, animals, Animal, AType, spawnWolfPack, bindRaiderRoute } from './actors';
 import { buildHouse, removeHouse, House } from './houses';
 import { spawnContainer, Container, containers, spawnPickup, removePickup, Pickup, pickups, spawnLog, logs, Log, spawnFire, fires, Fire } from './entities';
 import { LOOTS } from './custom';
@@ -126,7 +126,7 @@ function raiderOpts(o: Record<string, unknown>, weapon?: Weapon) {
 }
 function spawnEnemy(L: Live) {
   const e = L.e;
-  const r = spawnRaider(e.p[0], e.p[2], raiderOpts(e.o));
+  const r = spawnRaider(e.p[0], e.p[2], { ...raiderOpts(e.o), patrol: e.patrol });
   r.heading = e.r; r.obj.rotation.y = e.r; r.tag = e.id;
   L.raider = r;
 }
@@ -412,3 +412,7 @@ export function updateEnts(dt: number, px: number, pz: number, inCar: boolean) {
 }
 export function entsList() { return level.ents; }
 export function liveOf(e: EntPlace) { return live.get(e.id); }
+export function retargetEnemy(e: EntPlace) {
+  const r = live.get(e.id)?.raider;
+  if (r) bindRaiderRoute(r, e.patrol);
+}

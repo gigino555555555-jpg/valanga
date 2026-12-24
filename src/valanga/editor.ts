@@ -25,14 +25,14 @@ import { BUILDING_GROUPS, BUILDING_LIB, attachExplorable, detachExplorable, refr
 import { surfaceY } from './snowlayer';
 import { addCircle, moveCircle, addBox } from './collide';
 import { inp } from './input';
-import { level, adopt, snapshot, readStore, writeStore, PRESET_KEYS, PresetKey, LightPreset, defaultLight, defaultPost, defaultGameCam, PostLook, TreeEdit, TreeAdd, PropEdit, PropAdd, ModelDef, ModelPlace, defaultOpts, EntPlace, EntKind, ENT_KINDS, defaultPackFit, RIFLE_BONES, ARM_BONES, TORSO_BONES, cargoScale, BED_LOGS, BED_CRATES, type VehicleSpawn, type RockWall, type GateWall, type ShelterZone, type CoverZone, type FixtureEdit } from './leveldata';
+import { level, adopt, snapshot, readStore, writeStore, PRESET_KEYS, PresetKey, LightPreset, defaultLight, defaultPost, defaultGameCam, PostLook, TreeEdit, TreeAdd, PropEdit, PropAdd, ModelDef, ModelPlace, defaultOpts, EntPlace, EntKind, ENT_KINDS, PatrolRoute, defaultPackFit, RIFLE_BONES, ARM_BONES, TORSO_BONES, cargoScale, BED_LOGS, BED_CRATES, type VehicleSpawn, type RockWall, type GateWall, type ShelterZone, type CoverZone, type FixtureEdit } from './leveldata';
 import { P, poseIdleForPack, setPackEditing, setPackPreview, touchPack, commitPackFit, movePackBone, applyPackFit, exitCar, seatForVehicleTest, giveItem, setHeld, setRifleEditing, setRiflePreview, showRifleClip, stepRifleEditor, rememberRifleGrip, commitRifleGrips, readRifleGrip, moveRifleBone, resetRifleGrip, rifleEditorClip, setRiflePaused, rememberArmBone, clearArmPose, setArmFreeze, setBoneFreeze, boneFreezeState, armFreezeState, releaseEditorWeapon, riflePreviewOn, poseYawDeg, setPoseYaw } from './player';
 import { fitWeapon, fitAnim, fitModel, useFit, placeEnemy, clearEnemy, copyCurrentPose, pasteCurrentPose, resetAnimPose, setColpoGait, colpoGaitName, setColpoTime, setColpoDur, markColpoFrame, deleteColpoFrame, colpoTime, colpoDur, colpoKeyTimes } from './fitbridge';
 import { clipNames } from './gear';
 import { RIFLE_ANIMS, findBone } from './models';
 import { car, poseVehicle, readVehicle, commitVehicle, resetVehicleSpawn, touchVehicle, ensureBed, resetBed, setTestDrive, isTestDrive, layoutLogs } from './vehicle';
 import { moveAxe, clearAxe } from './worldaxe';
-import { addEnt, removeEnt, rebuildEnt, moveEnt, liveOf, showHelpers, KIND_NAMES, WEAPON_NAMES, SOUNDS, SPAWN_TYPES, ANIMAL_NAMES, objectChoices } from './spawns';
+import { addEnt, removeEnt, rebuildEnt, moveEnt, liveOf, showHelpers, KIND_NAMES, WEAPON_NAMES, SOUNDS, SPAWN_TYPES, ANIMAL_NAMES, objectChoices, retargetEnemy } from './spawns';
 import { HOUSE_KINDS } from './houses';
 import { attachFoliageShadow } from './foliagewind';
 import { WEATHERS } from './env';
@@ -848,6 +848,7 @@ export function initEditor(scene: THREE.Scene, cam: THREE.PerspectiveCamera, can
   onRoadsChanged(() => repaintMinimap());
   onSculptChanged(() => { repaintMinimap(); refreshNavGround(); });
   mountNav(scene);
+  ensurePatrolGfx(scene);
   buildUI();
   window.addEventListener('keydown', onKey, true);
   window.addEventListener('keyup', (e) => keys.delete(e.code));
@@ -879,6 +880,8 @@ export function toggle(force?: boolean) {
   showHelpers(on);
   document.body.classList.toggle('dbg-on', on);
   root.style.display = on ? 'flex' : 'none';
+  if (!on) placingStop = false;
+  syncPatrolGfx();
   setHudEditing(on && mainTab === 'ui');
   tc.getHelper().visible = on && !!sel;
   ring.visible = on && !!sel;
@@ -1332,6 +1335,11 @@ function onUp(e: PointerEvent) {
     return;
   }
   if (d.gizmo || d.moved || d.b !== 0 || e.target !== dom) return;
+  if (placingStop && sel?.ent?.k === 'enemy') {
+    const g = groundAt(e.clientX, e.clientY);
+    if (g) addPatrolStop(sel.ent, g.x, g.z);
+    return;
+  }
   if (mainTab === 'baracca') { pickHutAt(e.clientX, e.clientY); return; }
   if (mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy') return;
   pick(e.clientX, e.clientY);
@@ -1472,8 +1480,91 @@ function pick(cx: number, cy: number) {
   if (ray && !(best && bestPx < 16 && bestCam < ray.dist - 0.25)) best = ray.mk;
   select(best ? (best as () => Item)() : null);
 }
+let patrolGfx: THREE.Group | null = null;
+let placingStop = false;
+let patrolPick = 0;
+const patrolMats = new Map<string, THREE.SpriteMaterial>();
+function ensurePatrolGfx(scene: THREE.Scene) {
+  if (patrolGfx) return;
+  patrolGfx = new THREE.Group();
+  patrolGfx.name = 'patrol-edit';
+  patrolGfx.visible = false;
+  scene.add(patrolGfx);
+}
+function stopSprite(n: number, on: boolean) {
+  const key = n + (on ? ':1' : ':0');
+  let mat = patrolMats.get(key);
+  if (!mat) {
+    const c = document.createElement('canvas');
+    c.width = c.height = 64;
+    const g = c.getContext('2d')!;
+    g.fillStyle = on ? '#ffd15a' : '#163246';
+    g.beginPath(); g.arc(32, 32, 28, 0, Math.PI * 2); g.fill();
+    g.lineWidth = 4; g.strokeStyle = on ? '#fff4cc' : '#7fd0ff'; g.stroke();
+    g.fillStyle = on ? '#1a1206' : '#e7f7ff';
+    g.font = 'bold 30px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText(String(n), 32, 34);
+    mat = new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false, fog: false, transparent: true });
+    patrolMats.set(key, mat);
+  }
+  const sp = new THREE.Sprite(mat);
+  sp.scale.set(1.2, 1.2, 1);
+  sp.renderOrder = 30;
+  return sp;
+}
+function syncPatrolGfx() {
+  if (!patrolGfx) return;
+  for (const c of [...patrolGfx.children]) {
+    patrolGfx.remove(c);
+    if (c.type === 'Line') {
+      (c as THREE.Line).geometry.dispose();
+      ((c as THREE.Line).material as THREE.Material).dispose();
+    }
+  }
+  patrolGfx.visible = !!dbg.on;
+  if (!dbg.on) return;
+  for (const e of level.ents) {
+    if (e.k !== 'enemy' || !e.patrol?.stops.length) continue;
+    const stops = e.patrol.stops;
+    const mine = sel?.ent === e;
+    if (stops.length >= 2) {
+      const pts = stops.map((s) => new THREE.Vector3(s.x, placeGround(s.x, s.z) + 0.4, s.z));
+      if (e.patrol.mode !== 'ping') pts.push(pts[0].clone());
+      const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineDashedMaterial({ color: mine ? 0x8fd8ff : 0x3d7f9a, dashSize: 0.7, gapSize: 0.38, fog: false }));
+      line.computeLineDistances();
+      patrolGfx.add(line);
+    }
+    stops.forEach((s, i) => {
+      const sp = stopSprite(i + 1, mine && i === patrolPick);
+      sp.position.set(s.x, placeGround(s.x, s.z) + 1.2, s.z);
+      patrolGfx.add(sp);
+    });
+  }
+}
+function routeOf(e: EntPlace): PatrolRoute {
+  if (!e.patrol) e.patrol = { mode: 'loop', stops: [] };
+  return e.patrol;
+}
+function pushPatrol(e: EntPlace) {
+  retargetEnemy(e);
+  syncPatrolGfx();
+  markDirty();
+}
+function addPatrolStop(e: EntPlace, x: number, z: number) {
+  const route = routeOf(e);
+  route.stops.push({ x: +x.toFixed(2), z: +z.toFixed(2), pause: 2, look: true });
+  patrolPick = route.stops.length - 1;
+  pushPatrol(e);
+  renderEntOpts();
+  status(`Tappa ${route.stops.length} piazzata. Salva il mondo per tenerla.`);
+}
 function select(it: Item | null) {
+  const prev = sel?.ent?.id;
   sel = it;
+  if (it?.ent?.id !== prev) {
+    patrolPick = 0;
+    if (!it?.ent || it.ent.k !== 'enemy') placingStop = false;
+  }
   if (it) {
     it.get(_m).decompose(proxy.position, proxy.quaternion, proxy.scale);
     tc.attach(proxy);
@@ -1506,6 +1597,7 @@ function select(it: Item | null) {
   renderGatePanel();
   renderShelterPanel();
   renderCoverPanel();
+  syncPatrolGfx();
 }
 function gizmoAxes() {
   const wall = sel?.kind === 'wall';
@@ -4072,6 +4164,19 @@ const ENT_HELP: Record<EntKind, string> = {
   house: 'Ogni variante è una casa diversa. Le case sono sempre dritte (quarti di giro), hanno la base in pietra che segue il pendio, dentro non nevica e il tetto si apre quando entri.',
   object: 'Le casse si prendono e si caricano sul cassone (Q le fruga). Il falò resta acceso e si può girare, gli oggetti si raccolgono.',
 };
+function patrolBox(e: EntPlace) {
+  const route = e.patrol ?? { mode: 'loop' as const, stops: [] as PatrolRoute['stops'] };
+  const stops = route.stops;
+  if (patrolPick >= stops.length) patrolPick = Math.max(0, stops.length - 1);
+  const stop = stops[patrolPick];
+  return `<div class="dz-help"><b>Pattuglia MGS1</b></div>
+    <div class="dz-btns"><button type="button" id="dz-pt-add" class="${placingStop ? 'main' : ''}">+ Aggiungi tappa</button><button type="button" id="dz-pt-del">Elimina ultima tappa</button></div>
+    ${placingStop ? '<div class="dz-help">Clicca sul terreno per la tappa successiva. Clicca di nuovo il pulsante per smettere.</div>' : ''}
+    ${row('Modalità', `<select id="dz-pt-mode"><option value="loop" ${route.mode !== 'ping' ? 'selected' : ''}>Loop chiuso</option><option value="ping" ${route.mode === 'ping' ? 'selected' : ''}>Avanti e indietro (Ping-Pong)</option></select>`)}
+    ${stops.length ? `<div class="dz-btns">${stops.map((_, i) => `<button type="button" data-pt="${i}" class="${i === patrolPick ? 'main' : ''}">${i + 1}</button>`).join('')}</div>` : '<div class="dz-help">Nessuna tappa. Con almeno due il predone fa la ronda.</div>'}
+    ${stop ? row('Pausa di guardia (s)', `<input id="dz-pt-pause" type="range" min="0" max="6" step="0.1" value="${stop.pause}"><input id="dz-pt-pause-n" type="number" min="0" max="6" step="0.1" value="${stop.pause.toFixed(1)}">`) + row('Guarda destra/sinistra', `<input id="dz-pt-look" type="checkbox" ${stop.look ? 'checked' : ''}>`) : ''}
+    <div class="dz-help">Numeri e linea tratteggiata solo con F9 aperto. In partita cammina a passo, si ferma e guarda ai lati. Salva il mondo la tiene.</div>`;
+}
 function renderEntOpts() {
   const box = root?.querySelector('#dz-entopts') as HTMLElement | null; if (!box) return;
   const e = sel?.ent;
@@ -4088,6 +4193,7 @@ function renderEntOpts() {
       return row(l, `<select data-eo="${k}">${Object.entries(c).map(([a, n]) => `<option value="${esc(a)}" ${String(v) === a ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>`);
     }).join('')}
     ${e.k === 'house' ? '<div class="dz-btns"><button id="dz-reroll" class="main">🎲 Rigenera casa</button></div>' : ''}
+    ${e.k === 'enemy' ? patrolBox(e) : ''}
     <div class="dz-help">${ENT_HELP[e.k]}</div></div>`;
   box.querySelectorAll<HTMLInputElement>('[data-eo]').forEach((el) => {
     el.onchange = () => {
@@ -4109,6 +4215,36 @@ function renderEntOpts() {
   });
   const rr = box.querySelector('#dz-reroll') as HTMLElement | null;
   if (rr) rr.onclick = () => { e.o.seed = 1 + Math.floor(Math.random() * 99999); rebuildEnt(e); markDirty(); renderEntOpts(); };
+  if (e.k !== 'enemy') return;
+  const add = box.querySelector('#dz-pt-add') as HTMLButtonElement | null;
+  if (add) add.onclick = () => { placingStop = !placingStop; renderEntOpts(); status(placingStop ? 'Clicca il terreno per aggiungere una tappa.' : 'Piazzamento tappe chiuso.'); };
+  const del = box.querySelector('#dz-pt-del') as HTMLButtonElement | null;
+  if (del) del.onclick = () => {
+    const route = e.patrol;
+    if (!route?.stops.length) return;
+    route.stops.pop();
+    if (!route.stops.length) e.patrol = undefined;
+    patrolPick = Math.max(0, (e.patrol?.stops.length ?? 1) - 1);
+    pushPatrol(e);
+    renderEntOpts();
+  };
+  const mode = box.querySelector('#dz-pt-mode') as HTMLSelectElement | null;
+  if (mode) mode.onchange = () => { routeOf(e).mode = mode.value === 'ping' ? 'ping' : 'loop'; pushPatrol(e); syncPatrolGfx(); };
+  box.querySelectorAll<HTMLButtonElement>('button[data-pt]').forEach((b) => { b.onclick = () => { patrolPick = parseInt(b.dataset.pt || '0', 10) || 0; renderEntOpts(); syncPatrolGfx(); }; });
+  const pause = box.querySelector('#dz-pt-pause') as HTMLInputElement | null;
+  const pauseN = box.querySelector('#dz-pt-pause-n') as HTMLInputElement | null;
+  const applyPause = (raw: string) => {
+    const stop = e.patrol?.stops[patrolPick]; if (!stop) return;
+    const v = parseFloat(raw); if (!isFinite(v)) return;
+    stop.pause = Math.max(0, Math.min(6, Math.round(v * 10) / 10));
+    if (pause) pause.value = String(stop.pause);
+    if (pauseN) pauseN.value = stop.pause.toFixed(1);
+    pushPatrol(e);
+  };
+  if (pause) pause.oninput = () => applyPause(pause.value);
+  if (pauseN) pauseN.onchange = () => applyPause(pauseN.value);
+  const look = box.querySelector('#dz-pt-look') as HTMLInputElement | null;
+  if (look) look.onchange = () => { const stop = e.patrol?.stops[patrolPick]; if (!stop) return; stop.look = look.checked; pushPatrol(e); };
 }
 function renderEntList() {
   const box = root?.querySelector('#dz-elist') as HTMLElement | null; if (!box) return;

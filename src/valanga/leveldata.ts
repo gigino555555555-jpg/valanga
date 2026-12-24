@@ -53,7 +53,9 @@ export interface SnowStroke { sh: number; w: number; h: number; e: number; a: nu
 export type EntKind = 'enemy' | 'ezone' | 'azone' | 'trigger' | 'house' | 'object';
 export const ENT_KINDS: EntKind[] = ['enemy', 'ezone', 'azone', 'trigger', 'house', 'object'];
 export type EntVal = number | string | boolean;
-export interface EntPlace { id: string; k: EntKind; name: string; p: number[]; r: number; s: number[]; o: Record<string, EntVal> }
+export interface PatrolStop { x: number; z: number; pause: number; look: boolean }
+export interface PatrolRoute { mode: 'loop' | 'ping'; stops: PatrolStop[] }
+export interface EntPlace { id: string; k: EntKind; name: string; p: number[]; r: number; s: number[]; o: Record<string, EntVal>; patrol?: PatrolRoute }
 export const ENT_DEFAULTS: Record<EntKind, Record<string, EntVal>> = {
   enemy: { hostile: true, weapon: 'rifle', ammo: 6, hp: 90, roam: 4, loot: true, wait: false },
   ezone: { on: true, count: 3, days: 2, hFrom: 0, hTo: 24, weapon: 'mix', ammo: 5, hostile: true, respawn: 0 },
@@ -101,6 +103,21 @@ export const RIFLE_BONES = ['RightHand', 'LeftHand', 'RightLowerArm', 'LeftLower
 export const ARM_BONES = ['RightShoulder', 'RightUpperArm', 'RightLowerArm', 'RightHand', 'LeftShoulder', 'LeftUpperArm', 'LeftLowerArm', 'LeftHand'] as const;
 export const TORSO_BONES = ['Spine', 'Chest', 'UpperChest'] as const;
 const SWING_BONES = new Set<string>([...ARM_BONES, ...TORSO_BONES]);
+export function parsePatrol(raw: unknown): PatrolRoute | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const p = raw as Record<string, unknown>;
+  if (!Array.isArray(p.stops)) return undefined;
+  const stops: PatrolStop[] = [];
+  for (const s of p.stops) {
+    if (!s || typeof s !== 'object' || stops.length >= 24) continue;
+    const o = s as Record<string, unknown>;
+    if (typeof o.x !== 'number' || typeof o.z !== 'number' || !isFinite(o.x) || !isFinite(o.z)) continue;
+    const pause = typeof o.pause === 'number' && isFinite(o.pause) ? Math.max(0, Math.min(6, Math.round(o.pause * 10) / 10)) : 2;
+    stops.push({ x: Math.round(o.x * 100) / 100, z: Math.round(o.z * 100) / 100, pause, look: o.look !== false });
+  }
+  if (!stops.length) return undefined;
+  return { mode: p.mode === 'ping' ? 'ping' : 'loop', stops };
+}
 export function parseSwing(raw: unknown): SwingClip | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const s = raw as Record<string, unknown>;
@@ -522,7 +539,10 @@ export function adopt(src: unknown) {
     const src = (e.o ?? {}) as Record<string, unknown>;
     for (const f in D) if (typeof src[f] === typeof D[f]) o[f] = src[f] as EntVal;
     const sz = Array.isArray(e.s) && e.s.length === 3 && e.s.every((n) => typeof n === 'number' && isFinite(n) && n > 0) ? e.s.slice() : [1, 1, 1];
-    d.ents.push({ id: e.id, k: e.k, name: typeof e.name === 'string' ? e.name : e.id, p: e.p.slice(0, 3), r: typeof e.r === 'number' && isFinite(e.r) ? e.r : 0, s: sz, o });
+    const ent: EntPlace = { id: e.id, k: e.k, name: typeof e.name === 'string' ? e.name : e.id, p: e.p.slice(0, 3), r: typeof e.r === 'number' && isFinite(e.r) ? e.r : 0, s: sz, o };
+    const route = parsePatrol((e as { patrol?: unknown }).patrol);
+    if (route) ent.patrol = route;
+    d.ents.push(ent);
   }
   if (typeof j.entsInit === 'boolean') d.entsInit = j.entsInit;
   if (j.clear && typeof j.clear === 'object') for (const k of ['trees', 'rocks', 'plants'] as const) if (typeof j.clear[k] === 'boolean') d.clear[k] = j.clear[k];
