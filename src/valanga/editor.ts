@@ -28,7 +28,7 @@ import { inp } from './input';
 import { level, adopt, snapshot, readStore, writeStore, PRESET_KEYS, PresetKey, LightPreset, defaultLight, defaultPost, defaultGameCam, PostLook, TreeEdit, TreeAdd, PropEdit, PropAdd, ModelDef, ModelPlace, defaultOpts, EntPlace, EntKind, ENT_KINDS, PatrolRoute, defaultPackFit, RIFLE_BONES, ARM_BONES, TORSO_BONES, cargoScale, BED_LOGS, BED_CRATES, type VehicleSpawn, type RockWall, type GateWall, type ShelterZone, type CoverZone, type FixtureEdit } from './leveldata';
 import { P, poseIdleForPack, setPackEditing, setPackPreview, touchPack, commitPackFit, movePackBone, applyPackFit, exitCar, seatForVehicleTest, giveItem, setHeld, setRifleEditing, setRiflePreview, showRifleClip, stepRifleEditor, rememberRifleGrip, commitRifleGrips, readRifleGrip, moveRifleBone, resetRifleGrip, rifleEditorClip, setRiflePaused, rememberArmBone, clearArmPose, setArmFreeze, setBoneFreeze, boneFreezeState, armFreezeState, releaseEditorWeapon, riflePreviewOn, poseYawDeg, setPoseYaw } from './player';
 import { fitWeapon, fitAnim, fitModel, useFit, placeEnemy, clearEnemy, copyCurrentPose, pasteCurrentPose, resetAnimPose, setColpoGait, colpoGaitName, setColpoTime, setColpoDur, markColpoFrame, deleteColpoFrame, colpoTime, colpoDur, colpoKeyTimes } from './fitbridge';
-import { clipNames } from './gear';
+import { clipNames, paintEnemyLaser } from './gear';
 import { RIFLE_ANIMS, findBone } from './models';
 import { car, poseVehicle, readVehicle, commitVehicle, resetVehicleSpawn, touchVehicle, ensureBed, resetBed, setTestDrive, isTestDrive, layoutLogs } from './vehicle';
 import { moveAxe, clearAxe } from './worldaxe';
@@ -2038,6 +2038,7 @@ export function updateEditor(dt: number) {
   dbg.target.y += (heightAt(dbg.target.x, dbg.target.z) + 1 - dbg.target.y) * Math.min(1, dt * 6);
   if (mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy') {
     stepRifleEditor(dt);
+    paintEnemyLaser(editorLaser());
     if (rifleEditorClip() === 'Colpo2') {
       const t = colpoTime();
       const timR = root.querySelector('#dz-colpotr') as HTMLInputElement | null;
@@ -2277,6 +2278,7 @@ function pickRifleAnim(name: string, keep = true) {
   root.querySelectorAll<HTMLElement>('#dz-rfanims button').forEach((b) => b.classList.toggle('on', b.dataset.ra === name));
   fillRifleFields();
   syncYawField();
+  syncLaserRow();
   armPick = '';
   syncColpoRow();
   tc.setSpace('world');
@@ -2338,7 +2340,7 @@ let armPick = '';
 function renderArmButtons() {
   const box = root.querySelector('#dz-rfarms') as HTMLElement | null;
   if (!box) return;
-  const torso = rifleEditorClip() === 'Aim' || rifleEditorClip() === 'AimWalk' || rifleEditorClip() === 'Colpo2' ? TORSO_BONES : [];
+  const torso = rifleEditorClip() === 'Aim' || rifleEditorClip() === 'AimWalk' || rifleEditorClip() === 'Shoot' || rifleEditorClip() === 'Colpo2' ? TORSO_BONES : [];
   const bones = [...torso, ...ARM_BONES];
   box.innerHTML = `<button data-arm="" class="${armPick ? '' : 'on'}">Arma</button>` + bones.map((b) => `<button data-arm="${b}" class="${armPick === b ? 'on' : ''}">${ARM_LABEL[b]}</button>`).join('');
   box.querySelectorAll<HTMLButtonElement>('button[data-arm]').forEach((b) => (b.onclick = () => pickArm(b.dataset.arm || '')));
@@ -2388,6 +2390,21 @@ function onYaw(v: number) {
   setPoseYaw(deg);
 }
 function gun(): THREE.Object3D | null { return fitWeapon(); }
+function laserPoseOn() {
+  return mainTab === 'enemy' && enemyTool === 'rifle' && (rifleEditorClip() === 'Aim' || rifleEditorClip() === 'Shoot');
+}
+function editorLaser() {
+  const box = root?.querySelector('#dz-rflaser') as HTMLInputElement | null;
+  return !!(box && box.checked && laserPoseOn());
+}
+function syncLaserRow() {
+  const on = laserPoseOn();
+  const row = root.querySelector('#dz-rflaserrow') as HTMLElement | null;
+  const help = root.querySelector('#dz-rflaserhelp') as HTMLElement | null;
+  if (row) row.style.display = on ? '' : 'none';
+  if (help) help.style.display = on ? '' : 'none';
+  if (!on) paintEnemyLaser(false);
+}
 let enemyTool: 'rifle' | 'axe' = 'rifle';
 let bowPart: 'bow' | 'arrow' = 'bow';
 function enterRifleEdit() {
@@ -2406,7 +2423,7 @@ function enterRifleEdit() {
   if (help) help.textContent = who === 'enemy'
     ? (tool === 'axe'
       ? 'Nemici con l\'ascia. Colpo2 la fai tu, frame per frame, solo braccia e busto. Durata da 1 a 5 secondi. Fermo, Camminata, Corsa e Sprint sono solo le gambe. Salva agganci, poi Salva il mondo: in partita l\'attacco è questa. Il danno arriva verso metà della durata.'
-      : 'Nemici col fucile. Partono dalle pose del player, ma salvarle qui non le modifica. Salva il mondo tiene solo i nemici. Niente arco.')
+      : 'Nemici col fucile. Su Mira e Sparo puoi accendere il Laser: una linea dritta dal petto, come in partita. Allinea busto e arma, Salva agganci, poi Salva il mondo. Le gambe in partita restano fermo, camminata o corsa.')
     : tool === 'axe' ? 'Ascia del player. Pose sue, non quelle del fucile.'
     : tool === 'arrow' ? 'Freccia del player. Posizione, rotazione e scala sue, per ogni animazione del fucile. Le braccia restano quelle dell\'arco.'
     : tool === 'bow' ? 'Arco del player. Stesse animazioni del fucile, pose sue, separate da ascia e fucile. La freccia si sistema a parte.'
@@ -2429,11 +2446,13 @@ function enterRifleEdit() {
   const anim = fitAnim();
   const first = names.find((n) => anim?.acts[n]) ?? names[0];
   pickRifleAnim(rifleEditorClip() && anim?.acts[rifleEditorClip()] ? rifleEditorClip() : first, false);
+  syncLaserRow();
   const uni = root.querySelector('#dz-rfuni') as HTMLInputElement | null;
   if (uni) uni.checked = Math.abs(w.scale.x - w.scale.y) < 0.001 && Math.abs(w.scale.x - w.scale.z) < 0.001;
 }
 function leaveRifleEdit() {
   rememberRifleGrip();
+  paintEnemyLaser(false);
   rifleGizmo = false;
   armPick = '';
   tc.setSpace('world');
@@ -2855,6 +2874,8 @@ function buildUI() {
       <section data-p="rifle" style="display:none">
         <div id="dz-gearpanel">
         <div class="dz-btns" id="dz-rfanims"></div>
+        <label class="dz-row" id="dz-rflaserrow" style="display:none"><span>Laser</span><input type="checkbox" id="dz-rflaser"></label>
+        <div class="dz-help" id="dz-rflaserhelp" style="display:none">Linea rossa dal petto, dritta in avanti, come il laser in partita. Il pallino in fondo è il bersaglio. Allinea busto e fucile su quella linea. Poi Salva agganci e Salva il mondo.</div>
         <div class="dz-btns" id="dz-colpogait" style="display:none"><button type="button" data-cg="Idle">Fermo</button><button type="button" data-cg="Walk" class="on">Camminata</button><button type="button" data-cg="Jog">Corsa</button><button type="button" data-cg="Sprint">Sprint</button></div>
         <div id="dz-colpotl" style="display:none">
           <div class="dz-help">Solo braccia e busto. Durata da 1 a 5 secondi. Vai a un istante e muovi un arto: quell'arto entra nel frame. Segna tutti gli arti fotografa busto e braccia insieme. Play la fa vedere sulle gambe scelte. Poi <b>Salva agganci</b> e <b>Salva il mondo</b>. In partita il colpo fa male verso metà della durata.</div>
@@ -3375,7 +3396,7 @@ function buildUI() {
   const yawR = q('#dz-rfyawr') as HTMLInputElement;
   yawR.oninput = () => onYaw(parseFloat(yawR.value));
   yawN.oninput = () => onYaw(parseFloat(yawN.value));
-  q('#dz-rfbone').onchange = () => { moveRifleBone((q<HTMLSelectElement>('#dz-rfbone')).value); rememberRifleGrip(); fillRifleFields(); };
+  q('#dz-rflaser').onchange = () => { if (!editorLaser()) paintEnemyLaser(false); };
   q('#dz-rfuni').onchange = () => {
     const w = gun();
     if ((q<HTMLInputElement>('#dz-rfuni')).checked && w) { w.scale.setScalar(w.scale.x || 1); rememberRifleGrip(); fillRifleFields(); }

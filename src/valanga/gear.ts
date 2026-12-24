@@ -209,6 +209,48 @@ export function showEnemy(at: THREE.Vector3, heading: number) {
 }
 export function hideEnemy() { if (dummy) dummy.root.visible = false; }
 
+let aimGuide: THREE.Line | null = null;
+let aimMark: THREE.Mesh | null = null;
+const _guideA = new THREE.Vector3();
+const _guideB = new THREE.Vector3();
+/** Straight chest laser for Nemici → Fucile, poses Mira and Sparo. Editor only. */
+export function paintEnemyLaser(on: boolean) {
+  const root = dummy?.root;
+  if (!on || !root?.visible) {
+    if (aimGuide) aimGuide.visible = false;
+    if (aimMark) aimMark.visible = false;
+    return;
+  }
+  if (!aimGuide) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+    const mat = new THREE.LineBasicMaterial({ color: 0xff2218, transparent: true, opacity: 0.92, depthTest: false });
+    aimGuide = new THREE.Line(geo, mat);
+    aimGuide.frustumCulled = false;
+    aimGuide.renderOrder = 12;
+    G.scene.add(aimGuide);
+    aimMark = new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 8), new THREE.MeshBasicMaterial({ color: 0xff2218, depthTest: false }));
+    aimMark.frustumCulled = false;
+    aimMark.renderOrder = 12;
+    G.scene.add(aimMark);
+  }
+  const chest = findBone(root, 'UpperChest') || findBone(root, 'Chest');
+  if (chest) chest.getWorldPosition(_guideA);
+  else _guideA.set(root.position.x, root.position.y + 1.45, root.position.z);
+  const yaw = root.rotation.y;
+  _guideA.x += Math.sin(yaw) * 0.22;
+  _guideA.z += Math.cos(yaw) * 0.22;
+  _guideB.set(_guideA.x + Math.sin(yaw) * 14, _guideA.y, _guideA.z + Math.cos(yaw) * 14);
+  const pos = aimGuide.geometry.attributes.position as THREE.BufferAttribute;
+  pos.setXYZ(0, _guideA.x, _guideA.y, _guideA.z);
+  pos.setXYZ(1, _guideB.x, _guideB.y, _guideB.z);
+  pos.needsUpdate = true;
+  aimGuide.geometry.computeBoundingSphere();
+  aimGuide.visible = true;
+  aimMark!.position.copy(_guideB);
+  aimMark!.visible = true;
+}
+
 const _p = new THREE.Vector3();
 const _q = new THREE.Quaternion();
 const _s = new THREE.Vector3();

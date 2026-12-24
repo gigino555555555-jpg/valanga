@@ -4,7 +4,7 @@ import { G, notify } from './state';
 import { heightAt, POI, PLAY, MAPK, normalAt, snowThick, waterDepth } from './terrain';
 import { navMaskOn, navSpawnRank, navOffCamera, navLineBlocked, navFlowAt, navChase, navMayChase, navShoreDir, navRedStuck, raiderMouth, NAV_FAR } from './nav';
 import { agentSteer, settleAgentY, getWalkableSurfaceY, matchIdleClip, pinIdleFrame, steerAround } from './steer';
-import { applyFit, dominantClip, ENEMY_AXE_ANIMS, ENEMY_RIFLE_ANIMS } from './gear';
+import { applyFit, dominantClip, ENEMY_AXE_ANIMS, ENEMY_RIFLE_ANIMS, gearBook } from './gear';
 import { spawnChar, gltfs, clips, Anim, findBone, makeRifleMesh, makeAxeMesh, tuneRaiderAnim } from './models';
 import { blocked, query, moveCircle, blockingCol } from './collide';
 import { bloodDrop, bloodPool } from './blood';
@@ -1045,6 +1045,7 @@ export function lineClear(ax, az, bx, bz) {
 	return true;
 }
 const _muzzle = new THREE.Vector3();
+const _chest = new THREE.Vector3();
 function muzzleOf(r) {
 	const w = r.weaponObj;
 	if (w) {
@@ -1052,8 +1053,20 @@ function muzzleOf(r) {
 		_muzzle.set(0, 0.02, 0.78).applyMatrix4(w.matrixWorld);
 		return _muzzle;
 	}
-	_muzzle.set(r.pos.x + Math.sin(r.heading) * 0.55, r.pos.y + 1.45, r.pos.z + Math.cos(r.heading) * 0.55);
-	return _muzzle;
+	return chestOf(r);
+}
+/** the beam the player sees: from the chest, straight at the aim point */
+function chestOf(r) {
+	const b = findBone(r.obj, "UpperChest") || findBone(r.obj, "Chest");
+	if (b) b.getWorldPosition(_chest);
+	else _chest.set(r.pos.x, r.pos.y + 1.45, r.pos.z);
+	_chest.x += Math.sin(r.heading) * 0.22;
+	_chest.z += Math.cos(r.heading) * 0.22;
+	return _chest;
+}
+function savedShoot() {
+	const own = gearBook().enemy.rifle.Shoot;
+	return !!(own?.arms && Object.keys(own.arms).length);
 }
 function ensureLaser(r) {
 	if (r.laser) return r.laser;
@@ -1074,7 +1087,7 @@ function hideLaser(r) {
 /** the red beam stops on the first thing the shot itself would hit */
 function paintLaser(r) {
 	const line = ensureLaser(r);
-	const m = muzzleOf(r);
+	const m = chestOf(r);
 	const a = r.aimAt;
 	let dx = a.x - m.x, dy = a.y - m.y, dz = a.z - m.z;
 	const len = Math.hypot(dx, dy, dz) || 1;
@@ -1131,7 +1144,7 @@ function fireAt(r, player, dist, onMove) {
 	const chestX = player.pos.x, chestY = player.pos.y + 1.15, chestZ = player.pos.z;
 	const ax = r.aimAt.x - chestX, ay = r.aimAt.y - chestY, az = r.aimAt.z - chestZ;
 	if (ax * ax + ay * ay + az * az > 1.75 * 1.75) return false;
-	const m = muzzleOf(r);
+	const m = chestOf(r);
 	let dx = r.aimAt.x - m.x, dy = r.aimAt.y - m.y, dz = r.aimAt.z - m.z;
 	const L = Math.hypot(dx, dy, dz) || 1;
 	dx /= L; dy /= L; dz /= L;
@@ -1143,7 +1156,8 @@ function fireAt(r, player, dist, onMove) {
 	const mx = m.x, my = m.y, mz = m.z;
 	sfx.shot();
 	if (dist < 25) G.shake = Math.max(G.shake, .25);
-	r.anim.oneShot('Shoot', .05, 1, false, !!onMove);
+	if (savedShoot()) r.shotPose = 0.55;
+	else r.anim.oneShot('Shoot', .05, 1, false, !!onMove);
 	for (let i = 0; i < 8; i++) G.add.emit({
 		x: mx, y: my, z: mz,
 		vx: dx * 8 + (Math.random() - .5) * 2,
@@ -1510,6 +1524,7 @@ export function updateRaiders(dt, player) {
 		}
 		r.cool -= dt;
 		r.timer -= dt;
+		if ((r.shotPose ?? 0) > 0) r.shotPose -= dt;
 		r.routeLook = null;
 		r.routeHold = false;
 		if ((r.axeHit ?? 0) > 0) {
@@ -1934,8 +1949,9 @@ export function updateRaiders(dt, player) {
 		const movedSpd = dt > 1e-4 ? movedR / dt : 0;
 		r.animSpd = (r.animSpd || 0) + (movedSpd - (r.animSpd || 0)) * (1 - Math.exp(-dt * 5));
 		r.speed += (r.animSpd - r.speed) * Math.min(1, dt * 4);
+		const shooting = gun && !healing && (r.shotPose ?? 0) > 0 && savedShoot();
 		let pose = "Idle", skipFit = false;
-		if (r.anim.busy() && !upper) {
+		if (r.anim.busy() && !upper && !shooting) {
 			dropAimUpper(r.anim);
 			const shot = r.anim.one?.getClip()?.name || "";
 			if (/Shoot/i.test(shot)) pose = "Shoot";
@@ -1944,8 +1960,9 @@ export function updateRaiders(dt, player) {
 			else if (/Hit/i.test(shot) || /Death/i.test(shot)) skipFit = true;
 		} else if (healing) {
 			pose = raiderMove(r.anim, r, 0);
-		} else if (aiming && r.anim.acts.Aim) {
-			pose = raiderAim(r.anim, r, r.animSpd, upperShot);
+		} else if ((aiming || shooting) && r.anim.acts.Aim) {
+			pose = raiderAim(r.anim, r, r.animSpd, shooting);
+			if (shooting) pose = "Shoot";
 		} else {
 			pose = raiderMove(r.anim, r, r.animSpd);
 		}
@@ -1954,14 +1971,15 @@ export function updateRaiders(dt, player) {
 		if (r.weaponObj && (r.weapon === "rifle" || r.weapon === "axe") && !skipFit) {
 			const names = r.weapon === "rifle" ? ENEMY_RIFLE_ANIMS : ENEMY_AXE_ANIMS;
 			if (!upperAxe && pose !== "Attack" && !(names as readonly string[]).includes(pose)) pose = dominantClip(r.anim, names, "Idle");
-			const liveClip = pose === "Shoot" || pose === "Attack" || (pose === "Axe" && !upperAxe);
-			applyFit(r.obj, r.weaponObj, "enemy", r.weapon, upperAxe ? "Axe" : pose, dt, liveClip, false, upperAxe);
+			const savedShot = pose === "Shoot" && savedShoot();
+			const liveClip = pose === "Attack" || (pose === "Axe" && !upperAxe) || (pose === "Shoot" && !savedShot);
+			applyFit(r.obj, r.weaponObj, "enemy", r.weapon, upperAxe ? "Axe" : pose, dt, liveClip, savedShot, upperAxe);
 		}
 		if (storm && offCamera(r) && dist > 14) {
 			r.stormHide = true;
 			r.obj.visible = false;
 			hideLaser(r);
-		} else if (aiming || upperShot) paintLaser(r);
+		} else if (aiming || upperShot || shooting) paintLaser(r);
 		else hideLaser(r);
 		r.stepD += movedR;
 		if (r.stepD > .75 && movedR > 0.01) {
