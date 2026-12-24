@@ -98,7 +98,7 @@ export interface ArmPose { p: number[]; q: number[] }
 /** upper-body keys for the enemy axe swing. t is seconds from the start, dur is the whole move (1–5s). */
 export interface SwingKey { t: number; arms: Record<string, ArmPose> }
 export interface SwingClip { dur: number; keys: SwingKey[] }
-export interface RifleGrip { bone: string; p: number[]; q: number[]; s: number[]; yaw?: number; arms?: Record<string, ArmPose>; freezeArms?: boolean; freezeRight?: boolean; freezeLeft?: boolean; freezeBones?: string[]; swing?: SwingClip }
+export interface RifleGrip { bone: string; p: number[]; q: number[]; s: number[]; yaw?: number; arms?: Record<string, ArmPose>; freezeArms?: boolean; freezeRight?: boolean; freezeLeft?: boolean; freezeBones?: string[]; swing?: SwingClip; laserH?: number; laserGun?: boolean }
 export const RIFLE_BONES = ['RightHand', 'LeftHand', 'RightLowerArm', 'LeftLowerArm', 'RightUpperArm', 'LeftUpperArm', 'UpperChest', 'Chest', 'Spine'] as const;
 export const ARM_BONES = ['RightShoulder', 'RightUpperArm', 'RightLowerArm', 'RightHand', 'LeftShoulder', 'LeftUpperArm', 'LeftLowerArm', 'LeftHand'] as const;
 export const TORSO_BONES = ['Spine', 'Chest', 'UpperChest'] as const;

@@ -28,7 +28,7 @@ import { inp } from './input';
 import { level, adopt, snapshot, readStore, writeStore, PRESET_KEYS, PresetKey, LightPreset, defaultLight, defaultPost, defaultGameCam, PostLook, TreeEdit, TreeAdd, PropEdit, PropAdd, ModelDef, ModelPlace, defaultOpts, EntPlace, EntKind, ENT_KINDS, PatrolRoute, defaultPackFit, RIFLE_BONES, ARM_BONES, TORSO_BONES, cargoScale, BED_LOGS, BED_CRATES, type VehicleSpawn, type RockWall, type GateWall, type ShelterZone, type CoverZone, type FixtureEdit } from './leveldata';
 import { P, poseIdleForPack, setPackEditing, setPackPreview, touchPack, commitPackFit, movePackBone, applyPackFit, exitCar, seatForVehicleTest, giveItem, setHeld, setRifleEditing, setRiflePreview, showRifleClip, stepRifleEditor, rememberRifleGrip, commitRifleGrips, readRifleGrip, moveRifleBone, resetRifleGrip, rifleEditorClip, setRiflePaused, rememberArmBone, clearArmPose, setArmFreeze, setBoneFreeze, boneFreezeState, armFreezeState, releaseEditorWeapon, riflePreviewOn, poseYawDeg, setPoseYaw } from './player';
 import { fitWeapon, fitAnim, fitModel, useFit, placeEnemy, clearEnemy, copyCurrentPose, pasteCurrentPose, resetAnimPose, setColpoGait, colpoGaitName, setColpoTime, setColpoDur, markColpoFrame, deleteColpoFrame, colpoTime, colpoDur, colpoKeyTimes } from './fitbridge';
-import { clipNames, paintEnemyLaser } from './gear';
+import { clipNames, paintEnemyLaser, readLaserFit, writeLaserFit } from './gear';
 import { RIFLE_ANIMS, findBone } from './models';
 import { car, poseVehicle, readVehicle, commitVehicle, resetVehicleSpawn, touchVehicle, ensureBed, resetBed, setTestDrive, isTestDrive, layoutLogs } from './vehicle';
 import { moveAxe, clearAxe } from './worldaxe';
@@ -2038,7 +2038,7 @@ export function updateEditor(dt: number) {
   dbg.target.y += (heightAt(dbg.target.x, dbg.target.z) + 1 - dbg.target.y) * Math.min(1, dt * 6);
   if (mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy') {
     stepRifleEditor(dt);
-    paintEnemyLaser(editorLaser());
+    paintEnemyLaser(editorLaser(), rifleEditorClip());
     if (rifleEditorClip() === 'Colpo2') {
       const t = colpoTime();
       const timR = root.querySelector('#dz-colpotr') as HTMLInputElement | null;
@@ -2391,19 +2391,36 @@ function onYaw(v: number) {
 }
 function gun(): THREE.Object3D | null { return fitWeapon(); }
 function laserPoseOn() {
-  return mainTab === 'enemy' && enemyTool === 'rifle' && (rifleEditorClip() === 'Aim' || rifleEditorClip() === 'Shoot');
+  const clip = rifleEditorClip();
+  return mainTab === 'enemy' && enemyTool === 'rifle' && (clip === 'Aim' || clip === 'AimWalk' || clip === 'Shoot');
 }
+let laserFill = false;
 function editorLaser() {
   const box = root?.querySelector('#dz-rflaser') as HTMLInputElement | null;
   return !!(box && box.checked && laserPoseOn());
 }
 function syncLaserRow() {
   const on = laserPoseOn();
-  const row = root.querySelector('#dz-rflaserrow') as HTMLElement | null;
-  const help = root.querySelector('#dz-rflaserhelp') as HTMLElement | null;
-  if (row) row.style.display = on ? '' : 'none';
-  if (help) help.style.display = on ? '' : 'none';
-  if (!on) paintEnemyLaser(false);
+  const box = root.querySelector('#dz-rflaserbox') as HTMLElement | null;
+  if (box) box.style.display = on ? '' : 'none';
+  if (!on) { paintEnemyLaser(false); return; }
+  const fit = readLaserFit(rifleEditorClip());
+  laserFill = true;
+  const h = String(fit.h);
+  const n = root.querySelector('#dz-rflaserh') as HTMLInputElement | null;
+  const r = root.querySelector('#dz-rflaserhr') as HTMLInputElement | null;
+  const gun = root.querySelector('#dz-rflasergun') as HTMLInputElement | null;
+  if (n) n.value = h;
+  if (r) r.value = h;
+  if (gun) gun.checked = fit.gun;
+  laserFill = false;
+}
+function onLaserFit() {
+  if (laserFill || !laserPoseOn()) return;
+  const n = root.querySelector('#dz-rflaserh') as HTMLInputElement | null;
+  const gun = root.querySelector('#dz-rflasergun') as HTMLInputElement | null;
+  const h = Math.max(-0.8, Math.min(1.2, parseFloat(n?.value || '0') || 0));
+  writeLaserFit(rifleEditorClip(), h, !!gun?.checked);
 }
 let enemyTool: 'rifle' | 'axe' = 'rifle';
 let bowPart: 'bow' | 'arrow' = 'bow';
@@ -2423,7 +2440,7 @@ function enterRifleEdit() {
   if (help) help.textContent = who === 'enemy'
     ? (tool === 'axe'
       ? 'Nemici con l\'ascia. Colpo2 la fai tu, frame per frame, solo braccia e busto. Durata da 1 a 5 secondi. Fermo, Camminata, Corsa e Sprint sono solo le gambe. Salva agganci, poi Salva il mondo: in partita l\'attacco è questa. Il danno arriva verso metà della durata.'
-      : 'Nemici col fucile. Su Mira e Sparo puoi accendere il Laser: una linea dritta dal petto, come in partita. Allinea busto e arma, Salva agganci, poi Salva il mondo. Le gambe in partita restano fermo, camminata o corsa.')
+      : 'Nemici col fucile. Su Mira, Mira e camminata e Sparo accendi il Laser: il pallino è il player. Altezza alza il punto di partenza, Parti dall\'arma lo aggancia al fucile. Il raggio punta sempre lì. Salva agganci, poi Salva il mondo.')
     : tool === 'axe' ? 'Ascia del player. Pose sue, non quelle del fucile.'
     : tool === 'arrow' ? 'Freccia del player. Posizione, rotazione e scala sue, per ogni animazione del fucile. Le braccia restano quelle dell\'arco.'
     : tool === 'bow' ? 'Arco del player. Stesse animazioni del fucile, pose sue, separate da ascia e fucile. La freccia si sistema a parte.'
@@ -2874,8 +2891,12 @@ function buildUI() {
       <section data-p="rifle" style="display:none">
         <div id="dz-gearpanel">
         <div class="dz-btns" id="dz-rfanims"></div>
-        <label class="dz-row" id="dz-rflaserrow" style="display:none"><span>Laser</span><input type="checkbox" id="dz-rflaser"></label>
-        <div class="dz-help" id="dz-rflaserhelp" style="display:none">Linea rossa dal petto, dritta in avanti, come il laser in partita. Il pallino in fondo è il bersaglio. Allinea busto e fucile su quella linea. Poi Salva agganci e Salva il mondo.</div>
+        <div id="dz-rflaserbox" style="display:none">
+        <label class="dz-row"><span>Laser</span><input type="checkbox" id="dz-rflaser"></label>
+        <label class="dz-row"><span>Altezza</span><input type="range" id="dz-rflaserhr" min="-0.8" max="1.2" step="0.01" value="0"><input type="number" id="dz-rflaserh" min="-0.8" max="1.2" step="0.01" value="0"></label>
+        <label class="dz-row"><span>Parti dall'arma</span><input type="checkbox" id="dz-rflasergun"></label>
+        <div class="dz-help">Il pallino rosso è il player, sempre al centro davanti. Altezza sposta l'inizio su o giù. Parti dall'arma lo fa uscire dalla canna, e il raggio resta puntato sul pallino. Vale per Mira, Mira e camminata e Sparo. Salva agganci, poi Salva il mondo.</div>
+        </div>
         <div class="dz-btns" id="dz-colpogait" style="display:none"><button type="button" data-cg="Idle">Fermo</button><button type="button" data-cg="Walk" class="on">Camminata</button><button type="button" data-cg="Jog">Corsa</button><button type="button" data-cg="Sprint">Sprint</button></div>
         <div id="dz-colpotl" style="display:none">
           <div class="dz-help">Solo braccia e busto. Durata da 1 a 5 secondi. Vai a un istante e muovi un arto: quell'arto entra nel frame. Segna tutti gli arti fotografa busto e braccia insieme. Play la fa vedere sulle gambe scelte. Poi <b>Salva agganci</b> e <b>Salva il mondo</b>. In partita il colpo fa male verso metà della durata.</div>
@@ -3397,6 +3418,11 @@ function buildUI() {
   yawR.oninput = () => onYaw(parseFloat(yawR.value));
   yawN.oninput = () => onYaw(parseFloat(yawN.value));
   q('#dz-rflaser').onchange = () => { if (!editorLaser()) paintEnemyLaser(false); };
+  const laserH = q('#dz-rflaserh') as HTMLInputElement;
+  const laserHr = q('#dz-rflaserhr') as HTMLInputElement;
+  laserHr.oninput = () => { if (laserFill) return; laserH.value = laserHr.value; onLaserFit(); };
+  laserH.oninput = () => { if (laserFill) return; laserHr.value = laserH.value; onLaserFit(); };
+  q('#dz-rflasergun').onchange = () => onLaserFit();
   q('#dz-rfuni').onchange = () => {
     const w = gun();
     if ((q<HTMLInputElement>('#dz-rfuni')).checked && w) { w.scale.setScalar(w.scale.x || 1); rememberRifleGrip(); fillRifleFields(); }

@@ -4,7 +4,7 @@ import { G, notify } from './state';
 import { heightAt, POI, PLAY, MAPK, normalAt, snowThick, waterDepth } from './terrain';
 import { navMaskOn, navSpawnRank, navOffCamera, navLineBlocked, navFlowAt, navChase, navMayChase, navShoreDir, navRedStuck, raiderMouth, NAV_FAR } from './nav';
 import { agentSteer, settleAgentY, getWalkableSurfaceY, matchIdleClip, pinIdleFrame, steerAround } from './steer';
-import { applyFit, dominantClip, ENEMY_AXE_ANIMS, ENEMY_RIFLE_ANIMS, gearBook } from './gear';
+import { applyFit, dominantClip, ENEMY_AXE_ANIMS, ENEMY_RIFLE_ANIMS, gearBook, laserStart } from './gear';
 import { spawnChar, gltfs, clips, Anim, findBone, makeRifleMesh, makeAxeMesh, tuneRaiderAnim } from './models';
 import { blocked, query, moveCircle, blockingCol } from './collide';
 import { bloodDrop, bloodPool } from './blood';
@@ -1044,29 +1044,18 @@ export function lineClear(ax, az, bx, bz) {
 	}
 	return true;
 }
-const _muzzle = new THREE.Vector3();
 const _chest = new THREE.Vector3();
-function muzzleOf(r) {
-	const w = r.weaponObj;
-	if (w) {
-		w.updateWorldMatrix(true, false);
-		_muzzle.set(0, 0.02, 0.78).applyMatrix4(w.matrixWorld);
-		return _muzzle;
-	}
-	return chestOf(r);
-}
-/** the beam the player sees: from the chest, straight at the aim point */
-function chestOf(r) {
-	const b = findBone(r.obj, "UpperChest") || findBone(r.obj, "Chest");
-	if (b) b.getWorldPosition(_chest);
-	else _chest.set(r.pos.x, r.pos.y + 1.45, r.pos.z);
-	_chest.x += Math.sin(r.heading) * 0.22;
-	_chest.z += Math.cos(r.heading) * 0.22;
-	return _chest;
-}
 function savedShoot() {
 	const own = gearBook().enemy.rifle.Shoot;
 	return !!(own?.arms && Object.keys(own.arms).length);
+}
+function laserClipOf(r, shooting) {
+	if (shooting || (r.shotPose ?? 0) > 0) return "Shoot";
+	if (r.aimMove || (r.animSpd ?? 0) > 0.4) return "AimWalk";
+	return "Aim";
+}
+function beamFrom(r, shooting) {
+	return laserStart(r.obj, r.weaponObj, laserClipOf(r, shooting), _chest);
 }
 function ensureLaser(r) {
 	if (r.laser) return r.laser;
@@ -1087,7 +1076,7 @@ function hideLaser(r) {
 /** the red beam stops on the first thing the shot itself would hit */
 function paintLaser(r) {
 	const line = ensureLaser(r);
-	const m = chestOf(r);
+	const m = beamFrom(r, (r.shotPose ?? 0) > 0);
 	const a = r.aimAt;
 	let dx = a.x - m.x, dy = a.y - m.y, dz = a.z - m.z;
 	const len = Math.hypot(dx, dy, dz) || 1;
@@ -1144,7 +1133,7 @@ function fireAt(r, player, dist, onMove) {
 	const chestX = player.pos.x, chestY = player.pos.y + 1.15, chestZ = player.pos.z;
 	const ax = r.aimAt.x - chestX, ay = r.aimAt.y - chestY, az = r.aimAt.z - chestZ;
 	if (ax * ax + ay * ay + az * az > 1.75 * 1.75) return false;
-	const m = chestOf(r);
+	const m = beamFrom(r, true);
 	let dx = r.aimAt.x - m.x, dy = r.aimAt.y - m.y, dz = r.aimAt.z - m.z;
 	const L = Math.hypot(dx, dy, dz) || 1;
 	dx /= L; dy /= L; dz /= L;
@@ -1963,6 +1952,7 @@ export function updateRaiders(dt, player) {
 		} else if ((aiming || shooting) && r.anim.acts.Aim) {
 			pose = raiderAim(r.anim, r, r.animSpd, shooting);
 			if (shooting) pose = "Shoot";
+			else if (r.aimMove) pose = "AimWalk";
 		} else {
 			pose = raiderMove(r.anim, r, r.animSpd);
 		}

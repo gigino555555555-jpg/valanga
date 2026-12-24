@@ -167,6 +167,8 @@ export function rememberRifleGrip(name = clip) {
     if (saved.freezeBones?.length) g.freezeBones = saved.freezeBones.slice();
   }
   if (typeof saved.yaw === 'number') g.yaw = saved.yaw;
+  if (typeof saved.laserH === 'number') g.laserH = saved.laserH;
+  if (saved.laserGun) g.laserGun = true;
   putGrip(name, g);
 }
 /** horizontal facing of the player, degrees, saved on the bow pose of this clip */

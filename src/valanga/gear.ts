@@ -85,6 +85,8 @@ export function copyGrip(g: RifleGrip): RifleGrip {
   if (typeof g.freezeLeft === 'boolean') o.freezeLeft = g.freezeLeft;
   if (g.freezeBones?.length) o.freezeBones = g.freezeBones.filter((n) => (ARM_BONES as readonly string[]).includes(n));
   if (typeof g.yaw === 'number') o.yaw = g.yaw;
+  if (typeof g.laserH === 'number' && isFinite(g.laserH)) o.laserH = Math.max(-0.8, Math.min(1.2, Math.round(g.laserH * 100) / 100));
+  if (g.laserGun) o.laserGun = true;
   const swing = parseSwing(g.swing);
   if (swing) o.swing = swing;
   return o;
@@ -213,8 +215,40 @@ let aimGuide: THREE.Line | null = null;
 let aimMark: THREE.Mesh | null = null;
 const _guideA = new THREE.Vector3();
 const _guideB = new THREE.Vector3();
-/** Straight chest laser for Nemici → Fucile, poses Mira and Sparo. Editor only. */
-export function paintEnemyLaser(on: boolean) {
+function laserGrip(clip: string): RifleGrip | undefined {
+  const bookG = book.enemy.rifle;
+  return bookG[clip] ?? (clip === 'AimWalk' || clip === 'Shoot' ? bookG.Aim : undefined);
+}
+/** where the enemy rifle beam starts. Height lifts it; laserGun sticks it to the muzzle. The shot still aims at the player. */
+export function laserStart(model: THREE.Object3D, weapon: THREE.Object3D | null, clip: string, out: THREE.Vector3) {
+  const g = laserGrip(clip);
+  const h = g?.laserH ?? 0;
+  if (g?.laserGun && weapon) {
+    weapon.updateWorldMatrix(true, false);
+    out.set(0, 0.02, 0.78).applyMatrix4(weapon.matrixWorld);
+  } else {
+    const chest = findBone(model, 'UpperChest') || findBone(model, 'Chest');
+    if (chest) chest.getWorldPosition(out);
+    else out.set(model.position.x, model.position.y + 1.45, model.position.z);
+    const yaw = model.rotation.y;
+    out.x += Math.sin(yaw) * 0.22;
+    out.z += Math.cos(yaw) * 0.22;
+  }
+  out.y += h;
+  return out;
+}
+export function readLaserFit(clip: string) {
+  const g = laserGrip(clip);
+  return { h: g?.laserH ?? 0, gun: !!g?.laserGun };
+}
+export function writeLaserFit(clip: string, h: number, gun: boolean) {
+  const g = copyGrip(gripAt('enemy', 'rifle', clip));
+  g.laserH = Math.max(-0.8, Math.min(1.2, Math.round(h * 100) / 100));
+  g.laserGun = gun;
+  putGripAt('enemy', 'rifle', clip, g);
+}
+/** Editor guide. The far end stays at chest height, straight ahead: that stand-in is the player. */
+export function paintEnemyLaser(on: boolean, clip = 'Aim') {
   const root = dummy?.root;
   if (!on || !root?.visible) {
     if (aimGuide) aimGuide.visible = false;
@@ -234,13 +268,9 @@ export function paintEnemyLaser(on: boolean) {
     aimMark.renderOrder = 12;
     G.scene.add(aimMark);
   }
-  const chest = findBone(root, 'UpperChest') || findBone(root, 'Chest');
-  if (chest) chest.getWorldPosition(_guideA);
-  else _guideA.set(root.position.x, root.position.y + 1.45, root.position.z);
+  laserStart(root, dummy!.rifle, clip, _guideA);
   const yaw = root.rotation.y;
-  _guideA.x += Math.sin(yaw) * 0.22;
-  _guideA.z += Math.cos(yaw) * 0.22;
-  _guideB.set(_guideA.x + Math.sin(yaw) * 14, _guideA.y, _guideA.z + Math.cos(yaw) * 14);
+  _guideB.set(root.position.x + Math.sin(yaw) * 12, root.position.y + 1.15, root.position.z + Math.cos(yaw) * 12);
   const pos = aimGuide.geometry.attributes.position as THREE.BufferAttribute;
   pos.setXYZ(0, _guideA.x, _guideA.y, _guideA.z);
   pos.setXYZ(1, _guideB.x, _guideB.y, _guideB.z);
