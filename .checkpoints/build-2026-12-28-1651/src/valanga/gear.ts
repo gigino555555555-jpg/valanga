@@ -85,6 +85,9 @@ export function copyGrip(g: RifleGrip): RifleGrip {
   if (typeof g.freezeLeft === 'boolean') o.freezeLeft = g.freezeLeft;
   if (g.freezeBones?.length) o.freezeBones = g.freezeBones.filter((n) => (ARM_BONES as readonly string[]).includes(n));
   if (typeof g.yaw === 'number') o.yaw = g.yaw;
+  if (typeof g.laserH === 'number' && isFinite(g.laserH)) o.laserH = Math.max(-0.8, Math.min(1.2, Math.round(g.laserH * 100) / 100));
+  if (g.laserGun) o.laserGun = true;
+  if (typeof g.laserLen === 'number' && isFinite(g.laserLen)) o.laserLen = Math.max(0.05, Math.min(12, Math.round(g.laserLen * 100) / 100));
   const swing = parseSwing(g.swing);
   if (swing) o.swing = swing;
   return o;
@@ -208,6 +211,100 @@ export function showEnemy(at: THREE.Vector3, heading: number) {
   d.axe.visible = tool === 'axe';
 }
 export function hideEnemy() { if (dummy) dummy.root.visible = false; }
+
+let aimGuide: THREE.Line | null = null;
+let aimMark: THREE.Mesh | null = null;
+const _guideA = new THREE.Vector3();
+const _guideB = new THREE.Vector3();
+const _yawQ = new THREE.Quaternion();
+const _yawE = new THREE.Euler();
+function worldYaw(model: THREE.Object3D) {
+  model.updateWorldMatrix(true, false);
+  model.getWorldQuaternion(_yawQ);
+  _yawE.setFromQuaternion(_yawQ, 'YXZ');
+  return _yawE.y;
+}
+function laserGripOf(who: FitWho, clip: string): RifleGrip | undefined {
+  const bookG = who === 'enemy' ? book.enemy.rifle : book.player.rifle;
+  return bookG[clip] ?? (clip === 'AimWalk' || clip === 'Shoot' ? bookG.Aim : undefined);
+}
+/** Beam start. Height lifts it; laserGun sticks it to the muzzle. Gameplay uses this only for raiders. */
+export function laserStart(model: THREE.Object3D, weapon: THREE.Object3D | null, clip: string, out: THREE.Vector3, who: FitWho = 'enemy') {
+  const g = laserGripOf(who, clip);
+  const h = g?.laserH ?? 0;
+  if (g?.laserGun && weapon) {
+    weapon.updateWorldMatrix(true, false);
+    out.set(0, 0.02, 0.78).applyMatrix4(weapon.matrixWorld);
+  } else {
+    const chest = findBone(model, 'UpperChest') || findBone(model, 'Chest');
+    if (chest) chest.getWorldPosition(out);
+    else {
+      model.getWorldPosition(out);
+      out.y += 1.45;
+    }
+    const yaw = worldYaw(model);
+    out.x += Math.sin(yaw) * 0.22;
+    out.z += Math.cos(yaw) * 0.22;
+  }
+  out.y += h;
+  return out;
+}
+export function readLaserFit(clip: string, who: FitWho = 'enemy') {
+  const g = laserGripOf(who, clip);
+  return { h: g?.laserH ?? 0, gun: !!g?.laserGun, len: g?.laserLen ?? 12 };
+}
+/** Saved enemy beam length, in metres. Undefined until that pose has been saved. */
+export function laserLength(clip: string): number | undefined {
+  const n = laserGripOf('enemy', clip)?.laserLen;
+  if (typeof n !== 'number' || !isFinite(n)) return undefined;
+  return Math.max(0.05, Math.min(12, n));
+}
+export function writeLaserFit(clip: string, h: number, gun: boolean, who: FitWho = 'enemy', len = 12) {
+  const g = copyGrip(gripAt(who, 'rifle', clip));
+  g.laserH = Math.max(-0.8, Math.min(1.2, Math.round(h * 100) / 100));
+  g.laserGun = gun;
+  if (who === 'enemy') g.laserLen = Math.max(0.05, Math.min(12, Math.round(len * 100) / 100));
+  putGripAt(who, 'rifle', clip, g);
+}
+/** Editor guide only. The far dot is the aim center: the player for a raider, the crosshair for the hero. Never drawn on the hero in play. */
+export function paintPoseLaser(on: boolean, clip: string, who: FitWho, model: THREE.Object3D | null, weapon: THREE.Object3D | null) {
+  if (!on || !model) {
+    if (aimGuide) aimGuide.visible = false;
+    if (aimMark) aimMark.visible = false;
+    return;
+  }
+  if (!aimGuide) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+    const mat = new THREE.LineBasicMaterial({ color: 0xff2218, transparent: true, opacity: 0.92, depthTest: false });
+    aimGuide = new THREE.Line(geo, mat);
+    aimGuide.frustumCulled = false;
+    aimGuide.renderOrder = 12;
+    G.scene.add(aimGuide);
+    aimMark = new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 8), new THREE.MeshBasicMaterial({ color: 0xff2218, depthTest: false }));
+    aimMark.frustumCulled = false;
+    aimMark.renderOrder = 12;
+    G.scene.add(aimMark);
+  }
+  laserStart(model, weapon, clip, _guideA, who);
+  model.getWorldPosition(_guideB);
+  const yaw = worldYaw(model);
+  const aimX = _guideB.x + Math.sin(yaw) * 12;
+  const aimY = _guideB.y + 1.15;
+  const aimZ = _guideB.z + Math.cos(yaw) * 12;
+  let dx = aimX - _guideA.x, dy = aimY - _guideA.y, dz = aimZ - _guideA.z;
+  const span = Math.hypot(dx, dy, dz) || 1;
+  dx /= span; dy /= span; dz /= span;
+  const reach = who === 'enemy' ? Math.min(readLaserFit(clip, 'enemy').len, span) : span;
+  const pos = aimGuide.geometry.attributes.position as THREE.BufferAttribute;
+  pos.setXYZ(0, aimX - dx * reach, aimY - dy * reach, aimZ - dz * reach);
+  pos.setXYZ(1, aimX, aimY, aimZ);
+  pos.needsUpdate = true;
+  aimGuide.geometry.computeBoundingSphere();
+  aimGuide.visible = true;
+  aimMark!.position.set(aimX, aimY, aimZ);
+  aimMark!.visible = true;
+}
 
 const _p = new THREE.Vector3();
 const _q = new THREE.Quaternion();

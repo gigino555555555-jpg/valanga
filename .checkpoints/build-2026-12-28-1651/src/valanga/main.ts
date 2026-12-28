@@ -280,6 +280,8 @@ async function boot() {
   }, { passive: false });
   const camTarget = new THREE.Vector3().copy(P.pos);
   setCamTargetRef(camTarget);
+  const lookAhead = new THREE.Vector2();
+  const smoothedNdc = new THREE.Vector2();
   const ray = new THREE.Raycaster(), plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), ndc = new THREE.Vector2();
   const resize = () => {
     const w = host.clientWidth, h = host.clientHeight;
@@ -309,12 +311,14 @@ async function boot() {
     if (dbg.on) sharedUniforms.uPlayerP.value.set(0, -9999, 0); // nothing turns see-through while editing
     if (!dbg.on) uiKeys();
     const playing = started && G.mode !== 'title' && !dbg.on;
+    let pointerOn = false;
     if (inp.mouse.has && playing && !G.uiOpen) {
       const el = document.elementFromPoint(inp.mouse.x, inp.mouse.y);
       const onCanvas = !el || el === renderer.domElement || renderer.domElement.contains(el);
       if (onCanvas) {
         const r = renderer.domElement.getBoundingClientRect();
         ndc.set(((inp.mouse.x - r.left) / r.width) * 2 - 1, -((inp.mouse.y - r.top) / r.height) * 2 + 1);
+        pointerOn = true;
         ray.setFromCamera(ndc, camera);
         plane.constant = -(P.pos.y + 1.1);
         ray.ray.intersectPlane(plane, P.aim);
@@ -358,9 +362,34 @@ async function boot() {
     const pitch = THREE.MathUtils.degToRad(started && !dbg.on ? shot.pitch : (P.inCar ? 52 : 56));
     const yaw = started && !dbg.on ? THREE.MathUtils.degToRad(shot.yaw) : Math.PI / 4;
     const D = zoom;
-    camera.position.set(camTarget.x + Math.cos(pitch) * D * Math.sin(yaw), camTarget.y + Math.sin(pitch) * D, camTarget.z + Math.cos(pitch) * D * Math.cos(yaw));
+    const mapOn = !!document.querySelector('.bigmap.on');
+    const indoors = buildingZoom || shelterZoomNow();
+    const aimCam = started && !dbg.on && !mapOn && !indoors && G.uiOpen !== 'inv' && G.uiOpen !== 'craft' && G.uiOpen !== 'pause' && !P.inCar && inp.mouse.right && (G.held === 'rifle' || G.held === 'bow' || G.held === 'axe');
+    const ndcK = 1 - Math.exp(-3.2 * rdt);
+    const ntx = aimCam ? ndc.x : 0, nty = aimCam ? ndc.y : 0;
+    smoothedNdc.x += (ntx - smoothedNdc.x) * ndcK;
+    smoothedNdc.y += (nty - smoothedNdc.y) * ndcK;
+    let wantX = 0, wantZ = 0;
+    if (aimCam) {
+      const len = Math.hypot(smoothedNdc.x, smoothedNdc.y);
+      if (len >= 0.12) {
+        const sy = Math.sin(yaw), cy = Math.cos(yaw);
+        const rx = cy, rz = -sy;
+        const fx = -sy, fz = -cy;
+        const dx = rx * smoothedNdc.x + fx * smoothedNdc.y, dz = rz * smoothedNdc.x + fz * smoothedNdc.y;
+        const dl = Math.hypot(dx, dz) || 1;
+        const reach = (G.held === 'axe' ? 3 : 7.5) * Math.min(1, len / 0.85);
+        wantX = dx / dl * reach;
+        wantZ = dz / dl * reach;
+      }
+    }
+    const lookK = 1 - Math.exp(-(aimCam ? 2.6 : 3.4) * rdt);
+    lookAhead.x += (wantX - lookAhead.x) * lookK;
+    lookAhead.y += (wantZ - lookAhead.y) * lookK;
+    const lx = lookAhead.x, lz = lookAhead.y;
+    camera.position.set(camTarget.x + lx + Math.cos(pitch) * D * Math.sin(yaw), camTarget.y + Math.sin(pitch) * D, camTarget.z + lz + Math.cos(pitch) * D * Math.cos(yaw));
     if (G.shake > 0) { G.shake = Math.max(0, G.shake - rdt); camera.position.x += (Math.random() - 0.5) * G.shake * 0.6; camera.position.y += (Math.random() - 0.5) * G.shake * 0.6; }
-    camera.lookAt(camTarget);
+    camera.lookAt(camTarget.x + lx, camTarget.y, camTarget.z + lz);
     if (G.wet > 0.04) {
       const m = 0.016 * G.wet * (G.stats.warmth < 22 ? 1.7 : 1);
       camera.position.x += Math.sin(G.t * 19) * m;
@@ -369,6 +398,11 @@ async function boot() {
     updateBars(playing ? rdt : 0);
     updateEditor(rdt);
     camera.updateMatrixWorld();
+    if (pointerOn) {
+      ray.setFromCamera(ndc, camera);
+      plane.constant = -(P.pos.y + 1.1);
+      ray.ray.intersectPlane(plane, P.aim);
+    }
     updateTreeLod(camera);
     syncAxe(dbg.on);
     if (playing) updateObjectiveHighlights(rdt, camera, P.pos);

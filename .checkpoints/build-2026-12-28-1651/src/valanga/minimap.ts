@@ -11,8 +11,6 @@ import { trees, buildings, pathDist } from './world';
 import { fires } from './entities';
 import { car } from './vehicle';
 import { raiders } from './actors';
-import { visionReach } from './cover';
-import { angleDiff } from './util';
 
 let EXT = 300, SZ = 768, MPP = (EXT * 2) / SZ; // world metres per map pixel (set from the valley size)
 let world: HTMLCanvasElement;
@@ -150,41 +148,41 @@ function drawCones(ctx: CanvasRenderingContext2D, cx: number, cy: number, s: num
     const half = (rifle ? 48 : 44) * Math.PI / 180;
     const reach = rifle ? 21 : 12;
     const [sx, sy] = toScreen(r.pos.x - px, r.pos.z - pz, s);
-    const far = rad + reach * s + 6;
+    const far = rad + reach * s + 8;
     if (sx * sx + sy * sy > far * far) continue;
-    const h = r.heading || 0;
-    const y = (r.pos.y || 0) + 1.5;
-    const steps = 4;
-    let lens: number[] = r.coneLens;
-    if (!lens || lens.length !== steps + 1 || (r.coneT ?? 0) <= G.t || Math.abs(angleDiff(r.coneH || 0, h)) > 0.35) {
-      lens = [];
-      for (let i = 0; i <= steps; i++) {
-        const a = h - half + (half * 2 * i) / steps;
-        lens.push(visionReach(r.pos.x, y, r.pos.z, Math.sin(a), Math.cos(a), reach));
-      }
-      r.coneLens = lens;
-      r.coneH = h;
-      r.coneT = G.t + 0.35;
-    }
-    ctx.beginPath();
-    ctx.moveTo(cx + sx, cy + sy);
-    for (let i = 0; i <= steps; i++) {
-      const a = h - half + (half * 2 * i) / steps;
-      const dx = Math.sin(a), dz = Math.cos(a);
-      const len = lens[i];
-      const [ex, ey] = toScreen(r.pos.x + dx * len - px, r.pos.z + dz * len - pz, s);
-      ctx.lineTo(cx + ex, cy + ey);
-    }
-    ctx.closePath();
+    const h = r.headYaw ?? r.heading ?? 0;
+    const [fx, fy] = toScreen(Math.sin(h), Math.cos(h), 1);
+    const ang = Math.atan2(fy, fx);
+    const ox = cx + sx, oy = cy + sy, len = reach * s;
     const alert = r.alert ?? 0;
-    ctx.fillStyle = alert >= 2 ? 'rgba(220,42,36,0.34)' : alert === 1 ? 'rgba(240,196,48,0.32)' : 'rgba(70,196,214,0.30)';
-    ctx.fill();
-    // the body dot comes later: the cone can already be on the map while the raider is still outside it
+    const col = alert >= 2 ? [220, 42, 36] : alert === 1 ? [240, 196, 48] : [56, 206, 170];
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(ox, oy);
+    ctx.arc(ox, oy, len, ang - half, ang + half);
+    ctx.closePath();
+    ctx.clip();
+    const g = ctx.createRadialGradient(ox, oy, len * 0.04, ox, oy, len);
+    g.addColorStop(0, `rgba(${col[0]},${col[1]},${col[2]},0.10)`);
+    g.addColorStop(0.62, `rgba(${col[0]},${col[1]},${col[2]},0.40)`);
+    g.addColorStop(0.9, `rgba(${col[0]},${col[1]},${col[2]},0.24)`);
+    g.addColorStop(1, `rgba(${col[0]},${col[1]},${col[2]},0)`);
+    ctx.fillStyle = g;
+    ctx.fillRect(ox - len - 1, oy - len - 1, len * 2 + 2, len * 2 + 2);
+    ctx.restore();
+    ctx.strokeStyle = `rgba(${col[0]},${col[1]},${col[2]},0.9)`;
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.moveTo(ox, oy);
+    ctx.lineTo(ox + Math.cos(ang - half) * len, oy + Math.sin(ang - half) * len);
+    ctx.moveTo(ox, oy);
+    ctx.lineTo(ox + Math.cos(ang + half) * len, oy + Math.sin(ang + half) * len);
+    ctx.stroke();
     const dot = rad * 0.46;
     if (sx * sx + sy * sy > dot * dot) continue;
     ctx.fillStyle = '#e23b3b';
     ctx.beginPath();
-    ctx.arc(cx + sx, cy + sy, 3.2, 0, Math.PI * 2);
+    ctx.arc(ox, oy, 3.2, 0, Math.PI * 2);
     ctx.fill();
   }
 }
