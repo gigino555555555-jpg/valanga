@@ -900,7 +900,8 @@ export function damageRaider(r, dmg, zone, shot) {
 	r.alert = 2;
 	r.lose = 8;
 	r.susT = 0;
-	bloodPuff(r.pos.x, r.pos.y + 1.2, r.pos.z);
+	r.flinch = zone === "head" ? 0.28 : 0.16;
+	bloodPuff(r.pos.x, r.pos.y + (zone === "head" ? 1.55 : 1.2), r.pos.z);
 	if (zone) for (let k = 0; k < 4; k++) bloodDrop(r.pos.x + (Math.random() - .5) * 1.2, r.pos.z + (Math.random() - .5) * 1.2, .08 + Math.random() * .1);
 	if (r.hp <= 0) {
 		killRaider(r);
@@ -1878,8 +1879,10 @@ export function updateRaiders(dt, player) {
 		const goalD = Math.hypot(tx - r.pos.x, tz - r.pos.z);
 		if (want > 0 && goalD < 1.45) want *= Math.max(0, (goalD - 0.2) / 1.25);
 		const cruise = r.cruise || 0;
-		const rate = (want > cruise ? 6.4 : want < 0.05 ? 14 : 8.2) * dt;
-		r.cruise = cruise + Math.max(-rate, Math.min(rate, want - cruise));
+		const flinchLeft = r.flinch ?? 0;
+		if (flinchLeft > 0) r.flinch = flinchLeft - dt;
+		const rate = (flinchLeft > 0 ? 18 : (want > cruise ? 6.4 : want < 0.05 ? 14 : 8.2)) * dt;
+		r.cruise = flinchLeft > 0 ? 0 : cruise + Math.max(-rate, Math.min(rate, want - cruise));
 		if (r.cruise < 0.05) r.cruise = 0;
 		const desired = Math.atan2(tx - r.pos.x, tz - r.pos.z);
 		const goalNearPlayer = Math.hypot(tx - player.pos.x, tz - player.pos.z) < 2.5;

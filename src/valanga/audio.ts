@@ -2,6 +2,8 @@
 export class Sfx {
   ctx: AudioContext | null = null; master!: GainNode; windG!: GainNode; stormG!: GainNode; stormF!: BiquadFilterNode; engG!: GainNode; engO!: OscillatorNode; engF!: BiquadFilterNode;
   fireG!: GainNode; rev!: ConvolverNode; noiseBuf!: AudioBuffer;
+  private hurtF: BiquadFilterNode | null = null;
+  private beatG: GainNode | null = null;
   private clips = new Map<string, AudioBuffer>();
   private beds = false;
   private circleAt = 0;
@@ -14,7 +16,13 @@ export class Sfx {
     if (this.ctx) { void this.ctx.resume(); return; }
     const C = new AudioContext();
     this.ctx = C;
-    this.master = C.createGain(); this.master.gain.value = 0.8; this.master.connect(C.destination);
+    this.master = C.createGain(); this.master.gain.value = 0.8;
+    this.hurtF = C.createBiquadFilter(); this.hurtF.type = 'lowpass'; this.hurtF.frequency.value = 18000; this.hurtF.Q.value = 0.5;
+    this.master.connect(this.hurtF); this.hurtF.connect(C.destination);
+    this.beatG = C.createGain(); this.beatG.gain.value = 0;
+    const beatF = C.createBiquadFilter(); beatF.type = 'lowpass'; beatF.frequency.value = 160;
+    const beat = C.createOscillator(); beat.type = 'sine'; beat.frequency.value = 52;
+    beat.connect(beatF); beatF.connect(this.beatG); this.beatG.connect(C.destination); beat.start();
     const len = C.sampleRate * 2;
     this.noiseBuf = C.createBuffer(1, len, C.sampleRate);
     const d = this.noiseBuf.getChannelData(0);
@@ -169,6 +177,23 @@ export class Sfx {
   shot() {
     if (this.clips.get('rifle')) { this.playClip('rifle', 0.7); return; }
     this.noise(0.9, 800, 1.0, 'lowpass', true, 0.8); this.tone(90, 30, 0.5, 0.7, 'sine');
+  }
+  /** dry crack, layered over the gunshot when the round is a headshot */
+  headshot() {
+    this.tone(2100, 380, 0.06, 0.2, 'square');
+    this.tone(1600, 700, 0.08, 0.1, 'triangle', false, 0.012);
+    this.noise(0.045, 3800, 0.16, 'highpass');
+  }
+  /** 0..1 wound pressure: muffles the world and ticks a buried heartbeat */
+  setWound(level: number) {
+    if (!this.ctx || !this.hurtF || !this.beatG) return;
+    const k = Math.max(0, Math.min(1, level));
+    const t = this.t();
+    this.hurtF.frequency.setTargetAtTime(k < 0.04 ? 18000 : 1400 + (1 - k) * 9000, t, 0.25);
+    const bpm = 68 + k * 46;
+    const phase = (this.ctx.currentTime * bpm / 60) % 1;
+    const thump = phase < 0.07 ? 1 : phase < 0.14 ? 0.4 : 0;
+    this.beatG.gain.setTargetAtTime(k < 0.04 ? 0 : k * 0.2 * thump, t, 0.02);
   }
   /** cone just turned yellow: the raiders are alerted */
   alertYellow() {
