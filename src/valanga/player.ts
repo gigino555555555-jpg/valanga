@@ -27,7 +27,7 @@ import { stampOval, trailAt, surfaceY, focusSnow, tossClumps } from './snowlayer
 import { snowThick } from './terrain';
 import { shackPlacing, updateShackPlace, refreshShackOffer, shackLine, shackUseR, updateShackCutaway, shackHeatKeep } from './shack';
 import { shelterKeepsFire } from './shelter';
-import { clipShot, bulletImpact } from './cover';
+import { clipShot, bulletImpact, shotTracer } from './cover';
 import { firePlacing, startFirePlacing, updateFirePlace } from './fireplace';
 import { pushOutOfWalls, deckAt, pushOutOfFills } from './rockwall';
 import { beginGateFrame, pushGateBody, holdGateBody } from './gate';
@@ -401,7 +401,7 @@ export function hurt(d, cause) {
 	G.flash = .6;
 	G.shake = .35;
 	G.woundKick = 0.16;
-	sfx.hurt();
+	sfx.hurt(P);
 	if (!P.inCar && P.lock <= .1) {
 		P.anim.oneShot("Hit", .08, 1.4);
 	}
@@ -1763,53 +1763,39 @@ function shoot(target) {
 	const dir = P.heading;
 	P.anim.oneShot("Shoot", .06, 1.25, false, true);
 	rifleCd = .42;
-	sfx.shot();
+	sfx.shot(0);
 	G.shake = .5;
 	const fx = Math.sin(dir), fz = Math.cos(dir);
 	const mx = P.pos.x + fx * .9, mz = P.pos.z + fz * .9, my = P.pos.y + 1.35;
-	for (let i = 0; i < 10; i++) G.add.emit({
-		x: mx,
-		y: my,
-		z: mz,
-		vx: fx * 8 + (Math.random() - .5) * 2,
-		vy: (Math.random() - .5) * 2,
-		vz: fz * 8 + (Math.random() - .5) * 2,
-		max: .12,
-		s0: .5,
-		s1: .1,
-		r: 1,
-		g: .8,
-		b: .4,
-		a: 1,
-		drag: 4
+	for (let i = 0; i < 4; i++) G.add.emit({
+		x: mx, y: my, z: mz,
+		vx: fx * 1.2 + (Math.random() - .5) * .5,
+		vy: (Math.random() - .5) * .4,
+		vz: fz * 1.2 + (Math.random() - .5) * .5,
+		max: .08, s0: .28, s1: .05, r: 1, g: .82, b: .45, a: 1, drag: 6
 	});
-	for (let i = 0; i < 6; i++) G.smoke.emit({
-		x: mx,
-		y: my,
-		z: mz,
-		vx: fx * 2,
-		vy: .4,
-		vz: fz * 2,
-		max: 1.5,
-		s0: .2,
-		s1: 1.2,
-		r: .7,
-		g: .7,
-		b: .7,
-		a: .35,
-		drag: 2
+	for (let i = 0; i < 4; i++) G.smoke.emit({
+		x: mx, y: my, z: mz,
+		vx: fx * 1.1, vy: .35, vz: fz * 1.1,
+		max: .7, s0: .14, s1: .55, r: .7, g: .7, b: .7, a: .32, drag: 2.4
 	});
+	let ex = mx + fx * 40, ey = my, ez = mz + fz * 40;
 	if (target) {
 		const tx = target.pos.x, ty = (target.pos.y || P.pos.y) + 1.2, tz = target.pos.z;
 		const wall = clipShot(mx, my, mz, tx, ty, tz, 0.04, 0.92);
 		if (wall) {
 			bulletImpact(wall.x, wall.y, wall.z);
+			ex = wall.x; ey = wall.y; ez = wall.z;
 			target = null;
-		}
+		} else { ex = tx; ey = ty; ez = tz; }
 	} else {
 		const wall = clipShot(mx, my, mz, mx + fx * 48, my, mz + fz * 48, 0.04, 1);
-		if (wall) bulletImpact(wall.x, wall.y, wall.z);
+		if (wall) {
+			bulletImpact(wall.x, wall.y, wall.z);
+			ex = wall.x; ey = wall.y; ez = wall.z;
+		}
 	}
+	shotTracer(mx, my, mz, ex, ey, ez);
 	if (target) {
 		const head = Math.random() < (G.aim.chance || 0.08);
 		const max = "type" in target ? ACFG[target.type].hp : target.maxHp || 90;

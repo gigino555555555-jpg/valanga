@@ -23,7 +23,7 @@ import { updateRope } from './rope';
 import { initWalls } from './rockwall';
 import { initGates } from './gate';
 import { initShelters, updateShelters, shelterZoomNow, shelterProtects, shelterCovers } from './shelter';
-import { initCovers } from './cover';
+import { initCovers, updateTracers } from './cover';
 import { updateBlizzard, resetBlizzard, blizzardBed, blizzardVeil } from './blizzard';
 import { initCaves } from './caves';
 import { initEditor, updateEditor, dbg, initTreeEdit, applyLevelTrees, setCamTargetRef, restoreCopiedSites } from './editor';
@@ -450,6 +450,7 @@ async function boot() {
     G.smoke.mistGain = stormBed;
     if (stormBed > 0.01) G.smoke.cullMist((x, y, z) => shelterCovers(x, y, z));
     G.smoke.update(dt, G.windVec);
+    updateTracers(dt);
     // windblown snow off the ground. In a blizzard this vapour fades with the storm and never enters a shelter.
     if (playing && W.wind > 0.35 && Math.random() < dt * W.wind * W.wind * 34) {
       const a = Math.random() * 6.28, rr = 4 + Math.random() * 18;
