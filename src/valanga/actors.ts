@@ -1433,34 +1433,34 @@ function pathOpen(ax, az, bx, bz) {
 	if (blocked(ax, az, bx, bz)) return false;
 	return true;
 }
-/** a point just past the near end of the wall, rock or prop that stands between here and the goal. */
+/** a point past the near corner, offset off the face, so the path arcs around instead of sliding along the wall. */
 function skirt(ax, az, gx, gz) {
 	const wall = steerAround(ax, az, gx, gz);
+	const legOpen = (x0, z0, x1, z1) => !blockingCol(x0, z0, x1, z1);
+	if (wall && legOpen(ax, az, wall.x, wall.z) && legOpen(wall.x, wall.z, gx, gz)) return wall;
 	const col = blockingCol(ax, az, gx, gz);
 	if (!col) return wall;
 	const b = col.kind === 'c'
 		? { minX: col.x - col.r, maxX: col.x + col.r, minZ: col.z - col.r, maxZ: col.z + col.r }
 		: col;
 	if (b.maxX - b.minX > 70 || b.maxZ - b.minZ > 70) return wall;
-	const pad = 1.8;
-	const mx = (b.minX + b.maxX) * 0.5, mz = (b.minZ + b.maxZ) * 0.5;
-	const pts = [
-		{ x: b.minX - pad, z: mz },
-		{ x: b.maxX + pad, z: mz },
-		{ x: mx, z: b.minZ - pad },
-		{ x: mx, z: b.maxZ + pad },
-	];
-	let best = null, cost = 1e9;
-	for (const p of pts) {
-		if (blockingCol(ax, az, p.x, p.z)) continue;
-		if (navMaskOn() && navSpawnRank('raider', p.x, p.z) === 0) continue;
-		const c = Math.hypot(p.x - ax, p.z - az) + Math.hypot(gx - p.x, gz - p.z);
-		if (c < cost) { cost = c; best = p; }
-	}
-	if (!best) return wall;
-	if (!wall) return best;
-	const cw = Math.hypot(wall.x - ax, wall.z - az) + Math.hypot(gx - wall.x, gz - wall.z);
-	return cw < cost ? wall : best;
+	const pick = (pad) => {
+		const pts = [
+			{ x: b.minX - pad, z: b.minZ - pad },
+			{ x: b.maxX + pad, z: b.minZ - pad },
+			{ x: b.minX - pad, z: b.maxZ + pad },
+			{ x: b.maxX + pad, z: b.maxZ + pad },
+		];
+		let best = null, cost = 1e9;
+		for (const p of pts) {
+			if (navMaskOn() && navSpawnRank('raider', p.x, p.z) === 0) continue;
+			if (!legOpen(ax, az, p.x, p.z) || !legOpen(p.x, p.z, gx, gz)) continue;
+			const c = Math.hypot(p.x - ax, p.z - az) + Math.hypot(gx - p.x, gz - p.z);
+			if (c < cost) { cost = c; best = p; }
+		}
+		return best;
+	};
+	return pick(2.8) || pick(4.6) || wall;
 }
 function pickLook(r) {
 	const a = (r.face || 0) + (R() < 0.5 ? -1 : 1) * (0.7 + R() * 1.5);
@@ -1942,14 +1942,20 @@ export function updateRaiders(dt, player) {
 			tx = sideBy.x; tz = sideBy.z;
 			if (want < SPD_WALK) want = SPD_WALK;
 		}
+		let skirting = false;
 		if (want > 0.15) {
-			const side = skirt(r.pos.x, r.pos.z, tx, tz);
-			if (side) {
-				const lost = r.skirtX == null || (r.skirtT ?? 0) <= 0 || blockingCol(r.pos.x, r.pos.z, r.skirtX, r.skirtZ);
-				if (lost) { r.skirtX = side.x; r.skirtZ = side.z; r.skirtT = 1.8; }
-				r.skirtT -= dt;
-				tx = r.skirtX; tz = r.skirtZ;
-			} else r.skirtT = 0;
+			const goalX = tx, goalZ = tz;
+			const wayShut = !!blockingCol(r.pos.x, r.pos.z, goalX, goalZ) || (navMaskOn() && navLineBlocked("raider", r.pos.x, r.pos.z, goalX, goalZ));
+			if (!wayShut) r.skirtX = null;
+			else {
+				const at = r.skirtX == null ? 99 : Math.hypot((r.skirtX as number) - r.pos.x, (r.skirtZ as number) - r.pos.z);
+				const stale = r.skirtX == null || at < 1.15 || !!blockingCol(r.pos.x, r.pos.z, r.skirtX, r.skirtZ);
+				if (stale) {
+					const side = skirt(r.pos.x, r.pos.z, goalX, goalZ);
+					if (side) { r.skirtX = side.x; r.skirtZ = side.z; }
+				}
+				if (r.skirtX != null) { tx = r.skirtX; tz = r.skirtZ; skirting = true; }
+			}
 		}
 		const prevFace = r.face ?? r.heading;
 		const ox = r.pos.x, oz = r.pos.z;
@@ -1964,7 +1970,7 @@ export function updateRaiders(dt, player) {
 		if (r.cruise < 0.05) r.cruise = 0;
 		const desired = goalD > 0.35 ? Math.atan2(tx - r.pos.x, tz - r.pos.z) : prevFace;
 		const goalNearPlayer = Math.hypot(tx - player.pos.x, tz - player.pos.z) < 2.5;
-		const follow = sees && goalNearPlayer && r.cruise > 0.25 && navLineBlocked("raider", r.pos.x, r.pos.z, tx, tz);
+		const follow = !skirting && sees && goalNearPlayer && r.cruise > 0.25 && navLineBlocked("raider", r.pos.x, r.pos.z, tx, tz);
 		const steppedR = agentSteer.step(r, {
 			kind: "raider", heading: desired, wishSpeed: r.cruise, dt, radius: .35, footOffset: 0,
 			pressing: r.cruise > .2, followFlow: follow,
