@@ -1510,6 +1510,38 @@ function skirt(ax, az, gx, gz) {
 	};
 	return pick(2.8) || pick(4.6) || wall;
 }
+/** something solid within a couple of metres along the way they want to go. */
+function aheadBlocked(x, z, gx, gz) {
+	const dx = gx - x, dz = gz - z;
+	const len = Math.hypot(dx, dz) || 1;
+	const reach = Math.min(2.2, len);
+	const px = x + (dx / len) * reach, pz = z + (dz / len) * reach;
+	if (blockingCol(x, z, px, pz)) return true;
+	if (navMaskOn() && navLineBlocked('raider', x, z, px, pz)) return true;
+	return false;
+}
+/** a short sideways step off a wall, rock or scene prop. Null when the way ahead is open. */
+function slipOff(x, z, gx, gz) {
+	if (!aheadBlocked(x, z, gx, gz)) return null;
+	const dx = gx - x, dz = gz - z;
+	const len = Math.hypot(dx, dz) || 1;
+	const fx = dx / len, fz = dz / len;
+	const sides = [{ x: -fz, z: fx }, { x: fz, z: -fx }];
+	let best = null, score = 1e9;
+	for (const s of sides) {
+		const px = x + s.x * 2.6, pz = z + s.z * 2.6;
+		if (blockingCol(x, z, px, pz)) continue;
+		if (navMaskOn() && navSpawnRank('raider', px, pz) === 0) continue;
+		const farx = x + s.x * 4.4, farz = z + s.z * 4.4;
+		const dead = !!blockingCol(px, pz, farx, farz) || (navMaskOn() && navSpawnRank('raider', farx, farz) === 0);
+		const c = Math.hypot(gx - px, gz - pz) + (dead ? 9 : 0);
+		if (c < score) { score = c; best = { x: px, z: pz }; }
+	}
+	if (best) return best;
+	const bx = x - fx * 1.7, bz = z - fz * 1.7;
+	if (!blockingCol(x, z, bx, bz) && (!navMaskOn() || navSpawnRank('raider', bx, bz) !== 0)) return { x: bx, z: bz };
+	return null;
+}
 function pickLook(r) {
 	const a = (r.face || 0) + (R() < 0.5 ? -1 : 1) * (0.7 + R() * 1.5);
 	r.sweepX = r.pos.x + Math.sin(a) * 1.4;
@@ -2006,8 +2038,20 @@ export function updateRaiders(dt, player) {
 		let skirting = false;
 		if (want > 0.15) {
 			const goalX = tx, goalZ = tz;
+			const pressed = aheadBlocked(r.pos.x, r.pos.z, goalX, goalZ);
 			const wayShut = !!blockingCol(r.pos.x, r.pos.z, goalX, goalZ) || (navMaskOn() && navLineBlocked("raider", r.pos.x, r.pos.z, goalX, goalZ));
-			if (!wayShut) r.skirtX = null;
+			if (pressed) {
+				const keep = r.skirtX != null && Math.hypot((r.skirtX as number) - r.pos.x, (r.skirtZ as number) - r.pos.z) > 0.75 && !blockingCol(r.pos.x, r.pos.z, r.skirtX, r.skirtZ);
+				if (!keep) {
+					const slip = slipOff(r.pos.x, r.pos.z, goalX, goalZ);
+					if (slip) { r.skirtX = slip.x; r.skirtZ = slip.z; }
+					else if (r.skirtX != null && blockingCol(r.pos.x, r.pos.z, r.skirtX, r.skirtZ)) r.skirtX = null;
+				}
+				if (r.skirtX != null) {
+					tx = r.skirtX; tz = r.skirtZ; skirting = true;
+					want = Math.min(want, SPD_WALK);
+				}
+			} else if (!wayShut) r.skirtX = null;
 			else {
 				const at = r.skirtX == null ? 99 : Math.hypot((r.skirtX as number) - r.pos.x, (r.skirtZ as number) - r.pos.z);
 				const stale = r.skirtX == null || at < 1.15 || !!blockingCol(r.pos.x, r.pos.z, r.skirtX, r.skirtZ);
@@ -2058,16 +2102,22 @@ export function updateRaiders(dt, player) {
 					else calmYellow(r);
 				}
 			}
-		} else if (sees && r.cruise > 0.45 && movedR < 0.012) {
+		} else if (r.cruise > 0.2 && movedR < 0.012) {
 			r.stall = (r.stall || 0) + dt;
-			if (r.stall > 0.3) {
+			if (r.stall > 0.22) {
 				r.stall = 0;
+				r.slipFlip = -(r.slipFlip || 1);
+				const hx = tx - r.pos.x, hz = tz - r.pos.z;
+				const n = Math.hypot(hx, hz) || 1;
+				const sx = (-hz / n) * r.slipFlip, sz = (hx / n) * r.slipFlip;
+				const px = r.pos.x + sx * 2.6, pz = r.pos.z + sz * 2.6;
+				if (!blockingCol(r.pos.x, r.pos.z, px, pz) && (!navMaskOn() || navSpawnRank('raider', px, pz) !== 0)) {
+					r.skirtX = px; r.skirtZ = pz;
+				} else {
+					r.skirtX = r.pos.x - (hx / n) * 1.6;
+					r.skirtZ = r.pos.z - (hz / n) * 1.6;
+				}
 				r.cruise = SPD_WALK;
-				const nx = -(tz - oz), nz = tx - ox;
-				const n = Math.hypot(nx, nz) || 1;
-				r.skirtX = r.pos.x + (nx / n) * 2.4;
-				r.skirtZ = r.pos.z + (nz / n) * 2.4;
-				r.skirtT = 0.7;
 			}
 		} else r.stall = 0;
 		const stuckR = navRedStuck(r, "raider", r.pos.x, r.pos.z, dt, movedR, follow && r.cruise > 1);
