@@ -28,8 +28,10 @@ import { inp } from './input';
 import { level, adopt, snapshot, readStore, writeStore, PRESET_KEYS, PresetKey, LightPreset, defaultLight, defaultPost, defaultGameCam, PostLook, TreeEdit, TreeAdd, PropEdit, PropAdd, ModelDef, ModelPlace, defaultOpts, EntPlace, EntKind, ENT_KINDS, PatrolRoute, defaultPackFit, RIFLE_BONES, ARM_BONES, TORSO_BONES, cargoScale, BED_LOGS, BED_CRATES, type VehicleSpawn, type RockWall, type GateWall, type ShelterZone, type CoverZone, type FixtureEdit } from './leveldata';
 import { P, poseIdleForPack, setPackEditing, setPackPreview, touchPack, commitPackFit, movePackBone, applyPackFit, exitCar, seatForVehicleTest, giveItem, setHeld, setRifleEditing, setRiflePreview, showRifleClip, stepRifleEditor, rememberRifleGrip, commitRifleGrips, readRifleGrip, moveRifleBone, resetRifleGrip, rifleEditorClip, setRiflePaused, rememberArmBone, clearArmPose, setArmFreeze, setBoneFreeze, boneFreezeState, armFreezeState, releaseEditorWeapon, riflePreviewOn, poseYawDeg, setPoseYaw } from './player';
 import { fitWeapon, fitAnim, fitModel, useFit, placeEnemy, clearEnemy, copyCurrentPose, pasteCurrentPose, resetAnimPose, setColpoGait, colpoGaitName, setColpoTime, setColpoDur, markColpoFrame, deleteColpoFrame, colpoTime, colpoDur, colpoKeyTimes } from './fitbridge';
-import { clipNames, paintPoseLaser, readLaserFit, writeLaserFit } from './gear';
+import { clipNames, paintPoseLaser, readLaserFit, writeLaserFit, enemyModel, enemyAnim } from './gear';
 import { RIFLE_ANIMS, findBone } from './models';
+import { blankClip, BONE_LABEL, captureBones, capturePlants, clipByName, customRun, deleteClip, duplicateClip, library, mirrorEuler, previewCustomClip, putBone, sampleFrame, saveClip, solveFootIk, stopCustomLibrary, STUDIO_BONES, type FootPlant } from './customanims';
+import type { CustomClip, CustomFrame } from './leveldata';
 import { car, poseVehicle, readVehicle, commitVehicle, resetVehicleSpawn, touchVehicle, ensureBed, resetBed, setTestDrive, isTestDrive, layoutLogs } from './vehicle';
 import { moveAxe, clearAxe } from './worldaxe';
 import { addEnt, removeEnt, rebuildEnt, moveEnt, liveOf, showHelpers, KIND_NAMES, WEAPON_NAMES, SOUNDS, SPAWN_TYPES, ANIMAL_NAMES, objectChoices, retargetEnemy } from './spawns';
@@ -831,7 +833,7 @@ export function initEditor(scene: THREE.Scene, cam: THREE.PerspectiveCamera, can
     if (!sel || obj !== proxy) return;
     proxy.updateMatrix(); sel.set(proxy.matrix.clone()); sel.record(); markDirty(); fillSel();
   });
-  tc.addEventListener('dragging-changed', (e) => { if (!(e as unknown as { value: boolean }).value) { flushBounds(); sel?.done?.(); if (mainTab === 'baracca') renderHutPanel(); if (rifleEditorClip() === 'Colpo2') syncColpoRow(); } });
+  tc.addEventListener('dragging-changed', (e) => { if (!(e as unknown as { value: boolean }).value) { flushBounds(); sel?.done?.(); if (mainTab === 'baracca') renderHutPanel(); if (rifleEditorClip() === 'Colpo2') syncColpoRow(); if (mainTab === 'studio') commitStudioBone(); } });
   const helper = tc.getHelper(); helper.visible = false; scene.add(helper);
   // The drag plane is 100 km wide and only hidden via material.visible. The AO
   // pass swaps in its own material, so that plane was blacking out part of the view
@@ -899,6 +901,7 @@ export function toggle(force?: boolean) {
     else if (mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy') enterRifleEdit();
     else if (mainTab === 'vehicle') enterVehicleEdit();
     else if (mainTab === 'baracca') enterHutTab();
+    else if (mainTab === 'studio') enterStudio();
     renderWorldList();
     if (isTestDrive()) status('Prova ancora attiva: chiudi l\'editor e premi E per risalire. Fine prova la annulla.');
   } else {
@@ -910,6 +913,7 @@ export function toggle(force?: boolean) {
     leaveRifleEdit();
     leaveVehicleEdit();
     leaveHutTab();
+    leaveStudio();
     setEditorInterior(false);
     const ib = root.querySelector('#dz-int') as HTMLButtonElement | null;
     if (ib) ib.classList.remove('on');
@@ -1266,7 +1270,7 @@ function onDown(e: PointerEvent) {
     if (!rampA && g) rampA = { x: g.x, z: g.z };
     return;
   }
-  down = { x: e.clientX, y: e.clientY, b: e.button, moved: false, gizmo: e.button === 0 && tc.axis !== null && (!!sel || mainTab === 'pack' || mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy' || mainTab === 'vehicle' || mainTab === 'baracca') };
+  down = { x: e.clientX, y: e.clientY, b: e.button, moved: false, gizmo: e.button === 0 && tc.axis !== null && (!!sel || mainTab === 'pack' || mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy' || mainTab === 'vehicle' || mainTab === 'baracca' || mainTab === 'studio') };
 }
 function onMove(e: PointerEvent) {
   if (dbg.on && e.target === dom) moveCursor(e.clientX, e.clientY, e.shiftKey);
@@ -1341,6 +1345,7 @@ function onUp(e: PointerEvent) {
     return;
   }
   if (mainTab === 'baracca') { pickHutAt(e.clientX, e.clientY); return; }
+  if (mainTab === 'studio') { pickStudioBone(e.clientX, e.clientY); return; }
   if (mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy') return;
   pick(e.clientX, e.clientY);
   if (mainTab === 'gates' && sel?.kind !== 'gate') {
@@ -2055,7 +2060,453 @@ export function updateEditor(dt: number) {
   if (Math.abs(camera.far - far) > 50) { camera.far = far; camera.updateProjectionMatrix(); }
   G.hour = dbg.hour;
   restorePlayer();
+  if (mainTab === 'studio') tickStudio(dt);
   if (sel) { sel.get(_m).decompose(_p, _q, _s); ring.position.set(_p.x, _p.y + 0.15, _p.z); ring.scale.setScalar(Math.max(0.6, sel.r0 * (sel.kind === 'tree' ? _s.y : (_s.x + _s.z) / 2))); }
+}
+
+// ---------------------------------------------------------------- studio pose
+let studioDraft: CustomClip = blankClip('hero', 'pose');
+let studioBone = 'Spine';
+let studioTime = 0;
+let studioIk = true;
+let studioPlants: FootPlant[] = [];
+let studioMarkers: THREE.Mesh[] = [];
+let studioArrow: THREE.ArrowHelper | null = null;
+let studioTarget: THREE.Mesh | null = null;
+let studioFill = false;
+let copiedStudio: Record<string, [number, number, number, number]> | null = null;
+const studioRay = new THREE.Raycaster();
+const studioNdc = new THREE.Vector2();
+const _stE = new THREE.Euler();
+function studioHost() {
+  if (studioDraft.target === 'raider') {
+    const model = enemyModel();
+    return { obj: model, model, anim: enemyAnim() };
+  }
+  const model = P.model as THREE.Object3D;
+  return { obj: model, model, anim: P.anim };
+}
+function studioModel() { return studioHost().model as THREE.Object3D | null; }
+function legBone(name: string) { return /Leg|Foot|Hips/.test(name); }
+function studioKey(): CustomFrame {
+  if (studioDraft.category === 'pose') return studioDraft.frames[0];
+  let hit = studioDraft.frames.find((f) => Math.abs(f.time - studioTime) < 0.03);
+  if (!hit) {
+    const model = studioModel();
+    hit = { time: Math.round(studioTime * 100) / 100, bones: model ? captureBones(model) : {} };
+    studioDraft.frames.push(hit);
+    studioDraft.frames.sort((a, b) => a.time - b.time);
+  }
+  return hit;
+}
+function applyStudioAuthoring() {
+  const model = studioModel();
+  if (!model || customRun(studioHost())) return;
+  const pose = sampleFrame(studioDraft, studioDraft.category === 'pose' ? 0 : studioTime);
+  const use = studioDraft.bodyMask === 'upper'
+    ? STUDIO_BONES.filter((n) => !/Leg|Foot|Hips/.test(n))
+    : STUDIO_BONES;
+  for (const n of use) {
+    const q = pose[n];
+    const b = q && findBone(model, n);
+    if (!b || !q) continue;
+    b.quaternion.set(q[0], q[1], q[2], q[3]).normalize();
+  }
+  if (studioIk && studioDraft.bodyMask === 'full' && !legBone(studioBone)) {
+    if (!studioPlants.length) studioPlants = capturePlants(model);
+    solveFootIk(model, studioPlants);
+  }
+  model.updateWorldMatrix(true, true);
+}
+function commitStudioBone() {
+  const model = studioModel();
+  const b = model && findBone(model, studioBone);
+  if (!b) return;
+  putBone(studioKey(), studioBone, b.quaternion);
+  markDirty();
+  renderStudioKeys();
+  syncStudioSliders();
+}
+function syncStudioSliders() {
+  const model = studioModel();
+  const b = model && findBone(model, studioBone);
+  if (!b || !root) return;
+  _stE.setFromQuaternion(b.quaternion, 'XYZ');
+  const deg = (r: number) => Math.round(THREE.MathUtils.radToDeg(r) * 10) / 10;
+  studioFill = true;
+  const set = (id: string, v: number) => { const el = root!.querySelector(id) as HTMLInputElement | null; if (el) el.value = String(v); };
+  set('#dz-st-x', deg(_stE.x)); set('#dz-st-xr', deg(_stE.x));
+  set('#dz-st-y', deg(_stE.y)); set('#dz-st-yr', deg(_stE.y));
+  set('#dz-st-z', deg(_stE.z)); set('#dz-st-zr', deg(_stE.z));
+  studioFill = false;
+}
+function writeStudioEuler() {
+  if (studioFill) return;
+  const model = studioModel();
+  const b = model && findBone(model, studioBone);
+  if (!b || !root) return;
+  const num = (id: string) => parseFloat((root!.querySelector(id) as HTMLInputElement).value) || 0;
+  b.quaternion.setFromEuler(_stE.set(THREE.MathUtils.degToRad(num('#dz-st-x')), THREE.MathUtils.degToRad(num('#dz-st-y')), THREE.MathUtils.degToRad(num('#dz-st-z')), 'XYZ'));
+  commitStudioBone();
+}
+function renderStudioBones() {
+  const box = root?.querySelector('#dz-st-bones') as HTMLElement | null;
+  if (!box) return;
+  box.innerHTML = STUDIO_BONES.map((n) => `<button type="button" data-sb="${n}" class="${n === studioBone ? 'on' : ''}">${BONE_LABEL[n]}</button>`).join('');
+  box.querySelectorAll<HTMLButtonElement>('button[data-sb]').forEach((b) => (b.onclick = () => selectStudioBone(b.dataset.sb || 'Spine')));
+}
+function renderStudioList() {
+  const sel = root?.querySelector('#dz-st-list') as HTMLSelectElement | null;
+  if (!sel) return;
+  const items = library().filter((c) => c.target === studioDraft.target);
+  sel.innerHTML = `<option value="">— libreria —</option>` + items.map((c) => `<option value="${c.name}">${c.name}</option>`).join('');
+  sel.value = items.some((c) => c.name === studioDraft.name) ? studioDraft.name : '';
+}
+function renderStudioKeys() {
+  const box = root?.querySelector('#dz-st-keys') as HTMLElement | null;
+  const animBox = root?.querySelector('#dz-st-anim') as HTMLElement | null;
+  if (animBox) animBox.style.display = studioDraft.category === 'anim' ? '' : 'none';
+  if (!box) return;
+  box.innerHTML = studioDraft.frames.map((f) => `<button type="button" data-sk="${f.time}" class="${Math.abs(f.time - studioTime) < 0.03 ? 'on' : ''}">${f.time.toFixed(2)}s</button>`).join('') || '<span class="dz-help">Nessun frame.</span>';
+  box.querySelectorAll<HTMLButtonElement>('button[data-sk]').forEach((b) => (b.onclick = () => {
+    stopCustomLibrary(studioHost(), 0);
+    studioTime = parseFloat(b.dataset.sk || '0');
+    applyStudioAuthoring();
+    fillStudioFields();
+  }));
+}
+function fillStudioFields() {
+  if (!root) return;
+  studioFill = true;
+  const set = (id: string, v: string) => { const el = root!.querySelector(id) as HTMLInputElement | HTMLSelectElement | null; if (el) el.value = v; };
+  const chk = (id: string, v: boolean) => { const el = root!.querySelector(id) as HTMLInputElement | null; if (el) el.checked = v; };
+  set('#dz-st-who', studioDraft.target);
+  set('#dz-st-cat', studioDraft.category);
+  set('#dz-st-name', studioDraft.name);
+  set('#dz-st-face', studioDraft.facingMode);
+  set('#dz-st-yaw', String(studioDraft.facingYawOffset));
+  set('#dz-st-yawr', String(studioDraft.facingYawOffset));
+  set('#dz-st-fin', String(studioDraft.fadeIn));
+  set('#dz-st-finr', String(studioDraft.fadeIn));
+  set('#dz-st-fout', String(studioDraft.fadeOut));
+  set('#dz-st-foutr', String(studioDraft.fadeOut));
+  set('#dz-st-mask', studioDraft.bodyMask);
+  set('#dz-st-dur', String(studioDraft.duration));
+  set('#dz-st-durr', String(studioDraft.duration));
+  set('#dz-st-speed', String(studioDraft.speed));
+  set('#dz-st-speedr', String(studioDraft.speed));
+  const t = studioDraft.category === 'pose' ? 0 : studioTime;
+  set('#dz-st-time', String(Math.round(t * 100) / 100));
+  const tr = root.querySelector('#dz-st-timer') as HTMLInputElement | null;
+  if (tr) { tr.max = String(studioDraft.duration); tr.value = String(Math.min(studioDraft.duration, t)); }
+  const tn = root.querySelector('#dz-st-time') as HTMLInputElement | null;
+  if (tn) tn.max = String(studioDraft.duration);
+  chk('#dz-st-loop', studioDraft.loop);
+  chk('#dz-st-ik', studioIk);
+  studioFill = false;
+  renderStudioList();
+  renderStudioBones();
+  renderStudioKeys();
+  syncStudioSliders();
+}
+function showStudioBody() {
+  const host = studioHost();
+  const model = host.model as THREE.Object3D | null;
+  if (!model) return;
+  if (studioDraft.target === 'raider') {
+    model.visible = true;
+    model.position.set(P.pos.x, P.pos.y, P.pos.z);
+    model.rotation.y = P.heading;
+    if (P.model) (P.model as THREE.Object3D).visible = false;
+  } else {
+    clearEnemy();
+    model.visible = true;
+  }
+  host.anim?.play?.('Idle');
+  host.anim?.update?.(0.016);
+  studioPlants = capturePlants(model);
+  if (!studioMarkers.length) {
+    const geo = new THREE.SphereGeometry(0.045, 8, 6);
+    for (const n of STUDIO_BONES) {
+      const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0x7ec8ff, depthTest: false }));
+      m.name = 'studio:' + n;
+      m.userData.bone = n;
+      m.frustumCulled = false;
+      m.renderOrder = 20;
+      G.scene.add(m);
+      studioMarkers.push(m);
+    }
+  }
+  for (const m of studioMarkers) m.visible = true;
+  if (!studioArrow) {
+    studioArrow = new THREE.ArrowHelper(new THREE.Vector3(0, 0, 1), new THREE.Vector3(), 1.3, 0xffcc66, 0.28, 0.16);
+    studioArrow.renderOrder = 20;
+    G.scene.add(studioArrow);
+  }
+  studioArrow.visible = true;
+  if (!studioTarget) {
+    studioTarget = new THREE.Mesh(new THREE.SphereGeometry(0.12, 10, 8), new THREE.MeshBasicMaterial({ color: 0xff5544, depthTest: false }));
+    studioTarget.frustumCulled = false;
+    G.scene.add(studioTarget);
+  }
+  studioTarget.visible = studioDraft.facingMode !== 'keep';
+  dbg.target.set(P.pos.x, P.pos.y + 1.2, P.pos.z);
+  dbg.yaw = P.heading + Math.PI;
+  dbg.pitch = 0.15;
+  dbg.dist = 3.2;
+  selectStudioBone(studioBone);
+}
+function selectStudioBone(name: string) {
+  studioBone = name;
+  const model = studioModel();
+  const b = model && findBone(model, name);
+  renderStudioBones();
+  if (!b) return;
+  tc.setMode('rotate');
+  tc.setSpace('local');
+  tc.setSize(0.4);
+  tc.attach(b);
+  tc.getHelper().visible = true;
+  syncStudioSliders();
+  for (const m of studioMarkers) {
+    const mat = m.material as THREE.MeshBasicMaterial;
+    mat.color.set(m.userData.bone === name ? 0xffb14a : 0x7ec8ff);
+  }
+}
+function pickStudioBone(x: number, y: number) {
+  const rect = dom.getBoundingClientRect();
+  studioNdc.set(((x - rect.left) / rect.width) * 2 - 1, -((y - rect.top) / rect.height) * 2 + 1);
+  studioRay.setFromCamera(studioNdc, camera);
+  const hit = studioRay.intersectObjects(studioMarkers, false)[0];
+  if (hit) selectStudioBone(String(hit.object.userData.bone || 'Spine'));
+}
+function studioWeapon(kind: string) {
+  const model = studioModel();
+  if (!model) return;
+  const show = (obj: THREE.Object3D | null | undefined, on: boolean) => { if (obj) obj.visible = on; };
+  if (studioDraft.target === 'hero') {
+    show(P.rifle as THREE.Object3D, kind === 'rifle');
+    show(P.axe as THREE.Object3D, kind === 'axe');
+    show(P.bow as THREE.Object3D, kind === 'bow');
+  } else {
+    const hand = findBone(model, 'RightHand');
+    const groups = hand ? hand.children.filter((c) => c.type === 'Group') : [];
+    if (groups[0]) groups[0].visible = kind === 'rifle';
+    if (groups[1]) groups[1].visible = kind === 'axe';
+  }
+}
+function tickStudio(dt: number) {
+  const host = studioHost();
+  const model = host.model as THREE.Object3D | null;
+  if (!model) return;
+  const run = customRun(host);
+  if (run) host.anim?.update?.(dt);
+  else if (!tc.dragging) applyStudioAuthoring();
+  model.updateWorldMatrix(true, true);
+  for (const m of studioMarkers) {
+    const b = findBone(model, String(m.userData.bone));
+    if (!b) { m.visible = false; continue; }
+    m.visible = true;
+    b.getWorldPosition(m.position);
+  }
+  if (studioArrow) {
+    const dir = new THREE.Vector3(Math.sin(model.rotation.y), 0, Math.cos(model.rotation.y));
+    studioArrow.position.set(model.position.x, model.position.y + 1.6, model.position.z);
+    studioArrow.setDirection(dir);
+    studioArrow.visible = true;
+  }
+  if (studioTarget) {
+    const yaw = (P.heading ?? model.rotation.y);
+    studioTarget.position.set(model.position.x + Math.sin(yaw) * 3, model.position.y + 1.15, model.position.z + Math.cos(yaw) * 3);
+    studioTarget.visible = studioDraft.facingMode !== 'keep';
+  }
+}
+function enterStudio() {
+  leaveRifleEdit();
+  leavePackEdit();
+  leaveVehicleEdit();
+  if (P.inCar) exitCar();
+  select(null);
+  showStudioBody();
+  fillStudioFields();
+  applyStudioAuthoring();
+}
+function leaveStudio() {
+  stopCustomLibrary(studioHost(), 0);
+  for (const m of studioMarkers) m.visible = false;
+  if (studioArrow) studioArrow.visible = false;
+  if (studioTarget) studioTarget.visible = false;
+  tc.setSpace('world');
+  tc.setSize(0.9);
+  if (tc.object) tc.detach();
+  clearEnemy();
+  if (P.model) (P.model as THREE.Object3D).visible = true;
+  studioWeapon('none');
+}
+function bindStudio() {
+  const q = <T extends HTMLElement>(s: string) => root.querySelector(s) as T;
+  const readDraft = () => {
+    if (studioFill) return;
+    studioDraft.target = (q<HTMLSelectElement>('#dz-st-who').value === 'raider' ? 'raider' : 'hero');
+    const cat = q<HTMLSelectElement>('#dz-st-cat').value === 'anim' ? 'anim' : 'pose';
+    if (cat !== studioDraft.category) {
+      studioDraft.category = cat;
+      if (cat === 'pose') studioDraft.frames = [{ time: 0, bones: studioDraft.frames[0]?.bones ?? {} }];
+      studioTime = 0;
+    }
+    studioDraft.name = q<HTMLInputElement>('#dz-st-name').value.trim().slice(0, 48);
+    studioDraft.facingMode = q<HTMLSelectElement>('#dz-st-face').value as CustomClip['facingMode'];
+    studioDraft.bodyMask = q<HTMLSelectElement>('#dz-st-mask').value === 'upper' ? 'upper' : 'full';
+    studioDraft.loop = q<HTMLInputElement>('#dz-st-loop').checked;
+    const num = (id: string, a: number, b: number, f: number) => {
+      const v = parseFloat(q<HTMLInputElement>(id).value);
+      return Number.isFinite(v) ? Math.min(b, Math.max(a, v)) : f;
+    };
+    studioDraft.facingYawOffset = num('#dz-st-yaw', -180, 180, 0);
+    studioDraft.fadeIn = num('#dz-st-fin', 0.15, 1.2, 0.35);
+    studioDraft.fadeOut = num('#dz-st-fout', 0.15, 1.2, 0.35);
+    studioDraft.duration = num('#dz-st-dur', 0.2, 10, 1);
+    studioDraft.speed = num('#dz-st-speed', 0.25, 2.5, 1);
+    studioIk = q<HTMLInputElement>('#dz-st-ik').checked;
+    studioDraft.footIk = studioIk;
+  };
+  const pair = (range: string, num: string, apply: () => void) => {
+    q<HTMLInputElement>(range).oninput = () => { if (studioFill) return; q<HTMLInputElement>(num).value = q<HTMLInputElement>(range).value; apply(); };
+    q<HTMLInputElement>(num).oninput = () => { if (studioFill) return; q<HTMLInputElement>(range).value = q<HTMLInputElement>(num).value; apply(); };
+  };
+  q<HTMLSelectElement>('#dz-st-who').onchange = () => { stopCustomLibrary(studioHost(), 0); readDraft(); showStudioBody(); fillStudioFields(); };
+  q<HTMLSelectElement>('#dz-st-cat').onchange = () => { readDraft(); fillStudioFields(); };
+  q<HTMLInputElement>('#dz-st-name').oninput = () => readDraft();
+  q('#dz-st-save').onclick = () => {
+    readDraft();
+    const name = saveClip(studioDraft);
+    if (!name) { status('Scrivi un nome, per esempio scaldare_mani.', true); return; }
+    studioDraft = JSON.parse(JSON.stringify(clipByName(name))) as CustomClip;
+    markDirty();
+    fillStudioFields();
+    status('Posa «' + name + '» in libreria. Salva il mondo per fissarla.');
+  };
+  q('#dz-st-load').onclick = () => {
+    const name = q<HTMLSelectElement>('#dz-st-list').value;
+    const clip = clipByName(name);
+    if (!clip) return;
+    stopCustomLibrary(studioHost(), 0);
+    studioDraft = JSON.parse(JSON.stringify(clip)) as CustomClip;
+    studioIk = clip.footIk !== false;
+    studioTime = 0;
+    showStudioBody();
+    applyStudioAuthoring();
+    fillStudioFields();
+  };
+  q('#dz-st-dup').onclick = () => {
+    readDraft();
+    if (!studioDraft.name || !clipByName(studioDraft.name)) { status('Salva prima la voce da copiare.', true); return; }
+    const copy = duplicateClip(studioDraft.name);
+    if (!copy) return;
+    studioDraft = JSON.parse(JSON.stringify(copy)) as CustomClip;
+    markDirty();
+    fillStudioFields();
+  };
+  q('#dz-st-del').onclick = () => {
+    if (!studioDraft.name || !deleteClip(studioDraft.name)) { status('Niente da eliminare.', true); return; }
+    const target = studioDraft.target;
+    studioDraft = blankClip(target, 'pose');
+    markDirty();
+    fillStudioFields();
+  };
+  q('#dz-st-new').onclick = () => {
+    stopCustomLibrary(studioHost(), 0);
+    const target = studioDraft.target;
+    studioDraft = blankClip(target, 'pose');
+    studioTime = 0;
+    showStudioBody();
+    fillStudioFields();
+  };
+  pair('#dz-st-xr', '#dz-st-x', writeStudioEuler);
+  pair('#dz-st-yr', '#dz-st-y', writeStudioEuler);
+  pair('#dz-st-zr', '#dz-st-z', writeStudioEuler);
+  q('#dz-st-mirror').onclick = () => {
+    const other = ({ LeftShoulder: 'RightShoulder', RightShoulder: 'LeftShoulder', LeftUpperArm: 'RightUpperArm', RightUpperArm: 'LeftUpperArm', LeftLowerArm: 'RightLowerArm', RightLowerArm: 'LeftLowerArm', LeftHand: 'RightHand', RightHand: 'LeftHand', LeftUpperLeg: 'RightUpperLeg', RightUpperLeg: 'LeftUpperLeg', LeftLowerLeg: 'RightLowerLeg', RightLowerLeg: 'LeftLowerLeg', LeftFoot: 'RightFoot', RightFoot: 'LeftFoot' } as Record<string, string>)[studioBone];
+    const model = studioModel();
+    const a = model && findBone(model, studioBone);
+    const b = other && model && findBone(model, other);
+    if (!a || !b || !other) { status('Questo osso non ha il gemello.', true); return; }
+    b.quaternion.copy(mirrorEuler(a.quaternion));
+    const key = studioKey();
+    putBone(key, studioBone, a.quaternion);
+    putBone(key, other, b.quaternion);
+    markDirty();
+    applyStudioAuthoring();
+  };
+  q('#dz-st-reset').onclick = () => {
+    const model = studioModel();
+    const b = model && findBone(model, studioBone);
+    if (!b) return;
+    b.quaternion.identity();
+    commitStudioBone();
+    applyStudioAuthoring();
+  };
+  q<HTMLSelectElement>('#dz-st-weapon').onchange = () => studioWeapon(q<HTMLSelectElement>('#dz-st-weapon').value);
+  q<HTMLInputElement>('#dz-st-ik').onchange = () => {
+    studioIk = q<HTMLInputElement>('#dz-st-ik').checked;
+    studioDraft.footIk = studioIk;
+    const model = studioModel();
+    if (model && studioIk) studioPlants = capturePlants(model);
+  };
+  const tune = () => { readDraft(); if (studioTarget) studioTarget.visible = studioDraft.facingMode !== 'keep'; };
+  q<HTMLSelectElement>('#dz-st-face').onchange = tune;
+  q<HTMLSelectElement>('#dz-st-mask').onchange = tune;
+  q<HTMLInputElement>('#dz-st-loop').onchange = tune;
+  pair('#dz-st-yawr', '#dz-st-yaw', tune);
+  pair('#dz-st-finr', '#dz-st-fin', tune);
+  pair('#dz-st-foutr', '#dz-st-fout', tune);
+  pair('#dz-st-durr', '#dz-st-dur', tune);
+  pair('#dz-st-speedr', '#dz-st-speed', tune);
+  pair('#dz-st-timer', '#dz-st-time', () => {
+    readDraft();
+    studioTime = Math.min(studioDraft.duration, Math.max(0, parseFloat(q<HTMLInputElement>('#dz-st-time').value) || 0));
+    stopCustomLibrary(studioHost(), 0);
+    applyStudioAuthoring();
+    renderStudioKeys();
+  });
+  q('#dz-st-play').onclick = () => {
+    readDraft();
+    const host = studioHost();
+    if (!previewCustomClip(host, studioDraft, studioTarget)) { status('Niente da riprodurre.', true); return; }
+    status('Play: sfuma in entrata, poi in uscita se non è in loop.');
+  };
+  q('#dz-st-stop').onclick = () => stopCustomLibrary(studioHost());
+  q('#dz-st-addk').onclick = () => {
+    readDraft();
+    if (studioDraft.category !== 'anim') return;
+    const model = studioModel();
+    if (!model) return;
+    const t = Math.round(studioTime * 100) / 100;
+    const bones = captureBones(model);
+    const i = studioDraft.frames.findIndex((f) => Math.abs(f.time - t) < 0.03);
+    if (i >= 0) studioDraft.frames[i] = { time: t, bones };
+    else studioDraft.frames.push({ time: t, bones });
+    studioDraft.frames.sort((a, b) => a.time - b.time);
+    markDirty();
+    renderStudioKeys();
+    status('Keyframe a ' + t.toFixed(2) + 's.');
+  };
+  q('#dz-st-delk').onclick = () => {
+    if (studioDraft.category !== 'anim' || studioDraft.frames.length < 2) return;
+    studioDraft.frames = studioDraft.frames.filter((f) => Math.abs(f.time - studioTime) >= 0.03);
+    if (!studioDraft.frames.length) studioDraft.frames.push({ time: 0, bones: {} });
+    markDirty();
+    renderStudioKeys();
+  };
+  q('#dz-st-copy').onclick = () => { copiedStudio = sampleFrame(studioDraft, studioTime); status('Frame copiato.'); };
+  q('#dz-st-paste').onclick = () => {
+    if (!copiedStudio) return;
+    const key = studioKey();
+    key.bones = JSON.parse(JSON.stringify(copiedStudio));
+    markDirty();
+    applyStudioAuthoring();
+    renderStudioKeys();
+  };
 }
 
 // ---------------------------------------------------------------- UI
@@ -2713,7 +3164,7 @@ function buildUI() {
   const pk = (label: string, id: string, a: number, b: number, st: number) => row(label, `<input type="range" id="${id}r" min="${a}" max="${b}" step="${st}"><input type="number" id="${id}" step="${st}">`);
   root = $(`<div class="dz" style="display:none">
     <div class="dz-head"><b>DEBUG · EDITOR</b><span id="dz-status"></span><button id="dz-exit" title="Esci (F9)">✕</button></div>
-    <div class="dz-tabs"><button data-t="vehicle" class="dz-tab-car">Veicolo</button><button data-t="map" class="on">Mappa</button><button data-t="models">Modelli</button><button data-t="buildings">Edifici</button><button data-t="roads">Strade</button><button data-t="sculpt">Terreno</button><button data-t="grass">Erba</button><button data-t="nav">Navigazione AI</button><button data-t="gates">Pareti invisibili</button><button data-t="shelter">Zona Riparo</button><button data-t="cover">Zone Copertura</button><button data-t="baracca">Baracca</button><button data-t="ents">Entità</button><button data-t="pack">Zaino</button><button data-t="rifle">Fucile</button><button data-t="bow">Arco</button><button data-t="axe">Ascia</button><button data-t="enemy">Nemici</button><button data-t="light">Luce</button><button data-t="camera">Camera</button><button data-t="fx">EFFETTI</button><button data-t="ui">Interfaccia</button><button data-t="save">Salva</button></div>
+    <div class="dz-tabs"><button data-t="vehicle" class="dz-tab-car">Veicolo</button><button data-t="map" class="on">Mappa</button><button data-t="models">Modelli</button><button data-t="buildings">Edifici</button><button data-t="roads">Strade</button><button data-t="sculpt">Terreno</button><button data-t="grass">Erba</button><button data-t="nav">Navigazione AI</button><button data-t="gates">Pareti invisibili</button><button data-t="shelter">Zona Riparo</button><button data-t="cover">Zone Copertura</button><button data-t="baracca">Baracca</button><button data-t="ents">Entità</button><button data-t="pack">Zaino</button><button data-t="rifle">Fucile</button><button data-t="bow">Arco</button><button data-t="axe">Ascia</button><button data-t="enemy">Nemici</button><button data-t="studio">Studio Pose & Animazioni</button><button data-t="light">Luce</button><button data-t="camera">Camera</button><button data-t="fx">EFFETTI</button><button data-t="ui">Interfaccia</button><button data-t="save">Salva</button></div>
     <div class="dz-body">
       <section data-p="map">
         <div class="dz-help">Trascina per muoverti · tasto destro (o Shift) per ruotare la visuale · rotella per lo zoom · WASD/frecce per scorrere · Q per girare · E posizione · R rotazione · Ctrl+C copia · Ctrl+V incolla · clic su qualsiasi elemento per sceglierlo</div>
@@ -2955,6 +3406,38 @@ function buildUI() {
         <div class="dz-btns"><button id="dz-enrifle" class="on">Fucile nemici</button><button id="dz-enaxe">Ascia nemici</button></div>
         <div id="dz-enhost"></div>
       </section>
+      <section data-p="studio" style="display:none">
+        <div class="dz-help"><b>Studio Pose & Animazioni.</b> Pose e animazioni tue, per il player o per il predone, salvate per nome. Non tocca le pose di Fucile, Arco e Ascia. <b>Salva / Aggiorna</b> le mette in libreria. <b>Salva il mondo</b> le fissa. In gioco: <code>playCustomLibrary(entity, nome, bersaglio)</code> e <code>stopCustomLibrary(entity)</code>. L'entrata e l'uscita sfumano, anche da camminata o corsa.</div>
+        <label class="dz-row"><span>Personaggio</span><select id="dz-st-who"><option value="hero">Player (hero)</option><option value="raider">Predone (raider)</option></select></label>
+        <label class="dz-row"><span>Categoria</span><select id="dz-st-cat"><option value="pose">Posa statica</option><option value="anim">Animazione</option></select></label>
+        <label class="dz-row"><span>Nome (ID)</span><input type="text" id="dz-st-name" maxlength="48" placeholder="es. scaldare_mani"></label>
+        <label class="dz-row"><span>In libreria</span><select id="dz-st-list"></select></label>
+        <div class="dz-btns"><button type="button" id="dz-st-save" class="main">Salva / Aggiorna</button><button type="button" id="dz-st-load">Carica</button><button type="button" id="dz-st-dup">Duplica</button><button type="button" id="dz-st-del">Elimina</button><button type="button" id="dz-st-new">Nuova / Reset</button></div>
+        <div class="dz-help">Pallini sul modello, o un bottone. Il gizmo ruota l'osso. I gradi sono fini.</div>
+        <div class="dz-btns" id="dz-st-bones"></div>
+        <label class="dz-row"><span>Rotazione X</span><input type="range" id="dz-st-xr" min="-180" max="180" step="0.5" value="0"><input type="number" id="dz-st-x" step="0.5" value="0"></label>
+        <label class="dz-row"><span>Rotazione Y</span><input type="range" id="dz-st-yr" min="-180" max="180" step="0.5" value="0"><input type="number" id="dz-st-y" step="0.5" value="0"></label>
+        <label class="dz-row"><span>Rotazione Z</span><input type="range" id="dz-st-zr" min="-180" max="180" step="0.5" value="0"><input type="number" id="dz-st-z" step="0.5" value="0"></label>
+        <div class="dz-btns"><button type="button" id="dz-st-mirror">Specchia Dx ↔ Sx</button><button type="button" id="dz-st-reset">Reset osso</button></div>
+        <label class="dz-row"><span>Anteprima arma</span><select id="dz-st-weapon"><option value="none">Nessuna</option><option value="axe">Ascia</option><option value="rifle">Fucile</option><option value="bow">Arco</option></select></label>
+        <label class="dz-row"><span>Blocca piedi a terra</span><input type="checkbox" id="dz-st-ik" checked></label>
+        <label class="dz-row"><span>Orientamento</span><select id="dz-st-face"><option value="keep">Mantieni direzione attuale</option><option value="faceTarget">Rivolto verso oggetto</option><option value="backToTarget">Spalle all'oggetto</option></select></label>
+        <label class="dz-row"><span>Offset angolo</span><input type="range" id="dz-st-yawr" min="-180" max="180" step="1" value="0"><input type="number" id="dz-st-yaw" step="1" value="0"></label>
+        <div class="dz-help">Freccia gialla: fronte del personaggio. Pallino rosso: bersaglio dell'anteprima, 3 m davanti. In gioco il bersaglio è quello che passi a playCustomLibrary.</div>
+        <label class="dz-row"><span>Sfumatura entrata</span><input type="range" id="dz-st-finr" min="0.15" max="1.2" step="0.05" value="0.35"><input type="number" id="dz-st-fin" step="0.05" value="0.35"></label>
+        <label class="dz-row"><span>Sfumatura uscita</span><input type="range" id="dz-st-foutr" min="0.15" max="1.2" step="0.05" value="0.35"><input type="number" id="dz-st-fout" step="0.05" value="0.35"></label>
+        <label class="dz-row"><span>Maschera</span><select id="dz-st-mask"><option value="full">Corpo intero</option><option value="upper">Solo busto e braccia</option></select></label>
+        <div class="dz-btns"><button type="button" id="dz-st-play" class="main">Play</button><button type="button" id="dz-st-stop">Stop</button></div>
+        <div id="dz-st-anim" style="display:none">
+          <label class="dz-row"><span>Durata (s)</span><input type="range" id="dz-st-durr" min="0.2" max="10" step="0.05" value="1.2"><input type="number" id="dz-st-dur" step="0.05" value="1.2"></label>
+          <label class="dz-row"><span>Tempo</span><input type="range" id="dz-st-timer" min="0" max="1.2" step="0.01" value="0"><input type="number" id="dz-st-time" step="0.01" value="0"></label>
+          <label class="dz-row"><span>Velocità</span><input type="range" id="dz-st-speedr" min="0.25" max="2.5" step="0.05" value="1"><input type="number" id="dz-st-speed" step="0.05" value="1"></label>
+          <label class="dz-row"><span>Loop</span><input type="checkbox" id="dz-st-loop" checked></label>
+          <div class="dz-btns"><button type="button" id="dz-st-addk">+ Aggiungi / Aggiorna Keyframe</button><button type="button" id="dz-st-delk">− Elimina Keyframe</button></div>
+          <div class="dz-btns"><button type="button" id="dz-st-copy">Copia Frame</button><button type="button" id="dz-st-paste">Incolla Frame</button></div>
+          <div class="dz-btns" id="dz-st-keys"></div>
+        </div>
+      </section>
       <section data-p="vehicle" style="display:none">
         <div class="dz-help">Il fuoristrada di inizio partita. Col gizmo lo sposti, lo ruoti e lo scali (1 sposta, 2 ruota, 3 scala). Resta appoggiato a terra: conta la direzione in cui guarda, non l'inclinazione. Scala 1 è la misura di adesso. Poi <b>Salva posizione</b> e <b>Salva il mondo</b>: ogni partita nuova lo trova lì. Più avanti il modello si potrà cambiare e questo punto resta.</div>
         ${pk('Posizione X', 'dz-vhx', -2000, 2000, 0.1)}
@@ -3061,10 +3544,12 @@ function buildUI() {
     const prevTab = mainTab;
     mainTab = b.dataset.t ?? 'map';
     if (prevTab === 'baracca' && mainTab !== 'baracca') leaveHutTab();
+    if (prevTab === 'studio' && mainTab !== 'studio') leaveStudio();
     if (mainTab === 'pack') enterPackEdit();
     else if (mainTab === 'rifle' || mainTab === 'axe' || mainTab === 'bow' || mainTab === 'enemy') enterRifleEdit();
     else if (mainTab === 'vehicle') enterVehicleEdit();
     else if (mainTab === 'baracca') enterHutTab();
+    else if (mainTab === 'studio') enterStudio();
     else {
       leavePackEdit();
       leaveRifleEdit();
@@ -3907,6 +4392,7 @@ function buildUI() {
   bindHut('#dz-htemp', '#dz-htempn', 'temp');
   bindHut('#dz-hstam', '#dz-hstamn', 'stam');
   bindHut('#dz-hhp', '#dz-hhpn', 'hp');
+  bindStudio();
   // models
   const glb = q<HTMLInputElement>('#dz-glb');
   q('#dz-glbpick').onclick = () => glb.click();

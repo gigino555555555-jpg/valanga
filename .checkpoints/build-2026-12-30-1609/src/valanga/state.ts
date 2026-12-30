@@ -42,15 +42,21 @@ export const G = {
   waterD: 0,
   /** future XP. Defaults stay at 0 so today's shots do not get easier. */
   skills: { headshotStabilityBonus: 0, headshotCapBonus: 0 },
-  /** aim charge 0..1, resulting headshot chance, and seconds left on the confirmed-crit flash */
-  aim: { steadiness: 0, chance: 0.08, crit: 0 },
+  /** aim charge 0..1, resulting headshot chance, seconds left on the confirmed-crit flash, hitmarker time, and whether the shot line is blocked */
+  aim: { steadiness: 0, chance: 0.08, crit: 0, mark: 0, blocked: false },
   /** seconds of gameplay pause on a confirmed headshot. Real time, audio and the editor keep running. */
   hitStop: 0,
   /** seconds left on the impact camera kick (decays in real time) */
   hitShake: 0,
   hitMag: 0,
+  /** micro kick on the player's own rifle shot or bow release. Real time. */
+  shotKick: 0,
+  shotKickDur: 0.08,
+  shotKickAmp: 0,
   /** seconds left on the blow that just landed on the player */
   woundKick: 0,
+  /** a rifle, an axe or the open storm has cut into his health. Clears only at full health. */
+  afflict: false,
 };
 export function notify(msg: string, kind: 'good' | 'bad' | 'info' = 'info') {
   window.dispatchEvent(new CustomEvent('notify', { detail: { msg, kind } }));

@@ -30,7 +30,7 @@ export function buildHUD() {
   r.appendChild($(`<div id="h-blizzard" class="blizzard-banner" hidden><b>VENTO GELIDO</b><span>1M 00s all'arrivo della Bufera...</span></div>`));
   r.appendChild($(`<div class="obj desk-only" id="h-obj"></div>`));
   r.appendChild($(`<div class="prompt" id="h-prompt"></div>`));
-  r.appendChild($(`<div id="h-reticle" class="reticle" hidden><i></i><i></i><i></i><i></i></div>`));
+  r.appendChild($(`<div id="h-reticle" class="reticle" hidden><i></i><i></i><i></i><i></i><b></b><b></b><b></b><b></b><s></s></div>`));
   r.appendChild($(`<div id="h-wound" class="wound-vig"></div>`));
   const btns = $(`<div class="btns"><button class="btn" id="bt-menu">≡ Menu <span class="desk-only">(Esc)</span></button><button class="btn" id="bt-inv"><span class="bic"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1" y="1" width="6" height="6" fill="none" stroke="#e7c27a" stroke-width="1.3"/><rect x="9" y="1" width="6" height="6" fill="none" stroke="#e7c27a" stroke-width="1.3"/><rect x="1" y="9" width="6" height="6" fill="none" stroke="#e7c27a" stroke-width="1.3"/><rect x="9" y="9" width="6" height="6" fill="none" stroke="#e7c27a" stroke-width="1.3"/></svg></span> Inventario <span class="desk-only">(I)</span></button><button class="btn" id="bt-craft"><span class="bic">${itemIcon('hammer')}</span> Crafting <span class="desk-only">(C)</span></button></div>`);
   r.appendChild(btns);
@@ -69,6 +69,8 @@ function buildHot() {
   });
 }
 const hh = (h: number) => `${String(Math.floor(h)).padStart(2, '0')}:${String(Math.floor((h % 1) * 60)).padStart(2, '0')}`;
+let painShown = 0;
+let painClock = 0;
 function paintAim() {
   const ret = document.getElementById('h-reticle');
   const vig = document.getElementById('h-wound');
@@ -84,19 +86,28 @@ function paintAim() {
       ret.style.top = `${inp.mouse.y + jy}px`;
       ret.style.setProperty('--steady', String(G.aim.steadiness || 0));
       ret.style.opacity = String(0.55 + (G.aim.steadiness || 0) * 0.45);
+      ret.classList.toggle('hit', (G.aim.mark || 0) > 0);
       ret.classList.toggle('crit', G.aim.crit > 0);
+      ret.classList.toggle('blocked', !!G.aim.blocked);
       ret.classList.toggle('cold', cold);
     }
   }
-  const low = G.stats.hp < 35 ? (35 - Math.max(0, G.stats.hp)) / 35 : 0;
-  const bleed = Math.min(1, (P.bleed || 0) / 2.2);
-  const hit = G.flash > 0.05 || G.woundKick > 0 ? 0.45 : 0;
-  const sev = Math.max(low, bleed, hit);
+  const hp = Math.max(0, Math.min(100, G.stats.hp));
+  if (hp >= 99.5) G.afflict = false;
+  const want = G.afflict && G.mode === 'play' ? (100 - hp) / 100 : 0;
+  const now = G.t;
+  const dt = painClock > 0 ? Math.min(0.05, Math.max(0.001, now - painClock)) : 0.016;
+  painClock = now;
+  const rate = want > painShown ? 14 : 1.8;
+  painShown += (want - painShown) * (1 - Math.exp(-rate * dt));
+  if (painShown < 0.004) painShown = 0;
+  const punch = G.afflict && G.woundKick > 0 ? (G.woundKick / 0.16) * 0.22 : 0;
+  const sev = Math.min(1, painShown + punch);
   if (vig) {
-    vig.style.opacity = sev > 0.02 && !editing ? String(0.18 + sev * 0.72) : '0';
+    vig.style.opacity = sev > 0.012 && !editing ? String(0.22 + sev * 0.7) : '0';
     vig.style.setProperty('--sev', String(sev));
   }
-  sfx.setWound(editing ? 0 : Math.max(low, bleed));
+  sfx.setWound(editing || G.mode !== 'play' ? 0 : sev);
 }
 let tick = 0;
 export function updateHUD() {

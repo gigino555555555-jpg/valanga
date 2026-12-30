@@ -1,4 +1,7 @@
 // Spatial hash of static colliders: circles, boxes, and the real triangles of scene props.
+import { heightAt } from './terrain';
+import { level } from './leveldata';
+import { wallAxes, WALL_THICK } from './rockwall';
 export interface Circle { kind: 'c'; x: number; z: number; r: number; tag?: string; ref?: unknown; active: boolean }
 export interface Box { kind: 'b'; minX: number; maxX: number; minZ: number; maxZ: number; maxY: number; tag?: string; active: boolean }
 export interface Poly {
@@ -414,4 +417,145 @@ function segHitsAabb(ax: number, az: number, bx: number, bz: number, minX: numbe
     else { if (t < t0) return false; if (t < t1) t1 = t; }
   }
   return t0 <= t1 && t1 >= 0 && t0 <= 1;
+}
+
+export interface BallHit { x: number; y: number; z: number; t: number }
+
+const _shotCols: Col[] = [];
+const _shotSeen = new Set<Col>();
+
+function slabT(ax: number, ay: number, az: number, bx: number, by: number, bz: number, minX: number, minY: number, minZ: number, maxX: number, maxY: number, maxZ: number) {
+  const dx = bx - ax, dy = by - ay, dz = bz - az;
+  let t0 = 0, t1 = 1;
+  const slab = (p: number, d: number, min: number, max: number) => {
+    if (Math.abs(d) < 1e-8) return p >= min && p <= max;
+    let a = (min - p) / d, b = (max - p) / d;
+    if (a > b) { const s = a; a = b; b = s; }
+    if (a > t0) t0 = a;
+    if (b < t1) t1 = b;
+    return t0 <= t1;
+  };
+  if (!slab(ax, dx, minX, maxX) || !slab(ay, dy, minY, maxY) || !slab(az, dz, minZ, maxZ)) return null;
+  const t = t0 >= 0 ? t0 : t1;
+  return t >= 0 && t <= 1 ? t : null;
+}
+function circleT(ax: number, az: number, bx: number, bz: number, cx: number, cz: number, r: number) {
+  const dx = bx - ax, dz = bz - az;
+  const fx = ax - cx, fz = az - cz;
+  const a = dx * dx + dz * dz || 1e-8;
+  const b = 2 * (fx * dx + fz * dz);
+  const c = fx * fx + fz * fz - r * r;
+  let disc = b * b - 4 * a * c;
+  if (disc < 0) return null;
+  disc = Math.sqrt(disc);
+  let t = (-b - disc) / (2 * a);
+  if (t < 0 || t > 1) t = (-b + disc) / (2 * a);
+  return t >= 0 && t <= 1 ? t : null;
+}
+/** highest solid point of this prop around the impact, not the whole bounding box and not a foot circle stretched upward. */
+function localTop(c: Col, x: number, z: number, yHit: number) {
+  if (c.kind === 'b') return c.maxY > 40 ? yHit + 20 : c.maxY;
+  if (c.kind === 'c') {
+    const gy = heightAt(c.x, c.z);
+    if (c.tag === 'tree') return gy + 9;
+    if (c.tag === 'rock') return gy + Math.max(0.2, c.r * 1.15);
+    return gy;
+  }
+  const tris = c.tris;
+  let top = yHit;
+  const R = 0.55;
+  for (let i = 0; i < c.n; i++) {
+    const o = i * 9;
+    const ax = tris[o], ay = tris[o + 1], az = tris[o + 2];
+    const bx = tris[o + 3], by = tris[o + 4], bz = tris[o + 5];
+    const cx = tris[o + 6], cy = tris[o + 7], cz = tris[o + 8];
+    if (x < Math.min(ax, bx, cx) - R || x > Math.max(ax, bx, cx) + R) continue;
+    if (z < Math.min(az, bz, cz) - R || z > Math.max(az, bz, cz) + R) continue;
+    const y = Math.max(ay, by, cy);
+    if (y > top) top = y;
+  }
+  return top;
+}
+function keepTall(top: number, x: number, z: number, minRise: number) {
+  return top - heightAt(x, z) >= minRise;
+}
+function wallShot(ax: number, ay: number, az: number, bx: number, by: number, bz: number, minRise: number) {
+  let best: number | null = null;
+  for (const w of level.walls) {
+    if (w.deck || w.h < minRise) continue;
+    const a = wallAxes(w);
+    const cx = w.x + a.ux * w.h * 0.5, cy = w.y + a.uy * w.h * 0.5, cz = w.z + a.uz * w.h * 0.5;
+    const into = (x: number, y: number, z: number) => ({
+      x: (x - cx) * a.rx + (y - cy) * a.ux + (z - cz) * a.nx,
+      y: (x - cx) * a.ry + (y - cy) * a.uy + (z - cz) * a.ny,
+      z: (x - cx) * a.rz + (y - cy) * a.uz + (z - cz) * a.nz,
+    });
+    const A = into(ax, ay, az), B = into(bx, by, bz);
+    const hx = w.w * 0.5, hy = w.h * 0.5, hz = Math.max(WALL_THICK * 0.5, 0.2);
+    const t = slabT(A.x, A.y, A.z, B.x, B.y, B.z, -hx, -hy, -hz, hx, hy, hz);
+    if (t != null && (best == null || t < best)) best = t;
+  }
+  return best;
+}
+/** First solid a chest-high shot actually meets. Foot circles and props shorter than minRise above the snow under the impact are ignored, so a fallen log does not stop the round. */
+export function ballisticHit(ax: number, ay: number, az: number, bx: number, by: number, bz: number, tMin = 0.05, tMax = 0.93, minRise = 0.95): BallHit | null {
+  const dx = bx - ax, dy = by - ay, dz = bz - az;
+  const len = Math.hypot(dx, dz);
+  const steps = Math.max(1, Math.ceil(len / 0.85));
+  _shotSeen.clear();
+  for (let s = 0; s <= steps; s++) {
+    const t = s / steps;
+    query(ax + dx * t, az + dz * t, 1.35, _shotCols);
+    for (const c of _shotCols) if (c.active) _shotSeen.add(c);
+  }
+  let best: number | null = null;
+  const take = (t: number) => { if (best == null || t < best) best = t; };
+  for (const c of _shotSeen) {
+    if (c.kind === 'c') {
+      if (c.tag === 'fire' || c.tag === 'wolf' || c.r < 0.18) continue;
+      if (c.tag !== 'tree' && c.tag !== 'rock') continue;
+      if (c.tag === 'tree') {
+        const ref = c.ref as { alive?: boolean } | undefined;
+        if (ref && ref.alive === false) continue;
+      }
+      const t = circleT(ax, az, bx, bz, c.x, c.z, c.r);
+      if (t == null) continue;
+      const y = ay + dy * t;
+      const top = localTop(c, c.x, c.z, y);
+      const gy = heightAt(c.x, c.z);
+      if (y < gy - 0.25 || y > top) continue;
+      if (!keepTall(top, ax + dx * t, az + dz * t, minRise)) continue;
+      take(t);
+    } else if (c.kind === 'b') {
+      const gy = heightAt((c.minX + c.maxX) * 0.5, (c.minZ + c.maxZ) * 0.5);
+      const minY = c.maxY > 40 ? gy - 2 : gy - 0.4;
+      const t = slabT(ax, ay, az, bx, by, bz, c.minX, minY, c.minZ, c.maxX, c.maxY, c.maxZ);
+      if (t == null) continue;
+      const x = ax + dx * t, z = az + dz * t;
+      if (!keepTall(localTop(c, x, z, ay + dy * t), x, z, minRise)) continue;
+      take(t);
+    } else {
+      const t = shotPoly(c, ax, ay, az, bx, by, bz);
+      if (t == null) continue;
+      const x = ax + dx * t, y = ay + dy * t, z = az + dz * t;
+      if (!keepTall(localTop(c, x, z, y), x, z, minRise)) continue;
+      take(t);
+    }
+  }
+  const ridge = Math.max(4, Math.ceil(len / 0.9));
+  for (let s = 1; s < ridge; s++) {
+    const t = s / ridge;
+    const y = ay + dy * t;
+    const x = ax + dx * t, z = az + dz * t;
+    if (heightAt(x, z) > y + 0.55 && (best == null || t < best)) best = t;
+  }
+  const slab = wallShot(ax, ay, az, bx, by, bz, minRise);
+  if (slab != null && (best == null || slab < best)) best = slab;
+  if (best == null) return null;
+  const span = Math.max(len, 0.01);
+  const nearM = best <= 0.0008 ? 0 : Math.min(0.12, tMin * span);
+  const farM = tMax >= 0.995 ? Math.min(0.05, span * 0.02) : Math.min(0.28, Math.max(0.12, (1 - tMax) * span));
+  const dist = best * span;
+  if (dist < nearM || dist > span - farM) return null;
+  return { x: ax + dx * best, y: ay + dy * best, z: az + dz * best, t: best };
 }

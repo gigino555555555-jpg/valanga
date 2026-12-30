@@ -1,8 +1,8 @@
-Checkpoint build 2026-12-30 09:03 CET
-Commit: tag git checkpoint-2026-12-30-0903 su main
-Codice ripristinabile: .checkpoints/build-2026-12-30-0903 (copiare src/ sopra /workspace/src)
-Per tornare a tutta la build: git checkout checkpoint-2026-12-30-0903
-Il checkpoint precedente (2026-12-28-1651) è stato eliminato.
+Checkpoint build 2026-12-30 16:09 CET
+Commit: tag git checkpoint-2026-12-30-1609 su main
+Codice ripristinabile: .checkpoints/build-2026-12-30-1609 (copiare src/ sopra /workspace/src)
+Per tornare a tutta la build: git checkout checkpoint-2026-12-30-1609
+Il checkpoint precedente (2026-12-30-0903) è stato eliminato.
 Include la build attuale:
 - Stamina massima 150, barra HUD invariata.
 - In mira, WASD fisso sulla telecamera. Gambe su Walk a 1,35 m/s, indietro la clip al contrario, busto sul mirino entro ±78°.
@@ -13,3 +13,7 @@ Include la build attuale:
 - Laser nemico su Mira, Mira e camminata e Sparo: altezza e lunghezza sono quelle salvate. Il puntino sta sul player, salvo un ostacolo in mezzo.
 - Ascia nemici: clip da colpo di ascia.glb, solo dal busto in su.
 - Niente musica di inizio: attraversamento.mp3 è stato rimosso.
+- Editor F9: scheda Studio Pose e Animazioni, libreria per nome separata dalle armi.
+- Mira: shake leggero su fucile e arco, tacche del colpo (oro sull'headshot) e mirino sbarrato se il tiro è chiuso.
+- Il tiro passa sopra tronchi e ostacoli sotto i 95 cm. Il fuoristrada ferma il colpo. Lupi e animali usano lo stesso colpo a segno.
+- Ferita: vignettatura rossa e suono ovattato partono al colpo di fucile o d'ascia, e anche quando la bufera toglie salute allo scoperto. Crescono mentre la salute scende e svaniscono solo a salute piena.

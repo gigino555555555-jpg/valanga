@@ -367,7 +367,23 @@ export interface SkyWeather { kind: string; icon: string; wind: number; snow: nu
 export interface GameCam { dist: number; yaw: number; pitch: number }
 /** the one fixed shot outside: distance in metres, yaw and pitch in degrees. 45° / 56° is the original framing. */
 export function defaultGameCam(): GameCam { return { dist: 36, yaw: 45, pitch: 56 }; }
-export interface LevelData { v: number; light: Record<PresetKey, LightPreset>; post: PostLook; hour: number | null; weather: SkyWeather | null; cam: GameCam; spawn: SpawnPoint | null; axe: AxeSpawn | null; pack: PackFit | null; rifle: Record<string, RifleGrip> | null; gear: GearBook | null; vehicle: VehicleSpawn | null; bed: BedLayout | null; trees: { edits: TreeEdit[]; added: TreeAdd[] }; clear: Cleared; mapScale: number; props: { edits: PropEdit[]; added: PropAdd[] }; models: { defs: ModelDef[]; placed: ModelPlace[] }; roads: RoadStroke[]; sculpt: SculptStroke[]; ramps: RampStroke[]; caves: CaveStroke[]; waters: WaterBody[]; grass: GrassStroke[]; snow: SnowStroke[]; walls: RockWall[]; gates: GateWall[]; shelters: ShelterZone[]; covers: CoverZone[]; hut: HutBlueprint | null; ents: EntPlace[]; entsInit: boolean; sites: SiteEdit[]; fixtures: FixtureEdit[]; nav: string; navBlock: boolean; hud: HudLayout | null }
+export interface CustomFrame { time: number; bones: Record<string, [number, number, number, number]> }
+export interface CustomClip {
+  name: string;
+  target: 'hero' | 'raider';
+  category: 'pose' | 'anim';
+  bodyMask: 'full' | 'upper';
+  facingMode: 'keep' | 'faceTarget' | 'backToTarget';
+  facingYawOffset: number;
+  loop: boolean;
+  duration: number;
+  speed: number;
+  fadeIn: number;
+  fadeOut: number;
+  frames: CustomFrame[];
+  footIk?: boolean;
+}
+export interface LevelData { v: number; light: Record<PresetKey, LightPreset>; post: PostLook; hour: number | null; weather: SkyWeather | null; cam: GameCam; spawn: SpawnPoint | null; axe: AxeSpawn | null; pack: PackFit | null; rifle: Record<string, RifleGrip> | null; gear: GearBook | null; vehicle: VehicleSpawn | null; bed: BedLayout | null; trees: { edits: TreeEdit[]; added: TreeAdd[] }; clear: Cleared; mapScale: number; props: { edits: PropEdit[]; added: PropAdd[] }; models: { defs: ModelDef[]; placed: ModelPlace[] }; roads: RoadStroke[]; sculpt: SculptStroke[]; ramps: RampStroke[]; caves: CaveStroke[]; waters: WaterBody[]; grass: GrassStroke[]; snow: SnowStroke[]; walls: RockWall[]; gates: GateWall[]; shelters: ShelterZone[]; covers: CoverZone[]; hut: HutBlueprint | null; ents: EntPlace[]; entsInit: boolean; sites: SiteEdit[]; fixtures: FixtureEdit[]; nav: string; navBlock: boolean; hud: HudLayout | null; customLibrary: CustomClip[] | null }
 
 export function defaultLight(): Record<PresetKey, LightPreset> {
   return {
@@ -377,7 +393,7 @@ export function defaultLight(): Record<PresetKey, LightPreset> {
     notte: { h: 22, sunAz: 270, sunEl: -20, sunI: 0, sunCol: '#ff9654', moonAz: 219, moonEl: 49, moonI: 0.2, moonCol: '#8aa6d8', sky: '#24365a', ground: '#1a2230', ambI: 0.08, envI: 0.1, fogCol: '#0d1626', fogDen: 0.008, exposure: 1.15, contrast: 1.08, sat: 0.84, cold: 0.6, shafts: 0 },
   };
 }
-export function emptyLevel(): LevelData { return { v: 1, light: defaultLight(), post: defaultPost(), hour: null, weather: null, cam: defaultGameCam(), spawn: null, axe: null, pack: null, rifle: null, gear: null, vehicle: null, bed: null, trees: { edits: [], added: [] }, clear: { trees: false, rocks: false, plants: false }, mapScale: 1, props: { edits: [], added: [] }, models: { defs: [], placed: [] }, roads: [], sculpt: [], ramps: [], caves: [], waters: [], grass: [], snow: [], walls: [], gates: [], shelters: [], covers: [], hut: null, ents: [], entsInit: false, sites: [], fixtures: [], nav: '', navBlock: true, hud: null }; }
+export function emptyLevel(): LevelData { return { v: 1, light: defaultLight(), post: defaultPost(), hour: null, weather: null, cam: defaultGameCam(), spawn: null, axe: null, pack: null, rifle: null, gear: null, vehicle: null, bed: null, trees: { edits: [], added: [] }, clear: { trees: false, rocks: false, plants: false }, mapScale: 1, props: { edits: [], added: [] }, models: { defs: [], placed: [] }, roads: [], sculpt: [], ramps: [], caves: [], waters: [], grass: [], snow: [], walls: [], gates: [], shelters: [], covers: [], hut: null, ents: [], entsInit: false, sites: [], fixtures: [], nav: '', navBlock: true, hud: null, customLibrary: null }; }
 
 /** the level in use; the editor changes it in place */
 export const level: LevelData = emptyLevel();
@@ -393,6 +409,58 @@ export function readStore(): Store {
 }
 export function writeStore(s: Store) {
   try { localStorage.setItem(LS, JSON.stringify(s)); return true; } catch { return false; }
+}
+const STUDIO_BONE_OK = new Set(['Hips', 'Spine', 'Chest', 'UpperChest', 'Neck', 'Head', 'LeftShoulder', 'RightShoulder', 'LeftUpperArm', 'RightUpperArm', 'LeftLowerArm', 'RightLowerArm', 'LeftHand', 'RightHand', 'LeftUpperLeg', 'RightUpperLeg', 'LeftLowerLeg', 'RightLowerLeg', 'LeftFoot', 'RightFoot']);
+function parseCustomLibrary(raw: unknown): CustomClip[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: CustomClip[] = [];
+  const names = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || out.length >= 64) continue;
+    const o = item as Record<string, unknown>;
+    const name = typeof o.name === 'string' ? o.name.trim().slice(0, 48) : '';
+    if (!name || names.has(name)) continue;
+    const target = o.target === 'raider' ? 'raider' : o.target === 'hero' ? 'hero' : null;
+    const category = o.category === 'anim' ? 'anim' : o.category === 'pose' ? 'pose' : null;
+    if (!target || !category) continue;
+    const frames: CustomFrame[] = [];
+    if (Array.isArray(o.frames)) for (const fr of o.frames) {
+      if (!fr || typeof fr !== 'object' || frames.length >= 32) continue;
+      const f = fr as Record<string, unknown>;
+      const time = typeof f.time === 'number' && isFinite(f.time) ? Math.max(0, Math.min(10, f.time)) : 0;
+      const bones: Record<string, [number, number, number, number]> = {};
+      if (f.bones && typeof f.bones === 'object') {
+        for (const [bn, q] of Object.entries(f.bones as Record<string, unknown>)) {
+          if (!STUDIO_BONE_OK.has(bn) || !Array.isArray(q) || q.length < 4) continue;
+          const n = q.slice(0, 4).map((x) => typeof x === 'number' && isFinite(x) ? x : 0);
+          if (n.length < 4) continue;
+          bones[bn] = [n[0], n[1], n[2], n[3]];
+        }
+      }
+      if (Object.keys(bones).length) frames.push({ time, bones });
+    }
+    frames.sort((a, b) => a.time - b.time);
+    if (!frames.length) continue;
+    if (category === 'pose') frames.splice(1);
+    const num = (v: unknown, a: number, b: number, f: number) => typeof v === 'number' && isFinite(v) ? Math.min(b, Math.max(a, v)) : f;
+    names.add(name);
+    out.push({
+      name,
+      target,
+      category,
+      bodyMask: o.bodyMask === 'upper' ? 'upper' : 'full',
+      facingMode: o.facingMode === 'faceTarget' || o.facingMode === 'backToTarget' ? o.facingMode : 'keep',
+      facingYawOffset: num(o.facingYawOffset, -180, 180, 0),
+      loop: o.loop === true,
+      duration: num(o.duration, 0.2, 10, 1),
+      speed: num(o.speed, 0.25, 2.5, 1),
+      fadeIn: num(o.fadeIn, 0.15, 1.2, 0.35),
+      fadeOut: num(o.fadeOut, 0.15, 1.2, 0.35),
+      frames: category === 'pose' ? [{ time: 0, bones: frames[0].bones }] : frames,
+      footIk: o.footIk !== false,
+    });
+  }
+  return out.length ? out : null;
 }
 /** copy a loaded level into `level`, keeping defaults for anything missing or of the wrong type */
 export function adopt(src: unknown) {
@@ -701,7 +769,8 @@ export function adopt(src: unknown) {
   if (typeof j.nav === 'string' && j.nav.length < 8000000) d.nav = j.nav;
   d.navBlock = j.navBlock === false ? false : true;
   d.hud = parseHud(j.hud);
-  level.v = 1; level.light = d.light; level.post = d.post; level.hour = d.hour; level.weather = d.weather; level.cam = d.cam; level.spawn = d.spawn; level.axe = d.axe; level.pack = d.pack; level.rifle = d.rifle; level.gear = d.gear; level.vehicle = d.vehicle; level.bed = d.bed; level.trees = d.trees; level.clear = d.clear; level.mapScale = d.mapScale; level.props = d.props; level.models = d.models; level.roads = d.roads; level.sculpt = d.sculpt; level.ramps = d.ramps; level.caves = d.caves; level.waters = d.waters; level.grass = d.grass; level.snow = d.snow; level.walls = d.walls; level.gates = d.gates; level.shelters = d.shelters; level.covers = d.covers; level.hut = d.hut; level.ents = d.ents; level.entsInit = d.entsInit; level.sites = d.sites; level.fixtures = d.fixtures; level.nav = d.nav; level.navBlock = d.navBlock; level.hud = d.hud;
+  d.customLibrary = parseCustomLibrary((j as { customLibrary?: unknown }).customLibrary);
+  level.v = 1; level.light = d.light; level.post = d.post; level.hour = d.hour; level.weather = d.weather; level.cam = d.cam; level.spawn = d.spawn; level.axe = d.axe; level.pack = d.pack; level.rifle = d.rifle; level.gear = d.gear; level.vehicle = d.vehicle; level.bed = d.bed; level.trees = d.trees; level.clear = d.clear; level.mapScale = d.mapScale; level.props = d.props; level.models = d.models; level.roads = d.roads; level.sculpt = d.sculpt; level.ramps = d.ramps; level.caves = d.caves; level.waters = d.waters; level.grass = d.grass; level.snow = d.snow; level.walls = d.walls; level.gates = d.gates; level.shelters = d.shelters; level.covers = d.covers; level.hut = d.hut; level.ents = d.ents; level.entsInit = d.entsInit; level.sites = d.sites; level.fixtures = d.fixtures; level.nav = d.nav; level.navBlock = d.navBlock; level.hud = d.hud; level.customLibrary = d.customLibrary;
 }
 export function snapshot(): LevelData { return JSON.parse(JSON.stringify(level)); }
 

@@ -10,7 +10,7 @@ import { resolve, query, moveCircle } from './collide';
 import { ITEMS, RECIPES, carrySize } from './items';
 import { felled, buildings, setCutaway, treeAssets } from './world';
 import { pickups, removePickup, logs, spawnLog, containers, fires, spawnFire, shelters, spawnShelter, snares, spawnSnare, spawnPickup } from './entities';
-import { animals, damageAnimal, ACFG, raiders, damageRaider, alertRaiders, markGunshot, breath, spawnWolfPack, rollZone, lineClear, executeRaider } from './actors';
+import { animals, damageAnimal, ACFG, raiders, damageRaider, alertRaiders, markGunshot, breath, spawnWolfPack, rollZone, executeRaider } from './actors';
 import { faunaSuspended, blizzardLocksWeather } from './blizzard';
 import { bloodDrop } from './blood';
 import { floorAt } from './terrain';
@@ -27,7 +27,8 @@ import { stampOval, trailAt, surfaceY, focusSnow, tossClumps } from './snowlayer
 import { snowThick } from './terrain';
 import { shackPlacing, updateShackPlace, refreshShackOffer, shackLine, shackUseR, updateShackCutaway, shackHeatKeep } from './shack';
 import { shelterKeepsFire } from './shelter';
-import { clipShot, bulletImpact, shotTracer } from './cover';
+import { bulletImpact, shotTracer } from './cover';
+import { ballisticHit } from './collide';
 import { firePlacing, startFirePlacing, updateFirePlace } from './fireplace';
 import { pushOutOfWalls, deckAt, pushOutOfFills } from './rockwall';
 import { beginGateFrame, pushGateBody, holdGateBody } from './gate';
@@ -421,6 +422,7 @@ export function applyFallDamage(drop) {
 export function wound(d, bleed, cause, zone) {
 	if (P.dead || G.mode !== "play") return;
 	P.bleedCause = cause;
+	G.afflict = true;
 	hurt(zone === "head" ? d : d, cause);
 	if (P.dead) return;
 	if (bleed > 0) {
@@ -1336,14 +1338,100 @@ function stepAim(dt) {
 	if (!armed || walking || mouseMoved) G.aim.steadiness = 0;
 	else G.aim.steadiness = Math.min(1, G.aim.steadiness + dt * ((cold ? 0.65 : 1) / 0.70));
 	G.aim.chance = Math.min(0.95, 0.08 + (cap - 0.08) * G.aim.steadiness + (G.skills.headshotStabilityBonus || 0));
+	G.aim.blocked = armed && shotLineBlocked();
+}
+function kickShot(rifle) {
+	G.shotKickAmp = rifle ? 0.035 : 0.020;
+	G.shotKickDur = rifle ? 0.08 : 0.06;
+	G.shotKick = G.shotKickDur;
+}
+const _carInv = new THREE.Matrix4();
+const _carA = new THREE.Vector3();
+const _carB = new THREE.Vector3();
+function carSlab(ax, ay, az, bx, by, bz, minX, minY, minZ, maxX, maxY, maxZ) {
+	const dx = bx - ax, dy = by - ay, dz = bz - az;
+	let t0 = 0, t1 = 1;
+	const slab = (p, d, min, max) => {
+		if (Math.abs(d) < 1e-8) return p >= min && p <= max;
+		let a = (min - p) / d, b = (max - p) / d;
+		if (a > b) { const s = a; a = b; b = s; }
+		if (a > t0) t0 = a;
+		if (b < t1) t1 = b;
+		return t0 <= t1;
+	};
+	if (!slab(ax, dx, minX, maxX) || !slab(ay, dy, minY, maxY) || !slab(az, dz, minZ, maxZ)) return null;
+	const t = t0 >= 0 ? t0 : t1;
+	return t >= 0 && t <= 1 ? t : null;
+}
+/** the off-road truck's body, in its own box. A round that meets the panels stops there. */
+function vehicleAlong(ax, ay, az, bx, by, bz) {
+	if (!car.obj) return null;
+	car.obj.updateWorldMatrix(true, false);
+	if (Math.abs(car.obj.matrixWorld.determinant()) < 1e-8) return null;
+	_carInv.copy(car.obj.matrixWorld).invert();
+	_carA.set(ax, ay, az).applyMatrix4(_carInv);
+	_carB.set(bx, by, bz).applyMatrix4(_carInv);
+	const t = carSlab(_carA.x, _carA.y, _carA.z, _carB.x, _carB.y, _carB.z, -1.12, 0.2, -2.32, 1.12, 1.85, 2.32);
+	if (t == null || t < 0.04 || t > 0.98) return null;
+	return { x: ax + (bx - ax) * t, y: ay + (by - ay) * t, z: az + (bz - az) * t, t };
+}
+/** nearest thing that actually stops a shot: a tall solid, or the truck. Logs and stones under 0.95 m do not. */
+function aimStop(ax, ay, az, bx, by, bz, tMin, tMax) {
+	const solid = ballisticHit(ax, ay, az, bx, by, bz, tMin, tMax, 0.95);
+	const truck = vehicleAlong(ax, ay, az, bx, by, bz);
+	if (truck && (!solid || truck.t < solid.t)) return truck;
+	return solid;
+}
+/** true when a wall, standing tree, tall rock, building or the truck sits on the chest-high line. */
+function shotLineBlocked() {
+	const yaw = P.aimYaw || P.heading;
+	const fx = Math.sin(yaw), fz = Math.cos(yaw);
+	const ax = P.pos.x + fx * 0.7, ay = P.pos.y + 1.15, az = P.pos.z + fz * 0.7;
+	const foe = rayFighter();
+	let bx, by, bz, tmax;
+	if (foe) {
+		bx = foe.pos.x;
+		by = (foe.pos.y || P.pos.y) + 1.15;
+		bz = foe.pos.z;
+		tmax = 0.9;
+	} else {
+		const dx = P.aim.x - ax, dz = P.aim.z - az;
+		const len = Math.hypot(dx, dz);
+		if (len < 1.4) return false;
+		const reach = Math.min(36, len);
+		bx = ax + (dx / len) * reach;
+		bz = az + (dz / len) * reach;
+		by = P.pos.y + 1.15;
+		tmax = 0.97;
+	}
+	return !!aimStop(ax, ay, az, bx, by, bz, 0.15, tmax);
 }
 function markHit(head, rifle) {
 	G.hitShake = 0.14;
 	G.hitMag = head ? (rifle ? 0.42 : 0.26) : (rifle ? 0.22 : 0.12);
+	G.aim.mark = head ? 0.24 : 0.18;
+	sfx.hitTic(head);
 	if (!head) return;
-	G.aim.crit = 0.18;
+	G.aim.crit = 0.24;
 	G.hitStop = 0.05;
 	sfx.headshot();
+}
+/** same confirmation for raiders, wolves and every other animal. A short beast still rolls the aim chance: its head is not 1.35 m up. */
+function landShot(target, rifle, high) {
+	const animal = "type" in target;
+	const head = animal ? Math.random() < (G.aim.chance || 0.08) : !!high && Math.random() < (G.aim.chance || 0.08);
+	const max = animal ? ACFG[target.type].hp : target.maxHp || 90;
+	markHit(head, rifle);
+	spillBlood(target, head);
+	if (head) {
+		if (animal) damageAnimal(target, max, P.pos, "head");
+		else damageRaider(target, max, "head", true);
+	} else {
+		const k = rifle ? 0.55 : 0.42;
+		if (animal) damageAnimal(target, max * k, P.pos, "body");
+		else damageRaider(target, max * k, "body", true);
+		shove(target, rifle ? 0.45 : 0.28);
+	}
 }
 function spillBlood(o, head) {
 	const y = (o.pos.y || P.pos.y) + (head ? 1.55 : 1.15);
@@ -1363,15 +1451,11 @@ function attack() {
 	const st = G.stats;
 	faceCursor();
 	if (G.held === "rifle") {
-		const t = rayFighter();
-		const open = t && lineClear(P.pos.x, P.pos.z, t.pos.x, t.pos.z);
-		shoot(open ? t : null);
+		shoot(rayFighter());
 		return;
 	}
 	if (G.held === "bow") {
-		const t = rayFighter();
-		const open = t && lineClear(P.pos.x, P.pos.z, t.pos.x, t.pos.z);
-		looseArrow(open ? t : null);
+		looseArrow(rayFighter());
 		return;
 	}
 	if (st.stamina < 8) {
@@ -1763,9 +1847,9 @@ function shoot(target) {
 	P.shotPose = 0.55;
 	rifleCd = .42;
 	sfx.shot(0);
-	G.shake = .5;
+	kickShot(true);
 	const fx = Math.sin(dir), fz = Math.cos(dir);
-	const mx = P.pos.x + fx * .9, mz = P.pos.z + fz * .9, my = P.pos.y + 1.35;
+	const mx = P.pos.x + fx * .9, mz = P.pos.z + fz * .9, my = P.pos.y + 1.15;
 	for (let i = 0; i < 4; i++) G.add.emit({
 		x: mx, y: my, z: mz,
 		vx: fx * 1.2 + (Math.random() - .5) * .5,
@@ -1780,35 +1864,22 @@ function shoot(target) {
 	});
 	let ex = mx + fx * 40, ey = my, ez = mz + fz * 40;
 	if (target) {
-		const tx = target.pos.x, ty = (target.pos.y || P.pos.y) + 1.2, tz = target.pos.z;
-		const wall = clipShot(mx, my, mz, tx, ty, tz, 0.04, 0.92);
+		const tx = target.pos.x, ty = (target.pos.y || P.pos.y) + 1.15, tz = target.pos.z;
+		const wall = aimStop(mx, my, mz, tx, ty, tz, 0.04, 0.92);
 		if (wall) {
 			bulletImpact(wall.x, wall.y, wall.z);
 			ex = wall.x; ey = wall.y; ez = wall.z;
 			target = null;
 		} else { ex = tx; ey = ty; ez = tz; }
 	} else {
-		const wall = clipShot(mx, my, mz, mx + fx * 48, my, mz + fz * 48, 0.04, 1);
+		const wall = aimStop(mx, my, mz, mx + fx * 48, my, mz + fz * 48, 0.04, 1);
 		if (wall) {
 			bulletImpact(wall.x, wall.y, wall.z);
 			ex = wall.x; ey = wall.y; ez = wall.z;
 		}
 	}
 	shotTracer(mx, my, mz, ex, ey, ez);
-	if (target) {
-		const head = Math.random() < (G.aim.chance || 0.08);
-		const max = "type" in target ? ACFG[target.type].hp : target.maxHp || 90;
-		markHit(head, true);
-		spillBlood(target, head);
-		if (head) {
-			if ("type" in target) damageAnimal(target, max, P.pos, "head");
-			else damageRaider(target, max, "head", true);
-		} else {
-			if ("type" in target) damageAnimal(target, max * .55, P.pos, "body");
-			else damageRaider(target, max * .55, "body", true);
-			shove(target, .45);
-		}
-	}
+	if (target) landShot(target, true, true);
 	// everything nearby hears it
 	for (const a of animals) if (!a.dead && a.pos.distanceTo(P.pos) < 60) {
 		if (a.type === "rabbit" || a.type === "deer" || a.type === "wolf") {
@@ -1869,6 +1940,7 @@ function looseArrow(target) {
 	P.anim.oneShot("Shoot", .06, 1.15, false, true);
 	rifleCd = .48;
 	sfx.twang();
+	kickShot(false);
 	P.noise = Math.max(P.noise, 3.5);
 	const tx = target ? target.pos.x : P.aim.x;
 	const ty = target ? (target.pos.y || P.pos.y) + 1.15 : P.pos.y + 1.1;
@@ -1919,25 +1991,15 @@ function stepBolts(dt) {
 		};
 		for (const a of animals) if (!a.dead) test(a, .75, .85);
 		for (const r of raiders) if (!r.dead) test(r, 1, .9);
-		const wall = clipShot(x0, y0, z0, x1, y1, z1, 0.02, 0.98);
+		const wall = aimStop(x0, y0, z0, x1, y1, z1, 0.02, 0.98);
 		if (wall && (!hit || wall.t < ht)) {
 			bulletImpact(wall.x, wall.y, wall.z);
 			stickBolt(b, wall.x, wall.y, wall.z);
 			continue;
 		}
 		if (hit) {
-			const head = (y1 > (hit.pos.y || P.pos.y) + 1.35) && Math.random() < (G.aim.chance || 0.08);
-			const max = "type" in hit ? ACFG[hit.type].hp : hit.maxHp || 90;
-			markHit(head, false);
-			spillBlood(hit, head);
-			if (head) {
-				if ("type" in hit) damageAnimal(hit, max, P.pos, "head");
-				else damageRaider(hit, max, "head", true);
-			} else {
-				if ("type" in hit) damageAnimal(hit, max * .42, P.pos, "body");
-				else damageRaider(hit, max * .42, "body", true);
-				shove(hit, .28);
-			}
+			const high = y1 > (hit.pos.y || P.pos.y) + 1.35;
+			landShot(hit, false, high);
 			G.scene.remove(b.obj);
 			bolts.splice(i, 1);
 			continue;
