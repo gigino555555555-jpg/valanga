@@ -386,7 +386,11 @@ export function updateAnimals(dt, player) {
 			wakeStorm(a);
 		}
 		if (!storm && a.stormRun && !a.dead) releaseStorm(a);
-		if (a.anim) a.anim.update(dt * (a.dead ? 0 : 1));
+		const seenPose = a.dead || dist < 34 || !offCamera(a);
+		if (a.anim) {
+			if (seenPose) a.anim.update(dt * (a.dead ? 0 : 1));
+			else if (((a.poseN = ((a.poseN ?? 0) + 1) | 0) & 3) === 0) a.anim.update(dt * 4);
+		}
 		if (a.dead) {
 			a.timer += dt;
 			if (a.wanim) a.wanim.update(dt);

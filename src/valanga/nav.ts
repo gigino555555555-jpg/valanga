@@ -437,7 +437,6 @@ let jobScan = 0;
 let jobGoals: number[] = [];
 const jobComp: number[] = [];
 const jobBorders: number[] = [];
-const FLOW_STEP = 2800;
 
 function bakePack(kind: NavKind) {
   return kind === 'fauna'
@@ -454,6 +453,7 @@ function commitBake() {
   const pF = patF; patF = bakePatF; bakePatF = pF;
   const pR = patR; patR = bakePatR; bakePatR = pR;
   flowBuilt = true;
+  acc = 0;
 }
 function seedKind(kind: NavKind, goals: number[]) {
   const bit = bitOf(kind);
@@ -562,7 +562,8 @@ function pumpFlow(budget: number) {
       jobPhase = 2;
       jobScan = 0;
     } else if (jobPhase === 2) {
-      const iz1 = Math.min(NAV, jobScan + 24);
+      const rows = 2;
+      const iz1 = Math.min(NAV, jobScan + rows);
       for (let iz = jobScan; iz < iz1; iz++) {
         for (let ix = 0; ix < NAV; ix++) {
           const i = iz * NAV + ix;
@@ -582,14 +583,14 @@ function pumpFlow(budget: number) {
         }
       }
       jobScan = iz1;
-      left -= 24 * 40;
+      left -= rows * 80;
       if (jobScan < NAV) return;
       jobPhase = 3;
       jobScan = 0;
       qh = 0; qt = 0;
       seen.fill(0);
     } else if (jobPhase === 3) {
-      const end = Math.min(CELLS, jobScan + 6000);
+      const end = Math.min(CELLS, jobScan + 480);
       for (let i = jobScan; i < end; i++) {
         if (seen[i] || !shut(i, bit)) continue;
         jobComp.length = 0;
@@ -632,6 +633,7 @@ function pumpFlow(budget: number) {
         jobScan = 0;
         seedKind('raider', jobGoals);
         jobPhase = 1;
+        return;
       } else {
         commitBake();
         jobPhase = 0;
@@ -647,7 +649,6 @@ function rebuild(px: number, pz: number, fx: number | null, fz: number | null) {
     if (f !== goals[0]) goals.push(f);
   }
   beginFlow(goals);
-  pumpFlow(FLOW_STEP);
 }
 
 /** the field is rebuilt in small slices, never as one hitch while you walk */
@@ -657,11 +658,8 @@ export function tickNav(dt: number, px: number, pz: number) {
   acc += dt;
   if (flowDirty && jobPhase !== 0) jobPhase = 0;
   if (jobPhase !== 0) {
-    // A short slice. The old 1.4–2.6 ms budget landed on the same frames as the render and read as a stutter.
-    const t0 = performance.now();
-    const cap = flowBuilt ? 0.35 : 0.7;
-    pumpFlow(700);
-    if (jobPhase !== 0 && performance.now() - t0 < cap) pumpFlow(700);
+    // One small slice. A sprint used to keep this job running every frame, and the first slice was thousands of cells.
+    pumpFlow(320);
     return;
   }
   let fx: number | null = null, fz: number | null = null, best = 1e18;
@@ -675,7 +673,7 @@ export function tickNav(dt: number, px: number, pz: number) {
   const fc = fx == null ? -1 : coarseGoal(fx, fz as number);
   const s = pc + (fc + 1) * CELLS;
   if (flowBuilt && !flowDirty && s === sig) return;
-  if (flowBuilt && !flowDirty && acc < 1.2) return;
+  if (flowBuilt && !flowDirty && acc < 2.8) return;
   acc = 0; sig = s;
   if (flowDirty || !occReady) { rebuildOcc(); occReady = true; }
   flowDirty = false;
@@ -683,8 +681,8 @@ export function tickNav(dt: number, px: number, pz: number) {
 }
 function coarseGoal(x: number, z: number) {
   const i = indexAt(x, z);
-  const ix = (i % NAV) & ~3;
-  const iz = ((i / NAV) | 0) & ~3;
+  const ix = (i % NAV) & ~7;
+  const iz = ((i / NAV) | 0) & ~7;
   return iz * NAV + ix;
 }
 function stampOcc(i: number) { if (i >= 0 && i < CELLS) occ[i] = 1; }

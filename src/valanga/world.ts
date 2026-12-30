@@ -84,6 +84,8 @@ export class Chunked {
       sph.radius = treeLodRadius(this.ch, on);
       const framed = fr.intersectsSphere(sph);
       if (framed === on) continue;
+      if (framed && treeLodPromote <= 0) continue;
+      if (framed) treeLodPromote--;
       e.hi.visible = framed;
       e.lo.visible = !framed;
     }
@@ -227,8 +229,10 @@ export const trees: Tree[] = [];
 const treeLods: Chunked[] = [];
 const treeLodFrustum = new THREE.Frustum();
 const treeLodProj = new THREE.Matrix4();
+let treeLodPromote = 2;
 /** trees the camera frames stay the authored model; the rest use the light copy */
 export function updateTreeLod(cam?: THREE.Camera) {
+  treeLodPromote = 2;
   const fr = cam ? treeLodFrustum.setFromProjectionMatrix(treeLodProj.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse)) : null;
   for (const c of treeLods) c.updateLod(fr);
 }
