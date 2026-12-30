@@ -16,6 +16,8 @@ let EXT = 300, SZ = 768, MPP = (EXT * 2) / SZ; // world metres per map pixel (se
 let world: HTMLCanvasElement;
 let mini: HTMLCanvasElement, mctx: CanvasRenderingContext2D;
 let big: HTMLDivElement, bctx: CanvasRenderingContext2D, bigOn = false;
+let ringEl: SVGSVGElement | null = null;
+export function mapOpen() { return bigOn; }
 const R2 = Math.SQRT1_2;
 
 function paintWorld() {
@@ -262,15 +264,21 @@ function vitalRing() {
   }).join('');
   const svgHost = document.createElement('div');
   svgHost.innerHTML = `<svg class="mm-ring" viewBox="-150 -150 300 300" aria-hidden="true"><defs>${grads}<filter id="mm-ico-sh" x="-80%" y="-80%" width="260%" height="260%"><feDropShadow dx="0" dy="1" stdDeviation="1.1" flood-color="#000" flood-opacity="0.9"/></filter><filter id="mm-frame-sh" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="1.2" stdDeviation="1.4" flood-color="#000" flood-opacity="0.55"/></filter></defs><circle class="ring-grip" cx="0" cy="0" r="96"/>${tracks}</svg>`;
-  return svgHost.firstElementChild as SVGSVGElement;
+  ringEl = svgHost.firstElementChild as SVGSVGElement;
+  return ringEl;
 }
 
+const vitEls = new Map<string, SVGPathElement[]>();
 /** 0..100 fills. Below 20 the arc pulses. Hidden with the minimap outside play. */
 export function updateVitalRing(s: { hp: number; warmth: number; stamina: number; food: number; water: number }) {
   const vals: Record<string, number> = { hp: s.hp, food: s.food, water: s.water, sta: s.stamina * (100 / STAMINA_MAX), warm: s.warmth };
+  if (!vitEls.size && ringEl) {
+    for (const id in vals) vitEls.set(id, [...ringEl.querySelectorAll<SVGPathElement>(`[data-vit="${id}"]`)]);
+  }
   for (const id in vals) {
     const v = Math.max(0, Math.min(100, vals[id]));
-    document.querySelectorAll<SVGPathElement>(`.mm-ring [data-vit="${id}"]`).forEach((el) => {
+    const list = vitEls.get(id) ?? document.querySelectorAll<SVGPathElement>(`.mm-ring [data-vit="${id}"]`);
+    list.forEach((el) => {
       el.style.strokeDashoffset = String(100 - v);
       el.classList.toggle('empty', v < 0.5);
       el.classList.toggle('low', v < 20 && v >= 0.5);
@@ -279,6 +287,7 @@ export function updateVitalRing(s: { hp: number; warmth: number; stamina: number
 }
 
 let tick = 0;
+let bigWas = false;
 const _threat = new THREE.Vector3();
 let threatHost: HTMLDivElement | null = null;
 const threatEls: HTMLDivElement[] = [];
@@ -337,13 +346,14 @@ function paintThreats(px: number, pz: number, show: boolean) {
 export function updateMinimap(px: number, pz: number, heading: number, show: boolean) {
   if (!mini) return;
   const wrap = mini.parentElement as HTMLElement;
-  const ring = document.querySelector<HTMLElement>('.mm-ring');
   const editing = isHudEditing();
   const vis = show || editing;
-  wrap.style.display = vis ? 'block' : 'none';
-  if (ring) ring.style.display = vis ? 'block' : 'none';
+  const disp = vis ? 'block' : 'none';
+  if (wrap.style.display !== disp) wrap.style.display = disp;
+  if (ringEl && ringEl.style.display !== disp) ringEl.style.display = disp;
   if (!show && !editing) { paintThreats(px, pz, false); return; }
-  if ((tick++ & 1) === 0) {
+  const paint = (tick++ & 1) === 0;
+  if (paint) {
     const W = 200, c = W / 2, rad = W / 2 - 4, s = rad / (62 / hudMapZoom());
     mctx.setTransform(1, 0, 0, 1, 0, 0);
     mctx.clearRect(0, 0, W, W);
@@ -358,7 +368,9 @@ export function updateMinimap(px: number, pz: number, heading: number, show: boo
     arrow(mctx, c, c, heading, 9);
     north(mctx, c, c, rad);
   }
-  if (bigOn) {
+  const opened = bigOn && !bigWas;
+  bigWas = bigOn;
+  if (bigOn && (paint || opened)) {
     const W = 720, c = W / 2, s = (W / 2 - 20) / (PLAY + 40);
     bctx.setTransform(1, 0, 0, 1, 0, 0);
     bctx.clearRect(0, 0, W, W);

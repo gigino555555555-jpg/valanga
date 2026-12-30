@@ -6,7 +6,7 @@ import { props, refreshCol } from './custom';
 import { resolve } from './collide';
 import { buildHeights, makeTerrain, makeRiver, sharedUniforms, POI, snowThick, setMapScale, heightAt, refreshTerrainThick, setIceEnvironment } from './terrain';
 import { buildVegetation, buildStructures, buildings, trees, layers, updateTreeLod } from './world';
-import { initMinimap, updateMinimap } from './minimap';
+import { initMinimap, updateMinimap, mapOpen } from './minimap';
 import { loadLevel, setBaked, level } from './leveldata';
 import { loadNav, tickNav } from './nav';
 import { agentSteer } from './steer';
@@ -90,7 +90,9 @@ async function boot() {
   renderer.setPixelRatio(pixelRatio1080(host.clientWidth, host.clientHeight));
   renderer.setSize(host.clientWidth, host.clientHeight);
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  // r185 turns PCFSoft into PCF on the first shadow pass and recompiles every material. Start on PCF.
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+  renderer.shadowMap.autoUpdate = false;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   host.appendChild(renderer.domElement);
@@ -198,7 +200,7 @@ async function boot() {
   const { composer, bloom, grade } = makeComposer(renderer, scene, camera);
   buildHUD();
   initInput(renderer.domElement);
-  escOwner.busy = () => dbg.on || !!document.querySelector('.bigmap.on');
+  escOwner.busy = () => dbg.on || mapOpen();
   let started = false;
   const beginGame = (cont: boolean) => {
     const resumed = cont && loadGame();
@@ -247,6 +249,7 @@ async function boot() {
   sh.shadow.camera.updateProjectionMatrix();
   sh.shadow.autoUpdate = true;
   sh.shadow.needsUpdate = true;
+  renderer.shadowMap.needsUpdate = true;
   // pose the menu camera first, so the warmup frame only draws pines the camera frames at full detail
   {
     const sx = level.spawn?.x ?? POI.start.x, sz = level.spawn?.z ?? POI.start.z;
@@ -281,7 +284,14 @@ async function boot() {
   setCamTargetRef(camTarget);
   const lookAhead = new THREE.Vector2();
   const smoothedNdc = new THREE.Vector2();
+  const lead = new THREE.Vector3();
+  const want = new THREE.Vector3();
+  const litCol = new THREE.Color();
+  const litWhite = new THREE.Color(1, 1, 1);
+  const fogCol = new THREE.Color();
   const ray = new THREE.Raycaster(), plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), ndc = new THREE.Vector2();
+  let viewRect = renderer.domElement.getBoundingClientRect();
+  let rectFrame = 0;
   const resize = () => {
     const w = host.clientWidth, h = host.clientHeight;
     if (w < 2 || h < 2) return;
@@ -291,11 +301,14 @@ async function boot() {
     layoutPost(w, h, pr);
     camera.aspect = w / h; camera.updateProjectionMatrix();
     grade.uniforms.uRes.value.set(w, h);
+    viewRect = renderer.domElement.getBoundingClientRect();
   };
   new ResizeObserver(resize).observe(host);
   resize();
   const clock = new THREE.Clock();
   let whiteT = 0;
+  let aimOver = true;
+  let aimMx = Number.NaN, aimMy = Number.NaN;
   setLoading(1);
   await paint();
   await new Promise((r) => setTimeout(r, 160));
@@ -322,18 +335,21 @@ async function boot() {
     const playing = started && G.mode !== 'title' && !dbg.on;
     let pointerOn = false;
     if (inp.mouse.has && playing && !G.uiOpen) {
-      const el = document.elementFromPoint(inp.mouse.x, inp.mouse.y);
-      const onCanvas = !el || el === renderer.domElement || renderer.domElement.contains(el);
-      if (onCanvas) {
-        const r = renderer.domElement.getBoundingClientRect();
-        ndc.set(((inp.mouse.x - r.left) / r.width) * 2 - 1, -((inp.mouse.y - r.top) / r.height) * 2 + 1);
+      if (inp.mouse.x !== aimMx || inp.mouse.y !== aimMy) {
+        aimMx = inp.mouse.x; aimMy = inp.mouse.y;
+        const el = document.elementFromPoint(aimMx, aimMy);
+        aimOver = !el || el === renderer.domElement || renderer.domElement.contains(el);
+      }
+      if (aimOver) {
+        if ((rectFrame++ & 31) === 0) viewRect = renderer.domElement.getBoundingClientRect();
+        ndc.set(((aimMx - viewRect.left) / viewRect.width) * 2 - 1, -((aimMy - viewRect.top) / viewRect.height) * 2 + 1);
         pointerOn = true;
         ray.setFromCamera(ndc, camera);
         plane.constant = -(P.pos.y + 1.1);
         ray.ray.intersectPlane(plane, P.aim);
       }
     }
-    if (!playing && renderer.domElement) renderer.domElement.style.cursor = '';
+    if (!playing && renderer.domElement.style.cursor) renderer.domElement.style.cursor = '';
     cutCam.copy(camera.position);
     if (playing) {
       tickNav(dt, P.pos.x, P.pos.z);
@@ -363,15 +379,17 @@ async function boot() {
     const shot = level.cam;
     const camZ = !started ? 30 : closeCam ? 10 : dbg.on ? zoom : shot.dist;
     zoom += (camZ - zoom) * Math.min(1, rdt * 2.5);
-    const lead = P.inCar ? new THREE.Vector3(Math.sin(car.heading), 0, Math.cos(car.heading)).multiplyScalar(car.speed * 0.45) : new THREE.Vector3(Math.sin(P.heading), 0, Math.cos(P.heading)).multiplyScalar(P.speed * 0.35);
-    const want = new THREE.Vector3().copy(P.pos).add(lead);
+    const leadK = P.inCar ? car.speed * 0.45 : P.speed * 0.35;
+    const leadY = P.inCar ? car.heading : P.heading;
+    lead.set(Math.sin(leadY) * leadK, 0, Math.cos(leadY) * leadK);
+    want.copy(P.pos).add(lead);
     want.y = P.pos.y + 1;
     if (!started) { const a = G.t * 0.05; const sx = level.spawn?.x ?? POI.start.x, sz = level.spawn?.z ?? POI.start.z; want.set(sx + Math.cos(a) * 6, P.pos.y + 1, sz - 10 + Math.sin(a) * 6); zoom = 30; }
     camTarget.lerp(want, Math.min(1, rdt * 4));
     const pitch = THREE.MathUtils.degToRad(started && !dbg.on ? shot.pitch : (P.inCar ? 52 : 56));
     const yaw = started && !dbg.on ? THREE.MathUtils.degToRad(shot.yaw) : Math.PI / 4;
     const D = zoom;
-    const mapOn = !!document.querySelector('.bigmap.on');
+    const mapOn = mapOpen();
     const indoors = buildingZoom || shelterZoomNow();
     const aimCam = started && !dbg.on && !mapOn && !indoors && G.uiOpen !== 'inv' && G.uiOpen !== 'craft' && G.uiOpen !== 'pause' && !P.inCar && inp.mouse.right && (G.held === 'rifle' || G.held === 'bow' || G.held === 'axe');
     const ndcK = 1 - Math.exp(-3.2 * rdt);
@@ -450,8 +468,8 @@ async function boot() {
     snow.geo.setDrawRange(0, Math.floor((G.quality === 0 ? 4000 : snow.N) * flake));
     G.tracks.real.value += dt;
     G.tracks.clock.value += dt * (0.25 + W.snow * 1.6 + W.wind * 0.9);
-    const lit = new THREE.Color().copy(env.hemi.color).multiplyScalar(env.hemi.intensity * 0.8).lerp(new THREE.Color(1, 1, 1), 0.15);
-    (G.smoke.mesh.material as THREE.ShaderMaterial).uniforms.uLight.value.copy(lit);
+    litCol.copy(env.hemi.color).multiplyScalar(env.hemi.intensity * 0.8).lerp(litWhite, 0.15);
+    (G.smoke.mesh.material as THREE.ShaderMaterial).uniforms.uLight.value.copy(litCol);
     G.add.update(dt, G.windVec); 
     const stormBed = playing ? blizzardBed() : 0;
     G.smoke.mistGain = stormBed;
@@ -486,7 +504,7 @@ async function boot() {
     }
     // chimney smoke at the cabin
     shafts.update(camTarget, env.sunDir, env.sunCol, env.shaftI, camera.position, G.t, env.interiorI);
-    banks.update(dt, camTarget, G.windVec, new THREE.Color().copy(env.fog.color).lerp(new THREE.Color(1, 1, 1), 0.15 * env.light), 0.3 + W.fog * 0.9);
+    banks.update(dt, camTarget, G.windVec, fogCol.copy(env.fog.color).lerp(litWhite, 0.15 * env.light), 0.3 + W.fog * 0.9);
     for (const f of fills) {
       f.s.on = f.b.inside && f.b.group.visible;
       f.s.pos.set((f.b.minX + f.b.maxX) / 2, f.b.group.position.y + 2.3, (f.b.minZ + f.b.maxZ) / 2);
@@ -518,7 +536,12 @@ async function boot() {
     bloom.radius = post.bloomR; bloom.threshold = post.bloomT;
     renderReflection(renderer, scene, camera, dbg.on ? dbg.target : camTarget);
     // sound
-    sfx.setAmb(W.wind, !!G.insideB || P.inCar, Math.max(0, ...fires.map((f) => (f.fuel > 0 ? Math.max(0, 1 - f.pos.distanceTo(P.pos) / 12) : 0)), 0), P.inCar && car.running ? 1 : 0, Math.abs(car.speed), playing ? blizzardBed() : 0, playing && shelterProtects() && blizzardBed() > 0.02);
+    let fireNear = 0;
+    for (let i = 0; i < fires.length; i++) {
+      const f = fires[i];
+      if (f.fuel > 0) fireNear = Math.max(fireNear, Math.max(0, 1 - f.pos.distanceTo(P.pos) / 12));
+    }
+    sfx.setAmb(W.wind, !!G.insideB || P.inCar, fireNear, P.inCar && car.running ? 1 : 0, Math.abs(car.speed), playing ? blizzardBed() : 0, playing && shelterProtects() && blizzardBed() > 0.02);
     if (!P.inCar) setLights(false, 0, 0);
     if (playing) updateHUD();
     updateMinimap(P.inCar ? car.pos.x : P.pos.x, P.inCar ? car.pos.z : P.pos.z, P.inCar ? car.heading : P.heading, playing);
