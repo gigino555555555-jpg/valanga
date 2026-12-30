@@ -553,7 +553,7 @@ let craftCat = 'all';
 let craftOnly = false;
 let craftSel = 'torch';
 let craftKeyWas = false;
-let craftHold: { id: string; t: number; dur: number; pointer: boolean; hp: number; kick: number; pulse: number } | null = null;
+let craftHold: { id: string; t: number; dur: number; pointer: boolean; kick: number; pulse: number } | null = null;
 let craftClock = 0;
 
 function craftDur(id: string) { return CRAFT_SECS[id] ?? 2; }
@@ -628,7 +628,7 @@ function paintHold() {
 function beginCraftHold(r: Recipe, pointer: boolean) {
   if (G.uiOpen !== 'craft' || !canCraft(r)) return;
   if (craftHold && craftHold.id === r.id) { craftHold.pointer = craftHold.pointer || pointer; return; }
-  craftHold = { id: r.id, t: 0, dur: craftDur(r.id), pointer, hp: G.stats.hp, kick: G.woundKick, pulse: 0.12 };
+  craftHold = { id: r.id, t: 0, dur: craftDur(r.id), pointer, kick: G.woundKick, pulse: 0.12 };
   paintHold();
 }
 function finishCraft() {
@@ -667,7 +667,7 @@ function stepCraftHold() {
   craftKeyWas = key;
   if (!craftHold) return;
   if (movingNow()) { cancelCraftHold(); return; }
-  if (G.stats.hp < craftHold.hp - 0.05 || G.woundKick > craftHold.kick + 0.01) {
+  if (G.woundKick > craftHold.kick + 0.01) {
     cancelCraftHold();
     closePanel();
     return;
