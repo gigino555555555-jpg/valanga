@@ -6,7 +6,7 @@ import { level, PresetKey } from './leveldata';
 import { gameDelta } from './time';
 import { updateFoliageWind } from './foliagewind';
 import { blizzardLocksWeather } from './blizzard';
-import { sunShadowDue } from './shadowbudget';
+import { sunShadowDue, sunShadowHoldAfter } from './shadowbudget';
 
 // height-aware fog for every built-in material
 export function patchFog() {
@@ -65,8 +65,9 @@ let dark = 0; // how deep the sun's shadows are right now (0 = soft overcast lig
 export function makeLights(scene: THREE.Scene) {
   const sun = new THREE.DirectionalLight(0xffffff, 3);
   sun.castShadow = true;
-  // 2048 over 56 m is about 2.7 cm per texel. 4096 redrew the whole map every frame for a difference the camera cannot use.
-  const sm = Math.min(2048, G.renderer.capabilities.maxTextureSize);
+  // 1536 over 56 m is about 3.6 cm per texel. A small step down from 2048: the camera is too far for the extra texels.
+  // The same map is the moon's when the moon is the key light.
+  const sm = Math.min(1536, G.renderer.capabilities.maxTextureSize);
   sun.shadow.mapSize.set(sm, sm);
   const c = sun.shadow.camera;
   c.left = -SH_R; c.right = SH_R; c.top = SH_R; c.bottom = -SH_R; c.near = 1; c.far = LD * 2 + 20;
@@ -160,7 +161,7 @@ export function updateEnv(dt: number, center: THREE.Vector3) {
   const a1 = tg.dot(rgt), b1 = tg.dot(upl);
   tg.addScaledVector(rgt, Math.round(a1 / ts) * ts - a1).addScaledVector(upl, Math.round(b1 / ts) * ts - b1);
   env.sun.position.copy(tg).addScaledVector(env.sunDir, LD);
-  // the map is already snapped to texels, so holding it for one frame does not crawl. 30 Hz while moving, never while still.
+  // 25 Hz standing, walking or running. The texel snap keeps the map from crawling between redraws.
   shadowHold += dt;
   const moved2 = tg.distanceToSquared(shadowAt);
   const turned = env.sunDir.distanceToSquared(shadowDir) > 1e-5;
@@ -169,7 +170,7 @@ export function updateEnv(dt: number, center: THREE.Vector3) {
     shadowDir.copy(env.sunDir);
     env.sun.shadow.needsUpdate = true;
     if (G.renderer) G.renderer.shadowMap.needsUpdate = true;
-    shadowHold = 0;
+    shadowHold = sunShadowHoldAfter(shadowHold, moved2);
   }
   const maz = THREE.MathUtils.degToRad(L.moonAz), mel = THREE.MathUtils.degToRad(L.moonEl);
   env.moonDir.set(Math.cos(mel) * Math.sin(maz), Math.sin(mel), Math.cos(mel) * Math.cos(maz)).normalize();
