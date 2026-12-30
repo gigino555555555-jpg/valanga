@@ -715,15 +715,21 @@ async function loadParts(name: string, file: string, height: number) {
     const size = box.getSize(new THREE.Vector3());
     const k = height / Math.max(0.001, size.y);
     const c = box.getCenter(new THREE.Vector3());
+    const authentic = name === 'pine' || name === 'deadpine' || name === 'poplar';
     const tree = name === 'pine' || name === 'poplar';
     const cap = tree
       ? [{ tris: 3500, err: 0.025 }, { tris: 7000, err: 0.05 }]
       : name === 'bush'
         ? [{ tris: 1800, err: 0.05 }, { tris: 1600, err: 0.07 }]
         : [{ tris: 4000, err: 0.04 }];
-    const far = name === 'pine'
-      ? [{ tris: 1600, err: 0.12 }, { tris: 2200, err: 0.14 }]
-      : tree ? [{ tris: 700, err: 0.08 }, { tris: 1400, err: 0.1 }] : null;
+    // The copy in the camera is the authored mesh. The lighter one is only for outside the frame.
+    const far = authentic
+      ? name === 'deadpine'
+        ? [{ tris: 1400, err: 0.12 }, { tris: 1800, err: 0.14 }]
+        : name === 'pine'
+          ? [{ tris: 1600, err: 0.12 }, { tris: 2200, err: 0.14 }]
+          : [{ tris: 700, err: 0.08 }, { tris: 1400, err: 0.1 }]
+      : null;
     const parts: PropPart[] = [];
     const lods: PropPart[] = [];
     for (let i = 0; i < baked.length; i++) {
@@ -733,7 +739,7 @@ async function loadParts(name: string, file: string, height: number) {
       const raw = takeMesh(geo);
       geo.dispose();
       const spec = cap[Math.min(i, cap.length - 1)];
-      const near = name === 'pine' ? raw : await decimate(raw, spec.tris, spec.err);
+      const near = authentic ? raw : await decimate(raw, spec.tris, spec.err);
       parts.push({ geo: toGeo(near), mat: mats[i] });
       if (far) {
         const f = far[Math.min(i, far.length - 1)];
@@ -837,6 +843,13 @@ async function decimate(raw: RawMesh, tris: number, maxErr: number): Promise<Raw
   const [ni] = MeshoptSimplifier.simplifyWithAttributes(raw.idx, raw.pos, 3, attr, 5, [0.25, 0.25, 0.25, 1.2, 1.2], null, Math.max(3, tris * 3), maxErr, ['Sparse']);
   if (ni.length < 3 || ni.length >= raw.idx.length) return raw;
   return compact(ni, raw.pos, raw.nrm, raw.uv);
+}
+/** A lighter copy of a mesh the editor placed. The original geometry is kept for the camera. */
+export async function simplifyGeometry(geo: THREE.BufferGeometry, tris = 1400, maxErr = 0.14): Promise<THREE.BufferGeometry> {
+  const raw = takeMesh(geo);
+  const out = await decimate(raw, tris, maxErr);
+  if (out === raw) return geo;
+  return toGeo(out);
 }
 
 // The axe model is authored with the handle along Y and the blade wide on X, the handle sitting off to +X.

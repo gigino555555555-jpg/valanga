@@ -6,13 +6,39 @@ import { smooth } from './util';
 
 // A deformable snow blanket that follows the player: footsteps, paws and tyres carve real trenches
 // (with a small berm of pushed snow) that slowly fill again as it snows.
-const S = 64, N = 512, SEG = 192;
+// Blanket is wider than the game camera (dist 30, pitch 55, fov 30 sees ~28 m past the player).
+// The fade, and the rebuild, stay outside that view plus a margin. Texels stay 12.5 cm.
+const S = 144, N = 1152, SEG = 432;
+const SNOW_FADE = 10;
+const SNOW_MARGIN = 18;
 const data = new Uint8Array(N * N);
 const val = new Float32Array(N * N); // shown: -0.35 (berm) .. 1 (pressed)
 const tgt = new Float32Array(N * N); // where the snow is heading: stamps set it, the shown value sinks toward it over a moment
 const tex = new THREE.DataTexture(data, N, N, THREE.RedFormat, THREE.UnsignedByteType);
 tex.magFilter = THREE.LinearFilter; tex.minFilter = THREE.LinearFilter; tex.needsUpdate = true;
 const origin = new THREE.Vector2(1e9, 1e9);
+const _reachRay = new THREE.Raycaster();
+const _reachNdc = new THREE.Vector2();
+const _reachPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+const _reachHit = new THREE.Vector3();
+const REACH_CORNERS: [number, number][] = [[-1, -1], [-1, 1], [1, -1], [1, 1], [0, 1], [0, -1], [1, 0], [-1, 0]];
+/** Furthest ground point this camera can see, in metres from the player, plus a little for slopes. */
+export function cameraGroundReach(cam: THREE.Camera, px: number, pz: number, groundY: number) {
+  _reachPlane.constant = -groundY;
+  let far = 0;
+  for (let i = 0; i < REACH_CORNERS.length; i++) {
+    _reachNdc.set(REACH_CORNERS[i][0], REACH_CORNERS[i][1]);
+    _reachRay.setFromCamera(_reachNdc, cam as THREE.PerspectiveCamera);
+    if (!_reachRay.ray.intersectPlane(_reachPlane, _reachHit)) continue;
+    const d = Math.hypot(_reachHit.x - px, _reachHit.z - pz);
+    if (d > far) far = d;
+  }
+  return (far > 1 ? far : 28) + 6;
+}
+/** How far the player may walk from the blanket centre before it must rebuild, so the fade stays off-screen. */
+export function snowRecenterLimit(reach: number) {
+  return Math.max(4, S / 2 - SNOW_FADE - SNOW_MARGIN - reach);
+}
 let mesh: THREE.Mesh;
 let geo: THREE.PlaneGeometry;
 let dirty = false;
@@ -116,7 +142,7 @@ function blanketVerts(nx: number, nz: number, i0: number, i1: number) {
   const pos = (geo.attributes.position as THREE.BufferAttribute).array as Float32Array;
   for (let i = i0; i < i1; i++) {
     const lx = pos[i * 3], lz = pos[i * 3 + 2], wx = lx + nx, wz = lz + nz;
-    const fade = waterDepth(wx, wz) > 0.02 ? -1 : smooth(S / 2, S / 2 - 8, Math.max(Math.abs(lx), Math.abs(lz)));
+    const fade = waterDepth(wx, wz) > 0.02 ? -1 : smooth(S / 2, S / 2 - SNOW_FADE, Math.max(Math.abs(lx), Math.abs(lz)));
     const th = snowThick(wx, wz);
     rebY[i] = heightAt(wx, wz) + 0.03 + th * fade;
     rebLift[i] = liftAt(wx, wz);
@@ -296,8 +322,10 @@ let acc = 0;
 let fillK = -1;
 let fillR = 0;
 const TRAIL_FILL = 65536;
-export function updateSnowLayer(dt: number, cx: number, cz: number, refill: number) {
-  if (rebI < 0 && (Math.abs(cx - origin.x) > 10 || Math.abs(cz - origin.y) > 10)) {
+export function updateSnowLayer(dt: number, cx: number, cz: number, refill: number, cam?: THREE.Camera | null, groundY = 0) {
+  const reach = cam ? cameraGroundReach(cam, cx, cz, groundY) : 28;
+  const limit = snowRecenterLimit(reach);
+  if (rebI < 0 && (Math.abs(cx - origin.x) > limit || Math.abs(cz - origin.y) > limit)) {
     rebX = Math.round(cx); rebZ = Math.round(cz); rebI = 0;
   }
   if (rebI >= 0) pumpBlanket();

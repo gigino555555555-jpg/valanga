@@ -16,12 +16,14 @@ import { mulberry32 } from './util';
 import { level, ModelDef, ModelPlace } from './leveldata';
 import { attachExplorable, updateBuildingCuts, syncBuildingCollision } from './buildings';
 import { collisionOf, EDITOR_ASSETS } from './mapassets';
+import { simplifyGeometry } from './models';
 
 export interface Prop {
   place: ModelPlace; def: ModelDef; obj: THREE.Group; size: THREE.Vector3;
   col: Col | null; extra: Col[]; shape: { x: number; z: number; r: number }[] | null; vel: THREE.Vector3; roofs: THREE.Object3D[]; walls: THREE.Mesh[]; mats: THREE.Material[];
   ghost: number; taken: boolean; cont?: Container; plane: THREE.Plane;
   vy: number; awake: boolean; still: number; lastStamp: THREE.Vector3; treeRef?: Tree & { prop: Prop };
+  far?: { hi: THREE.Mesh; lo: THREE.Mesh }[];
 }
 export const props: Prop[] = [];
 /** placed models the player has picked up (kept in the saved game) */
@@ -264,6 +266,57 @@ export function refreshCol(pr: Prop) {
   pokeSteer();
 }
 
+/** Abeti stay on the forest buttons. These are the trees loaded from the map tab. */
+function isMapTree(def: ModelDef) {
+  if (def.opts.tree) return true;
+  return /pioppo|morto|abete|albero|(^|_)pino/i.test(def.id + ' ' + def.name);
+}
+const farGeo = new Map<string, Promise<THREE.BufferGeometry>>();
+function lowGeo(g: THREE.BufferGeometry) {
+  let p = farGeo.get(g.uuid);
+  if (!p) { p = simplifyGeometry(g, 1400, 0.14); farGeo.set(g.uuid, p); }
+  return p;
+}
+/** A lighter twin, hidden while the authored mesh is in frame. */
+async function attachFarTrees(pr: Prop) {
+  const meshes: THREE.Mesh[] = [];
+  pr.obj.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) meshes.push(m); });
+  const pairs: { hi: THREE.Mesh; lo: THREE.Mesh }[] = [];
+  for (const m of meshes) {
+    const g = await lowGeo(m.geometry);
+    if (g === m.geometry) continue;
+    const lo = new THREE.Mesh(g, m.material);
+    lo.castShadow = m.castShadow; lo.receiveShadow = m.receiveShadow;
+    lo.position.copy(m.position); lo.quaternion.copy(m.quaternion); lo.scale.copy(m.scale);
+    lo.visible = false;
+    m.parent?.add(lo);
+    pairs.push({ hi: m, lo });
+  }
+  if (pairs.length) pr.far = pairs;
+}
+const _propFr = new THREE.Frustum();
+const _propFm = new THREE.Matrix4();
+const _propSph = new THREE.Sphere();
+/** Authored mesh in the camera, the light copy only once the tree is outside it. */
+export function updatePropLods(cam: THREE.Camera) {
+  _propFm.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+  _propFr.setFromProjectionMatrix(_propFm);
+  for (let i = 0; i < props.length; i++) {
+    const far = props[i].far;
+    if (!far) continue;
+    for (let k = 0; k < far.length; k++) {
+      const pair = far[k];
+      pair.hi.updateWorldMatrix(true, false);
+      if (!pair.hi.geometry.boundingSphere) pair.hi.geometry.computeBoundingSphere();
+      _propSph.copy(pair.hi.geometry.boundingSphere!).applyMatrix4(pair.hi.matrixWorld);
+      const inCamera = _propFr.intersectsSphere(_propSph);
+      _propSph.radius += 14;
+      const hi = inCamera || _propFr.intersectsSphere(_propSph);
+      if (pair.hi.visible !== hi) { pair.hi.visible = hi; pair.lo.visible = !hi; }
+    }
+  }
+}
+
 export async function spawnProp(place: ModelPlace): Promise<Prop | null> {
   const def = defOf(place.id);
   if (!def) return null;
@@ -273,6 +326,7 @@ export async function spawnProp(place: ModelPlace): Promise<Prop | null> {
   const obj = skClone(t.root) as THREE.Group;
   obj.position.set(place.p[0] ?? 0, place.p[1] ?? placeGround(place.p[0] ?? 0, place.p[2] ?? 0), place.p[2] ?? 0); obj.quaternion.fromArray(place.q); obj.scale.fromArray(place.s);
   const pr: Prop = { place, def, obj, size: t.size.clone(), col: null, extra: [], shape: t.shape, vel: new THREE.Vector3(), roofs: [], walls: [], mats: [], ghost: 0, taken: false, plane: new THREE.Plane(new THREE.Vector3(0, -1, 0), 0), vy: 0, awake: true, still: 0, lastStamp: new THREE.Vector3(1e9, 0, 0) };
+  if (isMapTree(def)) await attachFarTrees(pr);
   if (def.opts.house) {
     // own materials, so opening one house never changes another
     obj.traverse((o) => {

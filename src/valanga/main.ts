@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { G, notify } from './state';
 import { loadGame } from './save';
 import { initShack } from './shack';
-import { props, refreshCol } from './custom';
+import { props, refreshCol, updatePropLods } from './custom';
 import { resolve } from './collide';
 import { buildHeights, makeTerrain, makeRiver, sharedUniforms, POI, snowThick, setMapScale, heightAt, refreshTerrainThick, setIceEnvironment } from './terrain';
 import { buildVegetation, buildStructures, buildings, trees, layers, updateTreeLod } from './world';
@@ -373,7 +373,7 @@ async function boot() {
     updateEnv(playing ? dt : dt * 0.2, dbg.on ? dbg.target : camTarget);
     updateWater(rdt);
     updateBlood(dt);
-    updateSnowLayer(dt, dbg.on ? dbg.target.x : P.pos.x, dbg.on ? dbg.target.z : P.pos.z, 0.004 + G.weather.snow * 0.02 + G.weather.wind * 0.006);
+    updateSnowLayer(dt, dbg.on ? dbg.target.x : P.pos.x, dbg.on ? dbg.target.z : P.pos.z, 0.004 + G.weather.snow * 0.02 + G.weather.wind * 0.006, camera, dbg.on ? dbg.target.y : P.pos.y);
     // camera
     const closeCam = started && !dbg.on && (buildingZoom || shelterZoomNow());
     const shot = level.cam;
@@ -448,6 +448,7 @@ async function boot() {
       ray.ray.intersectPlane(plane, P.aim);
     }
     updateTreeLod(camera);
+    updatePropLods(camera);
     syncAxe(dbg.on);
     if (playing) updateObjectiveHighlights(rdt, camera, P.pos);
     // effects
