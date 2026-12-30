@@ -1,5 +1,5 @@
 import { G } from './state';
-import { ITEMS, Grid, Stack, RECIPES, WearSlot } from './items';
+import { ITEMS, Grid, Stack, RECIPES, type Recipe, WearSlot } from './items';
 import { P, useStack, dropStack, unwear, canCraft, craft, nearLogs, nearFireObj, setHeld, toggleTorch } from './player';
 import { inp, press, take } from './input';
 import { car, carReady } from './vehicle';
@@ -111,6 +111,7 @@ function paintAim() {
 }
 let tick = 0;
 export function updateHUD() {
+  stepCraftHold();
   tickStage();
   syncCookCard();
   paintAim();
@@ -189,7 +190,7 @@ export function toggle(which: 'inv' | 'craft') {
   if (G.uiOpen === which) closePanel(); else if (which === 'inv') openInv(null); else openCraft();
   sfx.click();
 }
-export function closePanel() { killStage(); panel?.remove(); panel = null; G.uiOpen = ''; openCont = null; selected = null; }
+export function closePanel() { cancelCraftHold(); killStage(); panel?.remove(); panel = null; G.uiOpen = ''; openCont = null; selected = null; }
 function usedCells(g: Grid) {
   let n = 0;
   for (const s of g.items) { const z = g.size(s); n += z.w * z.h; }
@@ -536,49 +537,236 @@ function targetCell(x: number, y: number, d: NonNullable<typeof drag>) {
 }
 
 // ---------------- crafting ----------------
+const CRAFT_SECS: Record<string, number> = {
+  snow: 0.6, bandage: 0.9, hbandage: 1.2, torch: 1.2, arrow: 1.4,
+  campfire: 2.2, bowl: 2.2, sharpen: 2.4, ammo: 2.5, tea: 2.5, repairaxe: 2.8, hammer: 2.8, snare: 3.0, melt: 3.0,
+  cook: 4.0, bow: 4.2, fur: 4.5, battery: 4.8, kit: 5.0, shelter: 6.0,
+};
+const CRAFT_CATS: { id: string; short: string; name: string; ids: string[] | null }[] = [
+  { id: 'all', short: 'Tutto', name: 'Tutto', ids: null },
+  { id: 'fire', short: 'Fuoco', name: 'Fuoco & Riparo', ids: ['torch', 'campfire', 'shelter'] },
+  { id: 'arms', short: 'Armi', name: 'Armi & Munizioni', ids: ['bow', 'arrow', 'ammo'] },
+  { id: 'heal', short: 'Cure', name: 'Cure & Cucina', ids: ['bandage', 'hbandage', 'cook', 'melt', 'tea', 'snow'] },
+  { id: 'tools', short: 'Attrezzi', name: 'Attrezzi & Riparazioni', ids: ['bowl', 'hammer', 'sharpen', 'repairaxe', 'snare', 'fur', 'battery', 'kit'] },
+];
+let craftCat = 'all';
+let craftOnly = false;
+let craftSel = 'torch';
+let craftKeyWas = false;
+let craftHold: { id: string; t: number; dur: number; pointer: boolean; hp: number; kick: number; pulse: number } | null = null;
+let craftClock = 0;
+
+function craftDur(id: string) { return CRAFT_SECS[id] ?? 2; }
+function craftSecs(id: string) { return craftDur(id).toFixed(1) + 's'; }
+function matsReady(r: Recipe) {
+  for (const k in r.needs) if (G.inv.count(k) < r.needs[k]) return false;
+  for (const t of r.tools ?? []) if (!G.inv.count(t)) return false;
+  return true;
+}
+function craftState(r: Recipe): 'go' | 'wait' | 'lack' {
+  if (!matsReady(r)) return 'lack';
+  return canCraft(r) ? 'go' : 'wait';
+}
+function craftMark(r: Recipe) {
+  if (r.out) return ico(r.out[0]);
+  if (r.place === 'campfire') return itemIcon('campfire');
+  if (r.place === 'shelter') return itemIcon('shelter');
+  if (r.place === 'hut') return itemIcon('hut');
+  return itemIcon('axe');
+}
+function recipesShown() {
+  const cat = CRAFT_CATS.find((c) => c.id === craftCat) ?? CRAFT_CATS[0];
+  return RECIPES.filter((r) => (!cat.ids || cat.ids.includes(r.id)) && (!craftOnly || matsReady(r)));
+}
+function reqHtml(r: Recipe) {
+  const rows: string[] = [];
+  for (const [k, n] of Object.entries(r.needs)) {
+    const have = G.inv.count(k);
+    rows.push(`<div class="req ${have >= n ? 'ok' : 'no'}">${ico(k)}<span>${ITEMS[k].name}</span><b>${have}/${n}</b></div>`);
+  }
+  if (r.logs) {
+    const n = nearLogs().length;
+    rows.push(`<div class="req ${n >= r.logs ? 'ok' : 'no'}">${itemIcon('log')}<span>Tronchi vicini</span><b>${n}/${r.logs}</b></div>`);
+  }
+  for (const t of r.tools ?? []) {
+    const have = G.inv.count(t) > 0;
+    rows.push(`<div class="req ${have ? 'ok' : 'no'}">${ico(t)}<span>${ITEMS[t].name}</span><b>${have ? '1/1' : '0/1'}</b></div>`);
+  }
+  if (r.fire) {
+    const fire = !!nearFireObj();
+    rows.push(`<div class="req ${fire ? 'ok' : 'no'}">${itemIcon('campfire')}<span>Vicino al falò</span><b>${fire ? 'sì' : 'no'}</b></div>`);
+  }
+  if (r.outdoor) {
+    const out = !G.insideB && !P.inCar;
+    rows.push(`<div class="req ${out ? 'ok' : 'no'}">${itemIcon('pine')}<span>All'aperto</span><b>${out ? 'sì' : 'no'}</b></div>`);
+  }
+  if (r.special === 'sharpen') rows.push(`<div class="req ${G.inv.count('axe') && G.axeDur < 100 ? 'ok' : 'no'}">${itemIcon('axe')}<span>Filo ascia</span><b>${Math.round(G.axeDur)}%</b></div>`);
+  if (r.special === 'repairaxe') rows.push(`<div class="req ${G.inv.count('axe') ? 'ok' : 'no'}">${itemIcon('axe')}<span>Ascia da riparare</span><b>${G.inv.count('axe') ? 'sì' : 'no'}</b></div>`);
+  return rows.join('') || `<div class="req ok"><span>Nessun materiale</span><b>—</b></div>`;
+}
+function cancelCraftHold() {
+  craftHold = null;
+  const bar = document.getElementById('craft-prog');
+  if (bar) bar.hidden = true;
+  const fill = document.getElementById('craft-fill');
+  if (fill) fill.style.width = '0%';
+  document.querySelector('.craft-go')?.classList.remove('hot');
+}
+function paintHold() {
+  if (!craftHold) return;
+  const k = Math.max(0, Math.min(1, craftHold.t / craftHold.dur));
+  const bar = document.getElementById('craft-prog');
+  const fill = document.getElementById('craft-fill');
+  const pct = document.getElementById('craft-pct');
+  const left = document.getElementById('craft-left');
+  if (bar) bar.hidden = false;
+  if (fill) fill.style.width = (k * 100).toFixed(1) + '%';
+  if (pct) pct.textContent = Math.round(k * 100) + '%';
+  if (left) left.textContent = Math.max(0, craftHold.dur - craftHold.t).toFixed(1) + 's';
+  document.querySelector('.craft-go')?.classList.add('hot');
+}
+function beginCraftHold(r: Recipe, pointer: boolean) {
+  if (G.uiOpen !== 'craft' || !canCraft(r)) return;
+  if (craftHold && craftHold.id === r.id) { craftHold.pointer = craftHold.pointer || pointer; return; }
+  craftHold = { id: r.id, t: 0, dur: craftDur(r.id), pointer, hp: G.stats.hp, kick: G.woundKick, pulse: 0.12 };
+  paintHold();
+}
+function finishCraft() {
+  const id = craftHold?.id;
+  craftHold = null;
+  const r = RECIPES.find((x) => x.id === id);
+  if (!r || !canCraft(r)) { renderCraft(); return; }
+  sfx.craftDone();
+  const place = !!(r.place || r.special === 'firegame');
+  if (!craft(r)) { renderCraft(); return; }
+  if (place) closePanel();
+  else renderCraft();
+}
+function movingNow() {
+  const k = inp.keys;
+  if (k.has('KeyW') || k.has('KeyA') || k.has('KeyS') || k.has('KeyD') || k.has('ArrowUp') || k.has('ArrowDown') || k.has('ArrowLeft') || k.has('ArrowRight')) return true;
+  return inp.joy.active && Math.hypot(inp.joy.x, inp.joy.y) > 0.28;
+}
+function craftKeyDown() {
+  const ae = document.activeElement;
+  if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) return false;
+  return inp.keys.has('Space') || inp.keys.has('KeyE');
+}
+function stepCraftHold() {
+  if (G.uiOpen !== 'craft') { craftHold = null; craftKeyWas = false; craftClock = G.t; return; }
+  take('interact');
+  take('unhook');
+  const now = G.t;
+  const dt = craftClock > 0 ? Math.min(0.05, Math.max(0.001, now - craftClock)) : 0.016;
+  craftClock = now;
+  const key = craftKeyDown();
+  if (key && !craftKeyWas && !craftHold) {
+    const r = RECIPES.find((x) => x.id === craftSel);
+    if (r) beginCraftHold(r, false);
+  }
+  craftKeyWas = key;
+  if (!craftHold) return;
+  if (movingNow()) { cancelCraftHold(); return; }
+  if (G.stats.hp < craftHold.hp - 0.05 || G.woundKick > craftHold.kick + 0.01) {
+    cancelCraftHold();
+    closePanel();
+    return;
+  }
+  if (!craftHold.pointer && !key) { cancelCraftHold(); return; }
+  const r = RECIPES.find((x) => x.id === craftHold!.id);
+  if (!r || !canCraft(r)) { cancelCraftHold(); renderCraft(); return; }
+  craftHold.t += dt;
+  craftHold.pulse -= dt;
+  if (craftHold.pulse <= 0) {
+    sfx.craftPulse(Math.min(1, craftHold.t / craftHold.dur));
+    craftHold.pulse = 0.26;
+  }
+  if (craftHold.t >= craftHold.dur) finishCraft();
+  else paintHold();
+}
 function openCraft() {
   closePanel();
   G.uiOpen = 'craft';
-  panel = $(`<div class="panel pack"><div class="win packwin craftwin"><header class="packhead"><div><div class="kicker">MANI E FUOCO</div><h3>Crafting</h3></div><button class="btn" id="c-close">Chiudi</button></header><div class="recipes" id="rl"></div></div></div>`);
+  const tabs = CRAFT_CATS.map((c) => `<button type="button" class="craft-tab${c.id === craftCat ? ' on' : ''}" data-cat="${c.id}" title="${c.name}">${c.short}</button>`).join('');
+  panel = $(`<div class="panel craft-stage"><div class="craft-glass" role="dialog" aria-label="Crafting">
+    <header class="craft-head">
+      <div><div class="kicker">SOPRAVVIVENZA</div><h3>Crafting</h3></div>
+      <button type="button" class="btn" id="c-close">Chiudi</button>
+    </header>
+    <div class="craft-tabs">${tabs}<label class="craft-only"><input type="checkbox" id="craft-only"${craftOnly ? ' checked' : ''}> Solo creabili</label></div>
+    <div class="craft-cat" id="craft-cat"></div>
+    <div class="craft-split"><div class="craft-list" id="rl"></div><div class="craft-detail" id="cd"></div></div>
+  </div></div>`);
   root().appendChild(panel);
-  panel.querySelector('#c-close')!.addEventListener('click', closePanel);
+  panel.querySelector('#c-close')!.addEventListener('click', () => closePanel());
   panel.addEventListener('pointerdown', (e) => { if (e.target === panel) closePanel(); });
+  panel.querySelectorAll<HTMLButtonElement>('.craft-tab').forEach((b) => b.addEventListener('click', () => {
+    craftCat = b.dataset.cat || 'all';
+    cancelCraftHold();
+    renderCraft();
+  }));
+  panel.querySelector('#craft-only')!.addEventListener('change', (e) => {
+    craftOnly = (e.target as HTMLInputElement).checked;
+    cancelCraftHold();
+    renderCraft();
+  });
   renderCraft();
 }
 function renderCraft() {
+  const glass = panel?.querySelector('.craft-glass');
   const rl = panel?.querySelector('#rl') as HTMLElement | null;
-  if (!rl) return;
-  rl.innerHTML = '';
-  const fire = !!nearFireObj();
-  for (const r of RECIPES) {
-    const needs = Object.entries(r.needs).map(([k, n]) => { const have = G.inv.count(k); return `<span class="${have >= n ? 'ok' : 'no'}">${ico(k)} ${ITEMS[k].name} ${have}/${n}</span>`; });
-    if (r.logs) { const n = nearLogs().length; needs.push(`<span class="${n >= r.logs ? 'ok' : 'no'}">${itemIcon('log')} Tronchi vicini ${n}/${r.logs}</span>`); }
-    for (const t of r.tools ?? []) needs.push(`<span class="${G.inv.count(t) ? 'ok' : 'no'}">${ico(t)} ${ITEMS[t].name}</span>`);
-    if (r.fire) needs.push(`<span class="${fire ? 'ok' : 'no'}">${itemIcon('campfire')} Vicino a un falò</span>`);
-    if (r.outdoor) needs.push(`<span class="${!G.insideB && !P.inCar ? 'ok' : 'no'}">${itemIcon('pine')} All'aperto</span>`);
-    if (r.special === 'sharpen') needs.push(`<span>Filo: ${Math.round(G.axeDur)}%</span>`);
-    const mark = r.out ? ico(r.out[0]) : r.place === 'campfire' ? itemIcon('campfire') : r.place === 'shelter' ? itemIcon('shelter') : r.place === 'hut' ? itemIcon('hut') : r.icon ? r.icon : itemIcon('axe');
-    const el = $(`<div class="rec"><div class="t"><span class="ric">${mark}</span>${r.name}</div><div class="d">${r.desc}</div><div class="n">${needs.join(' ') || '<span class="ok">—</span>'}</div></div>`);
-    if (r.id === 'cook') el.appendChild($(`<div class="cbar" id="cook-card" hidden><span class="cap"></span><div class="trk"><div class="fil"></div></div></div>`));
-    const b = $(`<button class="btn" ${r.id === 'cook' ? 'id="cook-btn"' : ''}${canCraft(r) ? '' : ' disabled'}>Crea</button>`);
-    b.addEventListener('click', () => {
-      if (r.special === 'firegame') {
-        if (craft(r)) closePanel();
-        else renderCraft();
-        return;
-      }
-      if (craft(r)) { if (r.place) closePanel(); else renderCraft(); }
-    });
-    el.appendChild(b);
-    rl.appendChild(el);
+  const cd = panel?.querySelector('#cd') as HTMLElement | null;
+  const catEl = panel?.querySelector('#craft-cat');
+  if (!glass || !rl || !cd) return;
+  glass.querySelectorAll<HTMLButtonElement>('.craft-tab').forEach((b) => b.classList.toggle('on', b.dataset.cat === craftCat));
+  const cat = CRAFT_CATS.find((c) => c.id === craftCat) ?? CRAFT_CATS[0];
+  if (catEl) catEl.textContent = cat.name;
+  const list = recipesShown();
+  if (!list.some((r) => r.id === craftSel) && list[0]) craftSel = list[0].id;
+  rl.innerHTML = list.map((r) => {
+    const st = craftState(r);
+    return `<button type="button" class="crow ${st}${r.id === craftSel ? ' on' : ''}" data-id="${r.id}"><span class="ric">${craftMark(r)}</span><span class="nm">${r.name}</span><span class="tm">${craftSecs(r.id)}</span><i class="dot"></i></button>`;
+  }).join('') || `<div class="craft-empty">Niente da creare in questa lista.</div>`;
+  rl.querySelectorAll<HTMLButtonElement>('.crow').forEach((b) => b.addEventListener('click', () => {
+    if (craftSel === b.dataset.id) return;
+    craftSel = b.dataset.id || craftSel;
+    cancelCraftHold();
+    renderCraft();
+  }));
+  const r = list.find((x) => x.id === craftSel) ?? null;
+  if (!r) {
+    cd.innerHTML = `<div class="craft-empty">Scegli una ricetta, oppure togli il filtro.</div>`;
+    return;
   }
+  const st = craftState(r);
+  const place = !!(r.place || r.special === 'firegame');
+  const cook = r.id === 'cook';
+  cd.innerHTML = `<div class="craft-hero"><span class="ric">${craftMark(r)}</span><div><h4>${r.name}</h4><div class="sub">${craftSecs(r.id)} · ${st === 'go' ? 'Pronto' : st === 'wait' ? 'Manca una condizione' : 'Materiali insufficienti'}</div></div></div>
+    <p class="craft-desc">${r.desc}</p>
+    <div class="craft-reqs">${reqHtml(r)}</div>
+    ${cook ? `<div class="cbar" id="cook-card" hidden><span class="cap"></span><div class="trk"><div class="fil"></div></div></div>` : ''}
+    <div class="craft-prog" id="craft-prog" hidden><div class="top"><span id="craft-pct">0%</span><span id="craft-left">${craftSecs(r.id)}</span></div><div class="trk"><i id="craft-fill"></i></div></div>
+    <button type="button" class="btn craft-go" id="${cook ? 'cook-btn' : 'craft-go'}"${canCraft(r) ? '' : ' disabled'}>Crea</button>
+    <div class="craft-hint">${place ? 'Tieni premuto. Al 100% il menu si chiude e parte il piazzamento.' : 'Tieni premuto Crea, Spazio o E. Se molli, corri o vieni colpito, non consuma nulla.'}</div>`;
+  const go = cd.querySelector('.craft-go') as HTMLButtonElement | null;
+  const press = (e: PointerEvent) => {
+    if (!go || go.disabled || !canCraft(r)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    go.setPointerCapture?.(e.pointerId);
+    beginCraftHold(r, true);
+  };
+  const lift = () => { if (craftHold?.pointer) { craftHold.pointer = false; if (!craftKeyDown()) cancelCraftHold(); } };
+  go?.addEventListener('pointerdown', press);
+  go?.addEventListener('pointerup', lift);
+  go?.addEventListener('pointercancel', lift);
   syncCookCard();
 }
 function syncCookCard() {
   const el = document.getElementById('cook-card');
   const btn = document.getElementById('cook-btn') as HTMLButtonElement | null;
   const recipe = RECIPES.find((r) => r.id === 'cook');
-  if (btn && recipe) btn.disabled = !canCraft(recipe);
+  if (btn && recipe && !craftHold) btn.disabled = !canCraft(recipe);
   if (!el) return;
   const v = cookView();
   if (!v) { el.hidden = true; return; }
