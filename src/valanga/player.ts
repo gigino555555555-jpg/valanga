@@ -874,7 +874,6 @@ function findInteraction() {
 				giveItem("axe", 1);
 				setHeld("axe");
 				completeObjectiveHighlight("FIND_AXE");
-				sfx.introOut();
 			}
 		});
 		for (const pk of pickups) {
@@ -1761,7 +1760,7 @@ function shoot(target) {
 	}
 	G.inv.remove("ammo", 1);
 	const dir = P.heading;
-	P.anim.oneShot("Shoot", .06, 1.25, false, true);
+	P.shotPose = 0.55;
 	rifleCd = .42;
 	sfx.shot(0);
 	G.shake = .5;
@@ -2061,7 +2060,6 @@ export function updatePlayer(dt) {
 	}
 	camAxes();
 	const mv = moveAxes(shackPlacing() ? { sideArrows: false } : undefined);
-	if (P.wakeT <= 0 && (inp.keys.has('KeyW') || inp.keys.has('KeyA') || inp.keys.has('KeyS') || inp.keys.has('KeyD') || inp.keys.has('ArrowUp') || inp.keys.has('ArrowDown') || inp.keys.has('ArrowLeft') || inp.keys.has('ArrowRight') || inp.joy.active)) sfx.introStep();
 	const uiBlock = G.uiOpen !== "";
 	// ---- driving ----
 	if (P.inCar) {

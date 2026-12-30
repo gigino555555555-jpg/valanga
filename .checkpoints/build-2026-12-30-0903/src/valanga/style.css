@@ -2,6 +2,18 @@ html,body{margin:0;height:100%;overflow:hidden;background:#0b1018;font-family:"S
 #game{position:fixed;inset:0}
 #game canvas{display:block;width:100%;height:100%;touch-action:none}
 #ui{position:fixed;inset:0;pointer-events:none}
+.reticle{position:fixed;width:28px;height:28px;margin:-14px 0 0 -14px;z-index:6;--steady:0;transition:transform .16s ease-out}
+.reticle i{position:absolute;background:#2c3138;box-shadow:0 0 0 1px rgba(255,255,255,.28);transition:background .16s ease-out}
+.reticle i:nth-child(1),.reticle i:nth-child(2){width:7px;height:2px;top:13px}
+.reticle i:nth-child(3),.reticle i:nth-child(4){width:2px;height:7px;left:13px}
+.reticle i:nth-child(1){left:calc(-3px + var(--steady) * 5px)}
+.reticle i:nth-child(2){right:calc(-3px + var(--steady) * 5px)}
+.reticle i:nth-child(3){top:calc(-3px + var(--steady) * 5px)}
+.reticle i:nth-child(4){bottom:calc(-3px + var(--steady) * 5px)}
+.reticle.crit{transform:scale(1.28);transition:transform .05s ease-out}
+.reticle.crit i{background:#f3c14b}
+.wound-vig{position:fixed;inset:0;pointer-events:none;opacity:0;z-index:5;background:radial-gradient(ellipse at center, transparent 48%, rgba(110,6,6,.55) 78%, rgba(70,0,0,.82) 100%);animation:wound-pulse 1.05s ease-in-out infinite}
+@keyframes wound-pulse{0%,100%{filter:saturate(1)}50%{filter:saturate(1.4) brightness(1.12)}}
 .hud-tr{position:absolute;right:16px;top:12px;text-align:right;text-shadow:0 1px 4px #000}
 .hud-tr .temp{font-size:26px;font-weight:600;letter-spacing:.5px}
 .hud-tr .wx{font-size:13px;opacity:.85;margin-top:-2px}

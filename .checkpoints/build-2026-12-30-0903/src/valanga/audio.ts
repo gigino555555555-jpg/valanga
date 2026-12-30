@@ -2,19 +2,27 @@
 export class Sfx {
   ctx: AudioContext | null = null; master!: GainNode; windG!: GainNode; stormG!: GainNode; stormF!: BiquadFilterNode; engG!: GainNode; engO!: OscillatorNode; engF!: BiquadFilterNode;
   fireG!: GainNode; rev!: ConvolverNode; noiseBuf!: AudioBuffer;
+  private hurtF: BiquadFilterNode | null = null;
+  private beatG: GainNode | null = null;
   private clips = new Map<string, AudioBuffer>();
   private beds = false;
   private circleAt = 0;
   private yellowAt = 0;
-  private heyAt = 0;
-  private intro: 'off' | 'wait' | 'go' | 'on' | 'done' = 'off';
-  private introG: GainNode | null = null;
-  private introS: AudioBufferSourceNode | null = null;
+  private yellAt = 0;
+  private painAt = 0;
+  private painWho = new WeakMap<object, number>();
+  private painSelf = {};
   start() {
     if (this.ctx) { void this.ctx.resume(); return; }
     const C = new AudioContext();
     this.ctx = C;
-    this.master = C.createGain(); this.master.gain.value = 0.8; this.master.connect(C.destination);
+    this.master = C.createGain(); this.master.gain.value = 0.8;
+    this.hurtF = C.createBiquadFilter(); this.hurtF.type = 'lowpass'; this.hurtF.frequency.value = 18000; this.hurtF.Q.value = 0.5;
+    this.master.connect(this.hurtF); this.hurtF.connect(C.destination);
+    this.beatG = C.createGain(); this.beatG.gain.value = 0;
+    const beatF = C.createBiquadFilter(); beatF.type = 'lowpass'; beatF.frequency.value = 160;
+    const beat = C.createOscillator(); beat.type = 'sine'; beat.frequency.value = 52;
+    beat.connect(beatF); beatF.connect(this.beatG); this.beatG.connect(C.destination); beat.start();
     const len = C.sampleRate * 2;
     this.noiseBuf = C.createBuffer(1, len, C.sampleRate);
     const d = this.noiseBuf.getChannelData(0);
@@ -51,7 +59,7 @@ export class Sfx {
       return C.decodeAudioData(await r.arrayBuffer());
     };
     try {
-      const [wind, storm, howl, attack, hit, die, c1, c2, c3, intro, rifle, yellow, hey, axeRun] = await Promise.all([
+      const [wind, storm, howl, attack, hit, die, c1, c2, c3, rifle, yellow, hey, axeRun] = await Promise.all([
         grab('/assets/audio/vento.mp3'),
         grab('/assets/audio/bufera.mp3'),
         grab('/assets/audio/ululato.mp3'),
@@ -61,7 +69,6 @@ export class Sfx {
         grab('/assets/audio/accerchiamento1.mp3'),
         grab('/assets/audio/accerchiamento2.mp3'),
         grab('/assets/audio/accerchiamento3.mp3'),
-        grab('/assets/audio/attraversamento.mp3'),
         grab('/assets/audio/fucile.mp3'),
         grab('/assets/audio/giallo.mp3'),
         grab('/assets/audio/hei.mp3'),
@@ -74,7 +81,6 @@ export class Sfx {
       this.clips.set('c1', c1);
       this.clips.set('c2', c2);
       this.clips.set('c3', c3);
-      this.clips.set('intro', intro);
       this.clips.set('rifle', rifle);
       this.clips.set('yellow', yellow);
       this.clips.set('hey', hey);
@@ -85,49 +91,33 @@ export class Sfx {
       };
       loop(wind, this.windG);
       loop(storm, this.stormG);
-      if (this.intro === 'go') this.startIntro();
     } catch { /* keep the rest of the mix if a file is missing */ }
   }
-  /** A fresh start in the snow. The cue waits until the first step after getting up. */
-  armIntro() { if (this.intro === 'off') this.intro = 'wait'; }
-  /** First movement once the player is on their feet. */
-  introStep() {
-    if (this.intro === 'wait') this.intro = 'go';
-    if (this.intro === 'go') this.startIntro();
-  }
-  /** Long fade out when the axe is picked up. */
-  introOut() {
-    if (this.intro === 'off' || this.intro === 'done') return;
-    if (this.intro !== 'on' || !this.ctx || !this.introG) { this.intro = 'done'; return; }
-    this.intro = 'done';
-    const t = this.t(), g = this.introG.gain, FADE = 8;
-    g.cancelScheduledValues(t);
-    g.setValueAtTime(g.value, t);
-    g.linearRampToValueAtTime(0, t + FADE);
-    this.introS?.stop(t + FADE + 0.05);
-  }
-  private startIntro() {
-    const buf = this.clips.get('intro');
-    if (!buf || !this.ctx || this.intro !== 'go') return;
-    this.intro = 'on';
-    const C = this.ctx, t = this.t(), FADE = 8;
-    const s = C.createBufferSource();
-    s.buffer = buf;
-    const g = C.createGain();
-    g.gain.setValueAtTime(0, t);
-    g.gain.linearRampToValueAtTime(0.42, t + FADE);
-    s.connect(g); g.connect(this.master);
-    s.start(t);
-    this.introG = g; this.introS = s;
-    s.onended = () => { if (this.intro === 'on') this.intro = 'done'; };
-  }
-  private playClip(name: string, vol: number) {
+  private playClip(name: string, vol: number, opt?: { spread?: number; low?: number; rev?: number }) {
     const buf = this.clips.get(name);
     if (!buf || !this.ctx) return;
     const C = this.ctx, t = this.t();
     const s = C.createBufferSource(); s.buffer = buf;
-    const g = C.createGain(); g.gain.setValueAtTime(vol, t);
-    s.connect(g); g.connect(this.master);
+    const spread = opt?.spread ?? 0;
+    s.playbackRate.value = 1 + (Math.random() * 2 - 1) * spread;
+    const g = C.createGain();
+    g.gain.setValueAtTime(vol * (1 + (Math.random() * 2 - 1) * 0.12), t);
+    s.connect(g);
+    let out: AudioNode = g;
+    if (opt?.low && opt.low > 0 && opt.low < 17000) {
+      const f = C.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.value = opt.low;
+      g.connect(f);
+      out = f;
+    }
+    out.connect(this.master);
+    if (opt?.rev && opt.rev > 0) {
+      const send = C.createGain();
+      send.gain.value = opt.rev;
+      out.connect(send);
+      send.connect(this.rev);
+    }
     s.start(t);
   }
   setAmb(_wind: number, inside: boolean, fire: number, engine: number, speed: number, stormBed = 0, muffled = false) {
@@ -165,25 +155,57 @@ export class Sfx {
   chop() { this.tone(180, 60, 0.15, 0.4, 'triangle'); this.noise(0.12, 1200, 0.3, 'bandpass', true); }
   swing() { this.noise(0.18, 1800, 0.12, 'bandpass', false, 1.5); }
   hit() { this.tone(120, 50, 0.12, 0.35, 'square'); this.noise(0.1, 600, 0.25); }
-  hurt() { this.tone(260, 120, 0.25, 0.18, 'sawtooth'); }
-  shot() {
-    if (this.clips.get('rifle')) { this.playClip('rifle', 0.7); return; }
-    this.noise(0.9, 800, 1.0, 'lowpass', true, 0.8); this.tone(90, 30, 0.5, 0.7, 'sine');
+  hurt(who?: object) {
+    this.pain(who, true);
   }
-  /** cone just turned yellow: the raiders are alerted */
+  shot(dist = 0) {
+    const far = Math.max(0, dist - 12);
+    const low = dist > 12 ? Math.max(700, 5200 - far * 160) : 0;
+    const rev = dist > 12 ? Math.min(0.7, 0.34 + far * 0.012) : 0.16;
+    const vol = dist > 12 ? Math.max(0.18, 0.62 - far * 0.01) : 0.7;
+    if (this.clips.get('rifle')) {
+      this.playClip('rifle', vol, { spread: 0.055, low, rev });
+      return;
+    }
+    this.noise(0.9, dist > 12 ? low : 800, vol, 'lowpass', true, 0.8); this.tone(90, 30, 0.5, 0.7, 'sine');
+  }
+  /** dry crack, layered over the gunshot when the round is a headshot */
+  headshot() {
+    this.tone(2100, 380, 0.06, 0.2, 'square');
+    this.tone(1600, 700, 0.08, 0.1, 'triangle', false, 0.012);
+    this.noise(0.045, 3800, 0.16, 'highpass');
+  }
+  /** 0..1 wound pressure: muffles the world and ticks a buried heartbeat */
+  setWound(level: number) {
+    if (!this.ctx || !this.hurtF || !this.beatG) return;
+    const k = Math.max(0, Math.min(1, level));
+    const t = this.t();
+    this.hurtF.frequency.setTargetAtTime(k < 0.04 ? 18000 : 1400 + (1 - k) * 9000, t, 0.25);
+    const bpm = 68 + k * 46;
+    const phase = (this.ctx.currentTime * bpm / 60) % 1;
+    const thump = phase < 0.07 ? 1 : phase < 0.14 ? 0.4 : 0;
+    this.beatG.gain.setTargetAtTime(k < 0.04 ? 0 : k * 0.2 * thump, t, 0.02);
+  }
+  /** cone just turned yellow: one bark, then at least 4s before another */
   alertYellow() {
     if (!this.ctx || this.t() < this.yellowAt) return;
-    this.yellowAt = this.t() + 0.5;
-    this.playClip('yellow', 0.62);
+    this.yellowAt = this.t() + 4;
+    this.playClip('yellow', 0.62, { spread: 0.075 });
   }
-  /** cone just turned red: they have seen the player */
+  /** cone just turned red. False when another raider yelled in the last 2.2s. */
   spotted() {
-    if (!this.ctx || this.t() < this.heyAt) return;
-    this.heyAt = this.t() + 0.7;
-    this.playClip('hey', 0.7);
+    if (!this.ctx || this.t() < this.yellAt) return false;
+    this.yellAt = this.t() + 2.2;
+    this.playClip('hey', 0.7, { spread: 0.08 });
+    return true;
   }
-  /** the axe raider, once, as he closes in */
-  axeRush() { this.playClip('axeRun', 0.66); }
+  /** the axe raider, once, as he closes in. Shares the yell gate so two never shout together. */
+  axeRush() {
+    if (!this.ctx || this.t() < this.yellAt) return false;
+    this.yellAt = this.t() + 2.2;
+    this.playClip('axeRun', 0.66, { spread: 0.08 });
+    return true;
+  }
   twang() { this.tone(220, 90, 0.16, 0.22, 'triangle'); this.noise(0.12, 2400, 0.05, 'highpass'); }
   click() { this.tone(900, 600, 0.05, 0.08, 'square'); }
   pick() { this.tone(600, 900, 0.08, 0.08, 'triangle'); }
@@ -201,7 +223,21 @@ export class Sfx {
   }
   growl() { this.noise(0.9, 140, 0.5, 'lowpass', true, 0.4); this.tone(70, 50, 0.9, 0.25, 'sawtooth'); }
   snarl() { this.noise(0.4, 400, 0.3, 'bandpass', false, 0.7); this.tone(150, 110, 0.4, 0.12, 'sawtooth'); }
-  shout() { this.tone(220, 160, 0.35, 0.12, 'sawtooth', true); this.noise(0.3, 900, 0.1); }
+  /** one pain voice at a time. Same body is silent for 1.6s; a second voice inside 0.9s is dropped. */
+  private pain(who: object | undefined, player: boolean) {
+    if (!this.ctx) return false;
+    const id = who ?? this.painSelf;
+    const now = this.t();
+    if (now < (this.painWho.get(id) ?? 0) || now < this.painAt) return false;
+    this.painWho.set(id, now + 1.6);
+    this.painAt = now + 0.9;
+    const j = 0.92 + Math.random() * 0.16;
+    const vol = (player ? 0.16 : 0.11) * (0.88 + Math.random() * 0.24);
+    if (player) this.tone(260 * j, 120 * j, 0.22, vol, 'sawtooth');
+    else { this.tone(210 * j, 130 * j, 0.26, vol, 'sawtooth', true); this.noise(0.2, 700 + Math.random() * 500, vol * 0.7); }
+    return true;
+  }
+  shout(who?: object) { return this.pain(who, false); }
   engineStart() { for (let i = 0; i < 3; i++) this.tone(60, 90, 0.18, 0.2, 'sawtooth', false, i * 0.22); this.tone(40, 70, 0.9, 0.25, 'sawtooth', false, 0.7); }
   thump() { this.tone(80, 40, 0.2, 0.4, 'sine'); this.noise(0.15, 300, 0.3, 'lowpass'); }
 }

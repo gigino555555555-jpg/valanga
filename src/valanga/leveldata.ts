@@ -583,6 +583,9 @@ export function adopt(src: unknown) {
         const bones = g.freezeBones.filter((n): n is string => typeof n === 'string' && (ARM_BONES as readonly string[]).includes(n));
         if (bones.length) grip.freezeBones = [...new Set(bones)];
       }
+      if (typeof g.laserH === 'number' && isFinite(g.laserH)) grip.laserH = Math.max(-0.8, Math.min(1.2, g.laserH));
+      if (g.laserGun === true) grip.laserGun = true;
+      if (typeof g.laserLen === 'number' && isFinite(g.laserLen)) grip.laserLen = Math.max(0.05, Math.min(12, g.laserLen));
       if (g.arms && typeof g.arms === 'object') {
         const arms: Record<string, ArmPose> = {};
         for (const [bn, raw] of Object.entries(g.arms as Record<string, unknown>)) {
@@ -616,6 +619,9 @@ export function adopt(src: unknown) {
         const bones = g.freezeBones.filter((n): n is string => typeof n === 'string' && (ARM_BONES as readonly string[]).includes(n));
         if (bones.length) grip.freezeBones = [...new Set(bones)];
       }
+      if (typeof g.laserH === 'number' && isFinite(g.laserH)) grip.laserH = Math.max(-0.8, Math.min(1.2, g.laserH));
+      if (g.laserGun === true) grip.laserGun = true;
+      if (typeof g.laserLen === 'number' && isFinite(g.laserLen)) grip.laserLen = Math.max(0.05, Math.min(12, g.laserLen));
       if (g.arms && typeof g.arms === 'object') {
         const arms: Record<string, ArmPose> = {};
         for (const [bn, ar] of Object.entries(g.arms as Record<string, unknown>)) {

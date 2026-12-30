@@ -40,6 +40,17 @@ export const G = {
   wet: 0,
   inWater: false,
   waterD: 0,
+  /** future XP. Defaults stay at 0 so today's shots do not get easier. */
+  skills: { headshotStabilityBonus: 0, headshotCapBonus: 0 },
+  /** aim charge 0..1, resulting headshot chance, and seconds left on the confirmed-crit flash */
+  aim: { steadiness: 0, chance: 0.08, crit: 0 },
+  /** seconds of gameplay pause on a confirmed headshot. Real time, audio and the editor keep running. */
+  hitStop: 0,
+  /** seconds left on the impact camera kick (decays in real time) */
+  hitShake: 0,
+  hitMag: 0,
+  /** seconds left on the blow that just landed on the player */
+  woundKick: 0,
 };
 export function notify(msg: string, kind: 'good' | 'bad' | 'info' = 'info') {
   window.dispatchEvent(new CustomEvent('notify', { detail: { msg, kind } }));

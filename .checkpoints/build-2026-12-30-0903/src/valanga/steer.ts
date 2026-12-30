@@ -218,26 +218,55 @@ export function steerAround(ax: number, az: number, gx: number, gz: number): { x
     }
     if (t != null && t < hitT) { hitT = t; hit = o; }
   }
-  if (!hit || hitT > 0.98) return null;
-  const pad = 1.8;
+  if (!hit || hitT > 0.92) return null;
+  const pad = 2.4;
+  const outward = 2.8;
   const pts: { x: number; z: number }[] = [];
+  const clears = (p: { x: number; z: number }) => {
+    if (hit!.t === 'b') {
+      const a = localOf(hit!, p.x, p.z), b = localOf(hit!, gx, gz);
+      if (slabT(a.x, a.z, b.x, b.z, -hit!.hx, hit!.hx, -hit!.hz, hit!.hz) != null) return false;
+    } else if (hit!.t === 'c') {
+      const dx = gx - p.x, dz = gz - p.z;
+      const fx = p.x - hit!.x, fz = p.z - hit!.z;
+      const A = dx * dx + dz * dz, B = 2 * (fx * dx + fz * dz), C = fx * fx + fz * fz - (hit!.r + 0.45) * (hit!.r + 0.45);
+      const disc = B * B - 4 * A * C;
+      if (disc >= 0 && A > 1e-6) {
+        const t0 = (-B - Math.sqrt(disc)) / (2 * A);
+        if (t0 >= 0 && t0 <= 1) return false;
+      }
+    }
+    return true;
+  };
   if (hit.t === 'b') {
-    const longX = hit.hx >= hit.hz * 1.35;
-    const longZ = hit.hz >= hit.hx * 1.35;
-    if (!longZ) pts.push(worldOf(hit, hit.hx + pad, 0), worldOf(hit, -(hit.hx + pad), 0));
-    if (!longX) pts.push(worldOf(hit, 0, hit.hz + pad), worldOf(hit, 0, -(hit.hz + pad)));
+    const a = localOf(hit, ax, az);
+    const side = a.z >= 0 ? 1 : -1;
+    const out = hit.hz + outward;
+    pts.push(
+      worldOf(hit, hit.hx + pad, side * out),
+      worldOf(hit, -(hit.hx + pad), side * out),
+      worldOf(hit, hit.hx + pad, -side * out),
+      worldOf(hit, -(hit.hx + pad), -side * out),
+    );
   } else if (hit.t === 'c') {
     const dx = ax - hit.x, dz = az - hit.z, d = Math.hypot(dx, dz) || 1;
-    const nx = dx / d, nz = dz / d, rr = hit.r + pad;
+    const nx = dx / d, nz = dz / d, rr = hit.r + pad + 0.8;
     pts.push({ x: hit.x + nz * rr, z: hit.z - nx * rr }, { x: hit.x - nz * rr, z: hit.z + nx * rr });
   } else {
     const p = hit.poly;
-    const mx = (p.minX + p.maxX) * 0.5, mz = (p.minZ + p.maxZ) * 0.5;
-    pts.push({ x: p.minX - pad, z: mz }, { x: p.maxX + pad, z: mz }, { x: mx, z: p.minZ - pad }, { x: mx, z: p.maxZ + pad });
+    const sideX = ax < (p.minX + p.maxX) * 0.5 ? -1 : 1;
+    const sideZ = az < (p.minZ + p.maxZ) * 0.5 ? -1 : 1;
+    pts.push(
+      { x: p.minX - pad, z: p.minZ + sideZ * outward },
+      { x: p.maxX + pad, z: p.minZ + sideZ * outward },
+      { x: p.minX + sideX * outward, z: p.minZ - pad },
+      { x: p.maxX + sideX * outward, z: p.maxZ + pad },
+    );
   }
   let best: { x: number; z: number } | null = null;
   let cost = 1e9;
   for (const p of pts) {
+    if (!clears(p)) continue;
     const c = Math.hypot(p.x - ax, p.z - az) + Math.hypot(gx - p.x, gz - p.z);
     if (c < cost) { cost = c; best = p; }
   }

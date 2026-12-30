@@ -731,6 +731,7 @@ function heldVis() {
 }
 function gearPose(anim: Anim, names: readonly string[], fallback: string) {
   const armed = G.held === 'rifle' || G.held === 'bow' || G.held === 'axe';
+  if (G.held === 'rifle' && (P.shotPose ?? 0) > 0) return 'Shoot';
   if (armed && (G.held === 'rifle' || G.held === 'bow') && anim.shotKick() > 0.15) return 'Shoot';
   if (armed && P.aiming) return P.speed > 0.2 ? 'AimWalk' : 'Aim';
   return dominantClip(anim, names, fallback);
@@ -740,6 +741,7 @@ export function followGear(dt: number) {
   const model = asObj(P.model);
   const anim = P.anim instanceof Object ? P.anim as Anim : null;
   if (editing || !model || !anim || P.dead || P.inCar) return;
+  if ((P.shotPose ?? 0) > 0) P.shotPose = Math.max(0, P.shotPose - dt);
   const { rifle, axe, bow, arrow, rifleOn, axeOn, bowOn } = heldVis();
   if (bowOn && bow) {
     const pose = gearPose(anim, ['Idle', 'Walk', 'Jog', 'Sprint', 'Shoot'], 'Idle');
@@ -748,7 +750,7 @@ export function followGear(dt: number) {
     if (arrow && arrow.visible) applyFit(model, arrow, 'player', 'arrow', pose, dt, true);
   } else if (rifleOn && rifle) {
     const pose = gearPose(anim, ['Idle', 'Walk', 'Jog', 'Sprint', 'Shoot'], 'Idle');
-    applyFit(model, rifle, 'player', 'rifle', pose, dt, pose === 'Shoot');
+    applyFit(model, rifle, 'player', 'rifle', pose, dt, false, pose === 'Shoot');
   } else if (axeOn && axe) {
     const pose = anim.holdClip === 'Chop' ? 'Chop' : gearPose(anim, ['Idle', 'Walk', 'Jog', 'Sprint', 'Axe', 'Chop', 'Attack'], 'Idle');
     applyFit(model, axe, 'player', 'axe', pose, dt);

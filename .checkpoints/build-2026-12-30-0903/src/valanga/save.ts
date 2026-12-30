@@ -68,7 +68,7 @@ export function saveGame(): boolean {
     saveVersion: VER, at: Date.now(),
     g: {
       hour: G.hour, day: G.day, weather: G.weather, stats: G.stats, axeDur: G.axeDur, torchFuel: G.torchFuel, torchLit: G.torchLit && !P.inCar, held: G.held,
-      flags: G.flags, car: G.car, killed: G.killed, invW: G.inv.w, invH: G.inv.h, inv: packGrid(G.inv),
+      flags: G.flags, car: G.car, killed: G.killed, skills: G.skills, invW: G.inv.w, invH: G.inv.h, inv: packGrid(G.inv),
       worn: { jacket: G.worn.jacket ? [G.worn.jacket.id, G.worn.jacket.dur ?? -1] : null, suit: G.worn.suit ? [G.worn.suit.id, G.worn.suit.dur ?? -1] : null, bag: G.worn.bag ? [G.worn.bag.id, G.worn.bag.dur ?? -1] : null, backpack: G.worn.backpack ? [G.worn.backpack.id, G.worn.backpack.dur ?? -1] : null },
     },
     p: { x: r2(px), z: r2(pz), heading: r2(P.heading), bleed: P.bleed },
@@ -110,6 +110,11 @@ export function loadGame(): boolean {
   if (g.flags && typeof g.flags === 'object') for (const [k, v] of Object.entries(g.flags as Record<string, unknown>)) if (typeof v === 'boolean' && k !== 'coldWarn') G.flags[k] = v;
   merge(G.car as unknown as Record<string, unknown>, g.car);
   G.axeDur = num(g.axeDur, G.axeDur); G.torchFuel = num(g.torchFuel, 0); G.killed = num(g.killed, 0);
+  const sk = g.skills as Record<string, unknown> | undefined;
+  if (sk && typeof sk === 'object') {
+    G.skills.headshotStabilityBonus = num(sk.headshotStabilityBonus, 0);
+    G.skills.headshotCapBonus = num(sk.headshotCapBonus, 0);
+  }
   // wide enough for every saved stack; applyCarry repacks to the worn capacity afterwards
   let needW = Math.max(4, num(g.invW, 4)), needH = Math.max(3, num(g.invH, 3));
   if (Array.isArray(g.inv)) for (const it of g.inv) {

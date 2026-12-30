@@ -269,25 +269,91 @@ export function visionReach(x: number, y: number, z: number, dx: number, dz: num
   return hit ? Math.max(0.35, hit.t * reach) : reach;
 }
 
-export function bulletImpact(x: number, y: number, z: number) {
-  for (let i = 0; i < 7; i++) G.smoke.emit({
+function hitKind(x: number, y: number, z: number): 'snow' | 'stone' | 'metal' {
+  query(x, z, 1.15, _cols);
+  for (const c of _cols) {
+    const tag = (c.tag || '').toLowerCase();
+    if (/metal|scrap|iron|barrel|lamiera/.test(tag)) return 'metal';
+  }
+  if (y <= heightAt(x, z) + 0.42) return 'snow';
+  return 'stone';
+}
+
+/** dust, chips or a snow puff. Body hits stay on the blood already spawned by the shot. */
+export function bulletImpact(x: number, y: number, z: number, kind?: 'snow' | 'stone' | 'metal' | 'body') {
+  const k = kind ?? hitKind(x, y, z);
+  if (k === 'body') return;
+  if (k === 'snow') {
+    for (let i = 0; i < 8; i++) G.smoke.emit({
+      x, y, z,
+      vx: (Math.random() - 0.5) * 1.1,
+      vy: 0.35 + Math.random() * 0.9,
+      vz: (Math.random() - 0.5) * 1.1,
+      grav: 2.2,
+      max: 0.55,
+      s0: 0.08, s1: 0.42,
+      r: 0.94, g: 0.96, b: 1, a: 0.55, drag: 1.6,
+    });
+    return;
+  }
+  const metal = k === 'metal';
+  for (let i = 0; i < (metal ? 4 : 7); i++) G.smoke.emit({
     x, y, z,
-    vx: (Math.random() - 0.5) * 2.2,
-    vy: 0.4 + Math.random() * 1.6,
-    vz: (Math.random() - 0.5) * 2.2,
-    grav: 5,
-    max: 0.45,
-    s0: 0.06, s1: 0.28,
-    r: 0.85, g: 0.82, b: 0.75, a: 0.7, drag: 1.4,
+    vx: (Math.random() - 0.5) * 1.6,
+    vy: 0.25 + Math.random() * 1.1,
+    vz: (Math.random() - 0.5) * 1.6,
+    grav: 4,
+    max: 0.4,
+    s0: 0.05, s1: metal ? 0.16 : 0.26,
+    r: metal ? 0.72 : 0.62, g: metal ? 0.7 : 0.58, b: metal ? 0.64 : 0.52, a: 0.65, drag: 1.5,
   });
-  for (let i = 0; i < 5; i++) G.add.emit({
+  for (let i = 0; i < (metal ? 6 : 3); i++) G.add.emit({
     x, y, z,
-    vx: (Math.random() - 0.5) * 3,
-    vy: Math.random() * 2,
-    vz: (Math.random() - 0.5) * 3,
-    max: 0.12, s0: 0.35, s1: 0.05,
-    r: 1, g: 0.75, b: 0.35, a: 1, drag: 3,
+    vx: (Math.random() - 0.5) * (metal ? 4.5 : 2.4),
+    vy: Math.random() * (metal ? 2.4 : 1.4),
+    vz: (Math.random() - 0.5) * (metal ? 4.5 : 2.4),
+    max: metal ? 0.09 : 0.14, s0: metal ? 0.22 : 0.16, s1: 0.03,
+    r: metal ? 1 : 0.75, g: metal ? 0.82 : 0.7, b: metal ? 0.45 : 0.55, a: 1, drag: 3,
   });
+}
+
+const TRACER_N = 12;
+const tracers: { line: THREE.Line; life: number }[] = [];
+/** a thin streak from the muzzle to the real hit. Recycled, never left in the scene. */
+export function shotTracer(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) {
+  if (!G.scene) return;
+  let slot = tracers.find((t) => t.life <= 0);
+  if (!slot) {
+    if (tracers.length >= TRACER_N) slot = tracers[0];
+    else {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+      const mat = new THREE.LineBasicMaterial({ color: 0xffe2a8, transparent: true, opacity: 0.9, depthWrite: false });
+      const line = new THREE.Line(geo, mat);
+      line.frustumCulled = false;
+      line.renderOrder = 6;
+      G.scene.add(line);
+      slot = { line, life: 0 };
+      tracers.push(slot);
+    }
+  }
+  const pos = slot.line.geometry.getAttribute('position') as THREE.BufferAttribute;
+  pos.setXYZ(0, x0, y0, z0);
+  pos.setXYZ(1, x1, y1, z1);
+  pos.needsUpdate = true;
+  slot.line.geometry.computeBoundingSphere();
+  slot.line.visible = true;
+  (slot.line.material as THREE.LineBasicMaterial).opacity = 0.9;
+  slot.life = 0.065;
+}
+export function updateTracers(dt: number) {
+  for (const t of tracers) {
+    if (t.life <= 0) continue;
+    t.life -= dt;
+    const m = t.line.material as THREE.LineBasicMaterial;
+    m.opacity = Math.max(0, t.life / 0.065) * 0.9;
+    if (t.life <= 0) t.line.visible = false;
+  }
 }
 
 export interface CoverSpot {

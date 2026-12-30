@@ -27,7 +27,7 @@ import { stampOval, trailAt, surfaceY, focusSnow, tossClumps } from './snowlayer
 import { snowThick } from './terrain';
 import { shackPlacing, updateShackPlace, refreshShackOffer, shackLine, shackUseR, updateShackCutaway, shackHeatKeep } from './shack';
 import { shelterKeepsFire } from './shelter';
-import { clipShot, bulletImpact } from './cover';
+import { clipShot, bulletImpact, shotTracer } from './cover';
 import { firePlacing, startFirePlacing, updateFirePlace } from './fireplace';
 import { pushOutOfWalls, deckAt, pushOutOfFills } from './rockwall';
 import { beginGateFrame, pushGateBody, holdGateBody } from './gate';
@@ -400,7 +400,8 @@ export function hurt(d, cause) {
 	G.stats.hp -= d * armor;
 	G.flash = .6;
 	G.shake = .35;
-	sfx.hurt();
+	G.woundKick = 0.16;
+	sfx.hurt(P);
 	if (!P.inCar && P.lock <= .1) {
 		P.anim.oneShot("Hit", .08, 1.4);
 	}
@@ -873,7 +874,6 @@ function findInteraction() {
 				giveItem("axe", 1);
 				setHeld("axe");
 				completeObjectiveHighlight("FIND_AXE");
-				sfx.introOut();
 			}
 		});
 		for (const pk of pickups) {
@@ -1321,6 +1321,41 @@ function faceCursor() {
 	P.heading = P.aimYaw;
 	P.aimHold = .45;
 }
+let aimMouseX = 0, aimMouseY = 0, aimMouseOn = false;
+/** steadiness 0..1 while the rifle or bow is held still. Chance starts at 8% and tops out after 0.70s. */
+function stepAim(dt) {
+	const armed = P.aiming && (G.held === "rifle" || G.held === "bow");
+	const mdx = inp.mouse.x - aimMouseX, mdy = inp.mouse.y - aimMouseY;
+	const mouseMoved = aimMouseOn && Math.hypot(mdx, mdy) > 7;
+	aimMouseX = inp.mouse.x;
+	aimMouseY = inp.mouse.y;
+	aimMouseOn = inp.mouse.has;
+	const cold = G.stats.warmth < 35;
+	const cap = Math.max(0.08, (cold ? 0.24 : 0.30) + (G.skills.headshotCapBonus || 0));
+	const walking = P.speed > 0.12;
+	if (!armed || walking || mouseMoved) G.aim.steadiness = 0;
+	else G.aim.steadiness = Math.min(1, G.aim.steadiness + dt * ((cold ? 0.65 : 1) / 0.70));
+	G.aim.chance = Math.min(0.95, 0.08 + (cap - 0.08) * G.aim.steadiness + (G.skills.headshotStabilityBonus || 0));
+}
+function markHit(head, rifle) {
+	G.hitShake = 0.14;
+	G.hitMag = head ? (rifle ? 0.42 : 0.26) : (rifle ? 0.22 : 0.12);
+	if (!head) return;
+	G.aim.crit = 0.18;
+	G.hitStop = 0.05;
+	sfx.headshot();
+}
+function spillBlood(o, head) {
+	const y = (o.pos.y || P.pos.y) + (head ? 1.55 : 1.15);
+	for (let i = 0; i < (head ? 10 : 6); i++) G.add.emit({
+		x: o.pos.x, y, z: o.pos.z,
+		vx: (Math.random() - .5) * (head ? 4 : 2.4),
+		vy: 0.8 + Math.random() * (head ? 3 : 1.6),
+		vz: (Math.random() - .5) * (head ? 4 : 2.4),
+		max: head ? .28 : .18, s0: .35, s1: .05, r: .75, g: .05, b: .04, a: 1, drag: 2
+	});
+	for (let k = 0; k < (head ? 5 : 3); k++) bloodDrop(o.pos.x + (Math.random() - .5) * .7, o.pos.z + (Math.random() - .5) * .7, head ? .1 : .06);
+}
 // ------------- combat -------------
 function attack() {
 	if (climbMode() !== "ground") return;
@@ -1725,78 +1760,49 @@ function shoot(target) {
 	}
 	G.inv.remove("ammo", 1);
 	const dir = P.heading;
-	P.anim.oneShot("Shoot", .06, 1.25, false, true);
+	P.shotPose = 0.55;
 	rifleCd = .42;
-	sfx.shot();
+	sfx.shot(0);
 	G.shake = .5;
 	const fx = Math.sin(dir), fz = Math.cos(dir);
 	const mx = P.pos.x + fx * .9, mz = P.pos.z + fz * .9, my = P.pos.y + 1.35;
-	for (let i = 0; i < 10; i++) G.add.emit({
-		x: mx,
-		y: my,
-		z: mz,
-		vx: fx * 8 + (Math.random() - .5) * 2,
-		vy: (Math.random() - .5) * 2,
-		vz: fz * 8 + (Math.random() - .5) * 2,
-		max: .12,
-		s0: .5,
-		s1: .1,
-		r: 1,
-		g: .8,
-		b: .4,
-		a: 1,
-		drag: 4
+	for (let i = 0; i < 4; i++) G.add.emit({
+		x: mx, y: my, z: mz,
+		vx: fx * 1.2 + (Math.random() - .5) * .5,
+		vy: (Math.random() - .5) * .4,
+		vz: fz * 1.2 + (Math.random() - .5) * .5,
+		max: .08, s0: .28, s1: .05, r: 1, g: .82, b: .45, a: 1, drag: 6
 	});
-	for (let i = 0; i < 6; i++) G.smoke.emit({
-		x: mx,
-		y: my,
-		z: mz,
-		vx: fx * 2,
-		vy: .4,
-		vz: fz * 2,
-		max: 1.5,
-		s0: .2,
-		s1: 1.2,
-		r: .7,
-		g: .7,
-		b: .7,
-		a: .35,
-		drag: 2
+	for (let i = 0; i < 4; i++) G.smoke.emit({
+		x: mx, y: my, z: mz,
+		vx: fx * 1.1, vy: .35, vz: fz * 1.1,
+		max: .7, s0: .14, s1: .55, r: .7, g: .7, b: .7, a: .32, drag: 2.4
 	});
+	let ex = mx + fx * 40, ey = my, ez = mz + fz * 40;
 	if (target) {
 		const tx = target.pos.x, ty = (target.pos.y || P.pos.y) + 1.2, tz = target.pos.z;
 		const wall = clipShot(mx, my, mz, tx, ty, tz, 0.04, 0.92);
 		if (wall) {
 			bulletImpact(wall.x, wall.y, wall.z);
+			ex = wall.x; ey = wall.y; ez = wall.z;
 			target = null;
-		}
+		} else { ex = tx; ey = ty; ez = tz; }
 	} else {
 		const wall = clipShot(mx, my, mz, mx + fx * 48, my, mz + fz * 48, 0.04, 1);
-		if (wall) bulletImpact(wall.x, wall.y, wall.z);
+		if (wall) {
+			bulletImpact(wall.x, wall.y, wall.z);
+			ex = wall.x; ey = wall.y; ez = wall.z;
+		}
 	}
+	shotTracer(mx, my, mz, ex, ey, ez);
 	if (target) {
-		const head = Math.random() < (P.speed < .25 ? .35 : .3);
+		const head = Math.random() < (G.aim.chance || 0.08);
 		const max = "type" in target ? ACFG[target.type].hp : target.maxHp || 90;
+		markHit(head, true);
+		spillBlood(target, head);
 		if (head) {
 			if ("type" in target) damageAnimal(target, max, P.pos, "head");
 			else damageRaider(target, max, "head", true);
-			for (let i = 0; i < 14; i++) G.add.emit({
-				x: target.pos.x,
-				y: (target.pos.y || P.pos.y) + 1.55,
-				z: target.pos.z,
-				vx: (Math.random() - .5) * 4,
-				vy: 1.2 + Math.random() * 3,
-				vz: (Math.random() - .5) * 4,
-				max: .28,
-				s0: .4,
-				s1: .05,
-				r: .75,
-				g: .04,
-				b: .04,
-				a: 1,
-				drag: 2
-			});
-			notify("Colpo alla testa.", "good");
 		} else {
 			if ("type" in target) damageAnimal(target, max * .55, P.pos, "body");
 			else damageRaider(target, max * .55, "body", true);
@@ -1920,12 +1926,13 @@ function stepBolts(dt) {
 			continue;
 		}
 		if (hit) {
-			const head = (y1 > (hit.pos.y || P.pos.y) + 1.35) && Math.random() < .28;
+			const head = (y1 > (hit.pos.y || P.pos.y) + 1.35) && Math.random() < (G.aim.chance || 0.08);
 			const max = "type" in hit ? ACFG[hit.type].hp : hit.maxHp || 90;
+			markHit(head, false);
+			spillBlood(hit, head);
 			if (head) {
 				if ("type" in hit) damageAnimal(hit, max, P.pos, "head");
 				else damageRaider(hit, max, "head", true);
-				notify("Freccia in testa.", "good");
 			} else {
 				if ("type" in hit) damageAnimal(hit, max * .42, P.pos, "body");
 				else damageRaider(hit, max * .42, "body", true);
@@ -2053,7 +2060,6 @@ export function updatePlayer(dt) {
 	}
 	camAxes();
 	const mv = moveAxes(shackPlacing() ? { sideArrows: false } : undefined);
-	if (P.wakeT <= 0 && (inp.keys.has('KeyW') || inp.keys.has('KeyA') || inp.keys.has('KeyS') || inp.keys.has('KeyD') || inp.keys.has('ArrowUp') || inp.keys.has('ArrowDown') || inp.keys.has('ArrowLeft') || inp.keys.has('ArrowRight') || inp.joy.active)) sfx.introStep();
 	const uiBlock = G.uiOpen !== "";
 	// ---- driving ----
 	if (P.inCar) {
@@ -2099,6 +2105,7 @@ export function updatePlayer(dt) {
 		P.aimHold = Math.max(0, P.aimHold - dt);
 		const aiming = !firePlacing() && !uiBlock && !P.inCar && !pointerBlocked() && (inp.mouse.right || P.aimHold > 0);
 		P.aiming = aiming;
+		stepAim(dt);
 		if (!pointerBlocked()) P.aimYaw = aimYawNow();
 		if (aiming && G.held === "axe") {
 			let best = 2.6, snap = null;
@@ -2651,7 +2658,7 @@ function bodyLayer(dt) {
 	const b = P.bones, h = P.heading, s = P.speed, fat = P.fat;
 	if (P.anim?.holdClip === "Chop") {
 		const canvas = G.renderer?.domElement;
-		if (canvas) canvas.style.cursor = P.aiming && (G.held === "rifle" || G.held === "bow") ? "crosshair" : "";
+		if (canvas) canvas.style.cursor = P.aiming && (G.held === "rifle" || G.held === "bow") ? "none" : "";
 		return;
 	}
 	const busy = P.anim.busy();
@@ -2694,7 +2701,7 @@ function bodyLayer(dt) {
 		P.model.rotation.y = face ? bowFaceYaw(face) : 0;
 	}
 	const canvas = G.renderer?.domElement;
-	if (canvas) canvas.style.cursor = P.aiming && (G.held === "rifle" || G.held === "bow") ? "crosshair" : "";
+	if (canvas) canvas.style.cursor = P.aiming && (G.held === "rifle" || G.held === "bow") ? "none" : "";
 	// breathing heave when tired and standing
 	if (fat > .2 && s < .5) {
 		_ax.set(Math.cos(h), 0, -Math.sin(h));

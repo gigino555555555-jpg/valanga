@@ -4,7 +4,7 @@ import { G, notify } from './state';
 import { heightAt, POI, PLAY, MAPK, normalAt, snowThick, waterDepth } from './terrain';
 import { navMaskOn, navSpawnRank, navOffCamera, navLineBlocked, navFlowAt, navChase, navMayChase, navShoreDir, navRedStuck, raiderMouth, NAV_FAR } from './nav';
 import { agentSteer, settleAgentY, getWalkableSurfaceY, matchIdleClip, pinIdleFrame, steerAround } from './steer';
-import { applyFit, dominantClip, ENEMY_AXE_ANIMS, ENEMY_RIFLE_ANIMS, gearBook, laserLength, laserStart } from './gear';
+import { applyFit, dominantClip, ENEMY_AXE_ANIMS, ENEMY_RIFLE_ANIMS, laserStart, readLaserFit } from './gear';
 import { spawnChar, gltfs, clips, Anim, findBone, makeRifleMesh, makeAxeMesh, tuneRaiderAnim } from './models';
 import { blocked, query, moveCircle, blockingCol } from './collide';
 import { bloodDrop, bloodPool } from './blood';
@@ -858,6 +858,12 @@ export function removeRaider(r) {
 		(r.laser.material as THREE.Material).dispose();
 		r.laser = null;
 	}
+	if (r.laserDot) {
+		r.laserDot.removeFromParent();
+		r.laserDot.geometry.dispose();
+		(r.laserDot.material as THREE.Material).dispose();
+		r.laserDot = null;
+	}
 	r.obj.removeFromParent();
 	const i = raiders.indexOf(r);
 	if (i >= 0) raiders.splice(i, 1);
@@ -1053,10 +1059,6 @@ export function lineClear(ax, az, bx, bz) {
 	return true;
 }
 const _chest = new THREE.Vector3();
-function savedShoot() {
-	const own = gearBook().enemy.rifle.Shoot;
-	return !!(own?.arms && Object.keys(own.arms).length);
-}
 function laserClipOf(r, shooting) {
 	if (shooting || (r.shotPose ?? 0) > 0) return "Shoot";
 	if (r.aimMove || (r.animSpd ?? 0) > 0.4) return "AimWalk";
@@ -1076,31 +1078,45 @@ function ensureLaser(r) {
 	line.renderOrder = 3;
 	G.scene.add(line);
 	r.laser = line;
+	const dot = new THREE.Mesh(
+		new THREE.SphereGeometry(0.055, 8, 6),
+		new THREE.MeshBasicMaterial({ color: 0xff2218, transparent: true, opacity: 0.92, depthWrite: false })
+	);
+	dot.frustumCulled = false;
+	dot.renderOrder = 3;
+	dot.visible = false;
+	G.scene.add(dot);
+	r.laserDot = dot;
 	return line;
 }
 function hideLaser(r) {
 	if (r.laser) r.laser.visible = false;
+	if (r.laserDot) r.laserDot.visible = false;
 }
-/** the red beam stops on the first thing the shot itself would hit */
-function paintLaser(r) {
+/** the beam of the pose on screen. Height and length are the ones saved for that pose. The dot sits on the player unless a wall is in the way. */
+function paintLaser(r, player, pose) {
 	const line = ensureLaser(r);
-	const m = beamFrom(r, (r.shotPose ?? 0) > 0);
-	const a = r.aimAt;
-	let dx = a.x - m.x, dy = a.y - m.y, dz = a.z - m.z;
-	const len = Math.hypot(dx, dy, dz) || 1;
-	dx /= len; dy /= len; dz /= len;
-	const saved = laserLength(laserClipOf(r, (r.shotPose ?? 0) > 0));
-	const full = Math.min(26, len);
-	const hit = clipShot(m.x, m.y, m.z, m.x + dx * full, m.y + dy * full, m.z + dz * full, 0.02, 1);
-	const endDist = hit ? Math.max(0.04, hit.t * full) : full;
-	const vis = saved == null ? endDist : Math.min(saved, endDist);
-	const startDist = Math.max(0, endDist - vis);
+	const clip = pose === "Shoot" || pose === "AimWalk" ? pose : "Aim";
+	const fit = readLaserFit(clip, "enemy");
+	const m = laserStart(r.obj, r.weaponObj, clip, _chest, "enemy");
+	const tx = player.pos.x, ty = player.pos.y + 1.15, tz = player.pos.z;
+	let dx = tx - m.x, dy = ty - m.y, dz = tz - m.z;
+	const dist = Math.hypot(dx, dy, dz) || 1;
+	dx /= dist; dy /= dist; dz /= dist;
+	const hit = clipShot(m.x, m.y, m.z, tx, ty, tz, 0.02, 0.98);
+	const endDist = hit ? Math.max(0.05, hit.t * dist) : dist;
+	const reach = Math.max(0.05, Math.min(fit.len, endDist));
+	const startDist = Math.max(0, endDist - reach);
 	const pos = line.geometry.attributes.position;
 	pos.setXYZ(0, m.x + dx * startDist, m.y + dy * startDist, m.z + dz * startDist);
 	pos.setXYZ(1, m.x + dx * endDist, m.y + dy * endDist, m.z + dz * endDist);
 	pos.needsUpdate = true;
 	line.geometry.computeBoundingSphere();
 	line.visible = true;
+	if (r.laserDot) {
+		r.laserDot.position.set(m.x + dx * endDist, m.y + dy * endDist, m.z + dz * endDist);
+		r.laserDot.visible = true;
+	}
 }
 function trackAim(r, player, dt) {
 	const cx = player.pos.x, cy = player.pos.y + 1.15, cz = player.pos.z;
@@ -1156,8 +1172,7 @@ function fireAt(r, player, dist, onMove) {
 	const mx = m.x, my = m.y, mz = m.z;
 	sfx.shot(dist);
 	if (dist < 25) G.shake = Math.max(G.shake, .25);
-	if (savedShoot()) r.shotPose = 0.55;
-	else r.anim.oneShot('Shoot', .05, 1, false, !!onMove);
+	r.shotPose = 0.55;
 	for (let i = 0; i < 4; i++) G.add.emit({
 		x: mx, y: my, z: mz,
 		vx: dx * 1.4 + (Math.random() - .5) * 0.6,
@@ -2150,7 +2165,7 @@ export function updateRaiders(dt, player) {
 		const movedSpd = dt > 1e-4 ? movedR / dt : 0;
 		r.animSpd = (r.animSpd || 0) + (movedSpd - (r.animSpd || 0)) * (1 - Math.exp(-dt * 5));
 		r.speed += (r.animSpd - r.speed) * Math.min(1, dt * 4);
-		const shooting = gun && !healing && (r.shotPose ?? 0) > 0 && savedShoot();
+		const shooting = gun && !healing && (r.shotPose ?? 0) > 0;
 		let pose = "Idle", skipFit = false;
 		if (r.anim.busy() && !upper && !shooting) {
 			dropAimUpper(r.anim);
@@ -2173,15 +2188,15 @@ export function updateRaiders(dt, player) {
 		if (r.weaponObj && (r.weapon === "rifle" || r.weapon === "axe") && !skipFit) {
 			const names = r.weapon === "rifle" ? ENEMY_RIFLE_ANIMS : ENEMY_AXE_ANIMS;
 			if (!upperAxe && pose !== "Attack" && !(names as readonly string[]).includes(pose)) pose = dominantClip(r.anim, names, "Idle");
-			const savedShot = pose === "Shoot" && savedShoot();
-			const liveClip = pose === "Attack" || (pose === "Axe" && !upperAxe) || (pose === "Shoot" && !savedShot);
+			const savedShot = pose === "Shoot";
+			const liveClip = pose === "Attack" || (pose === "Axe" && !upperAxe);
 			applyFit(r.obj, r.weaponObj, "enemy", r.weapon, upperAxe ? "Axe" : pose, dt, liveClip, savedShot, upperAxe);
 		}
 		if (storm && offCamera(r) && dist > 14) {
 			r.stormHide = true;
 			r.obj.visible = false;
 			hideLaser(r);
-		} else if (aiming || upperShot || shooting) paintLaser(r);
+		} else if (aiming || upperShot || shooting) paintLaser(r, player, pose);
 		else hideLaser(r);
 		r.stepD += movedR;
 		if (r.stepD > .75 && movedR > 0.01) {

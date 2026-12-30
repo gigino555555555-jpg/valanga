@@ -23,7 +23,7 @@ import { updateRope } from './rope';
 import { initWalls } from './rockwall';
 import { initGates } from './gate';
 import { initShelters, updateShelters, shelterZoomNow, shelterProtects, shelterCovers } from './shelter';
-import { initCovers } from './cover';
+import { initCovers, updateTracers } from './cover';
 import { updateBlizzard, resetBlizzard, blizzardBed, blizzardVeil } from './blizzard';
 import { initCaves } from './caves';
 import { initEditor, updateEditor, dbg, initTreeEdit, applyLevelTrees, setCamTargetRef, restoreCopiedSites } from './editor';
@@ -214,7 +214,6 @@ async function boot() {
     if (cont) { camTarget.copy(P.pos); whiteT = 4; grade.uniforms.uWhite.value = 0; }
     started = true;
     sfx.start();
-    if (!resumed) sfx.armIntro();
     G.mode = 'play';
     grade.uniforms.uWhite.value = 1;
     tesana.gameplay.levelStart({ levelId: 'valle', levelIndex: 0 });
@@ -305,6 +304,14 @@ async function boot() {
     requestAnimationFrame(loop);
     const rdt = Math.min(clock.getDelta(), 0.1);
     const dt = dbg.on || G.uiOpen === 'pause' ? 0 : G.uiOpen && G.uiOpen !== 'fire' && G.uiOpen !== 'inv' ? rdt * 0.25 : rdt; // inventory stays live; only the pause menu and the editor freeze the world
+    let playDt = dt;
+    if (!dbg.on && G.hitStop > 0) {
+      G.hitStop = Math.max(0, G.hitStop - rdt);
+      playDt = 0;
+    }
+    if (G.aim.crit > 0) G.aim.crit = Math.max(0, G.aim.crit - rdt);
+    if (G.hitShake > 0) G.hitShake = Math.max(0, G.hitShake - rdt);
+    if (G.woundKick > 0) G.woundKick = Math.max(0, G.woundKick - rdt);
     G.t += dt;
     sharedUniforms.uTime.value = G.t;
     sharedUniforms.uPlayerP.value.set(P.pos.x, P.pos.y + 1, P.pos.z);
@@ -328,9 +335,9 @@ async function boot() {
     cutCam.copy(camera.position);
     if (playing) {
       tickNav(dt, P.pos.x, P.pos.z);
-      updatePlayer(dt);
-      updateAnimals(dt, { pos: P.pos, heading: P.heading, hurt, noise: P.noise, torch: G.torchLit, inCar: P.inCar, carPos: car.pos, carSpeed: Math.abs(car.speed) });
-      updateRaiders(dt, { pos: P.pos, hurt, wound, inCar: P.inCar, speed: P.speed });
+      updatePlayer(playDt);
+      updateAnimals(playDt, { pos: P.pos, heading: P.heading, hurt, noise: P.noise, torch: G.torchLit, inCar: P.inCar, carPos: car.pos, carSpeed: Math.abs(car.speed) });
+      updateRaiders(playDt, { pos: P.pos, hurt, wound, inCar: P.inCar, speed: P.speed, aiming: P.aiming, lock: P.lock });
       updateEnts(dt, P.pos.x, P.pos.z, P.inCar);
       updateFires(dt);
       updateCook(dt, G.uiOpen === 'pause' ? 0 : rdt);
@@ -389,6 +396,17 @@ async function boot() {
     const lx = lookAhead.x, lz = lookAhead.y;
     camera.position.set(camTarget.x + lx + Math.cos(pitch) * D * Math.sin(yaw), camTarget.y + Math.sin(pitch) * D, camTarget.z + lz + Math.cos(pitch) * D * Math.cos(yaw));
     if (G.shake > 0) { G.shake = Math.max(0, G.shake - rdt); camera.position.x += (Math.random() - 0.5) * G.shake * 0.6; camera.position.y += (Math.random() - 0.5) * G.shake * 0.6; }
+    if (G.hitShake > 0) {
+      const k = G.hitShake / 0.14;
+      const mag = G.hitMag * k;
+      camera.position.x += (Math.random() - 0.5) * mag;
+      camera.position.y += (Math.random() - 0.5) * mag * 0.65;
+    }
+    if (G.woundKick > 0) {
+      const k = G.woundKick / 0.16;
+      camera.position.y += k * 0.09;
+      camera.position.x += Math.sin(G.t * 28) * k * 0.025;
+    }
     camera.lookAt(camTarget.x + lx, camTarget.y, camTarget.z + lz);
     if (G.wet > 0.04) {
       const m = 0.016 * G.wet * (G.stats.warmth < 22 ? 1.7 : 1);
@@ -431,6 +449,7 @@ async function boot() {
     G.smoke.mistGain = stormBed;
     if (stormBed > 0.01) G.smoke.cullMist((x, y, z) => shelterCovers(x, y, z));
     G.smoke.update(dt, G.windVec);
+    updateTracers(dt);
     // windblown snow off the ground. In a blizzard this vapour fades with the storm and never enters a shelter.
     if (playing && W.wind > 0.35 && Math.random() < dt * W.wind * W.wind * 34) {
       const a = Math.random() * 6.28, rr = 4 + Math.random() * 18;
