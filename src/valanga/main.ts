@@ -310,7 +310,9 @@ async function boot() {
       playDt = 0;
     }
     if (G.aim.crit > 0) G.aim.crit = Math.max(0, G.aim.crit - rdt);
+    if (G.aim.mark > 0) G.aim.mark = Math.max(0, G.aim.mark - rdt);
     if (G.hitShake > 0) G.hitShake = Math.max(0, G.hitShake - rdt);
+    if (G.shotKick > 0) G.shotKick = Math.max(0, G.shotKick - rdt);
     if (G.woundKick > 0) G.woundKick = Math.max(0, G.woundKick - rdt);
     G.t += dt;
     sharedUniforms.uTime.value = G.t;
@@ -395,6 +397,12 @@ async function boot() {
     lookAhead.y += (wantZ - lookAhead.y) * lookK;
     const lx = lookAhead.x, lz = lookAhead.y;
     camera.position.set(camTarget.x + lx + Math.cos(pitch) * D * Math.sin(yaw), camTarget.y + Math.sin(pitch) * D, camTarget.z + lz + Math.cos(pitch) * D * Math.cos(yaw));
+    if (G.shotKick > 0 && G.shotKickDur > 0) {
+      const k = G.shotKick / G.shotKickDur;
+      const mag = G.shotKickAmp * k;
+      camera.position.x += (Math.random() - 0.5) * 2 * mag;
+      camera.position.y += (Math.random() - 0.5) * 2 * mag * 0.7;
+    }
     if (G.shake > 0) { G.shake = Math.max(0, G.shake - rdt); camera.position.x += (Math.random() - 0.5) * G.shake * 0.6; camera.position.y += (Math.random() - 0.5) * G.shake * 0.6; }
     if (G.hitShake > 0) {
       const k = G.hitShake / 0.14;

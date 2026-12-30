@@ -175,6 +175,15 @@ export class Sfx {
     this.tone(1600, 700, 0.08, 0.1, 'triangle', false, 0.012);
     this.noise(0.045, 3800, 0.16, 'highpass');
   }
+  /** CoD-style hit confirmation. Body is one dry tick; a headshot is the same tick doubled. */
+  hitTic(crit = false) {
+    this.noise(0.035, crit ? 6200 : 4800, crit ? 0.2 : 0.13, 'highpass', false, crit ? 1.35 : 1.6);
+    this.tone(crit ? 3400 : 2650, crit ? 1600 : 1100, 0.032, crit ? 0.11 : 0.07, 'square');
+    if (crit) {
+      this.noise(0.03, 5400, 0.16, 'highpass', false, 1.15);
+      this.tone(2800, 1200, 0.028, 0.09, 'square', false, 0.032);
+    }
+  }
   /** 0..1 wound pressure: muffles the world and ticks a buried heartbeat */
   setWound(level: number) {
     if (!this.ctx || !this.hurtF || !this.beatG) return;

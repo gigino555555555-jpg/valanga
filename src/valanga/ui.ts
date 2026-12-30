@@ -30,7 +30,7 @@ export function buildHUD() {
   r.appendChild($(`<div id="h-blizzard" class="blizzard-banner" hidden><b>VENTO GELIDO</b><span>1M 00s all'arrivo della Bufera...</span></div>`));
   r.appendChild($(`<div class="obj desk-only" id="h-obj"></div>`));
   r.appendChild($(`<div class="prompt" id="h-prompt"></div>`));
-  r.appendChild($(`<div id="h-reticle" class="reticle" hidden><i></i><i></i><i></i><i></i></div>`));
+  r.appendChild($(`<div id="h-reticle" class="reticle" hidden><i></i><i></i><i></i><i></i><b></b><b></b><b></b><b></b><s></s></div>`));
   r.appendChild($(`<div id="h-wound" class="wound-vig"></div>`));
   const btns = $(`<div class="btns"><button class="btn" id="bt-menu">≡ Menu <span class="desk-only">(Esc)</span></button><button class="btn" id="bt-inv"><span class="bic"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1" y="1" width="6" height="6" fill="none" stroke="#e7c27a" stroke-width="1.3"/><rect x="9" y="1" width="6" height="6" fill="none" stroke="#e7c27a" stroke-width="1.3"/><rect x="1" y="9" width="6" height="6" fill="none" stroke="#e7c27a" stroke-width="1.3"/><rect x="9" y="9" width="6" height="6" fill="none" stroke="#e7c27a" stroke-width="1.3"/></svg></span> Inventario <span class="desk-only">(I)</span></button><button class="btn" id="bt-craft"><span class="bic">${itemIcon('hammer')}</span> Crafting <span class="desk-only">(C)</span></button></div>`);
   r.appendChild(btns);
@@ -84,7 +84,9 @@ function paintAim() {
       ret.style.top = `${inp.mouse.y + jy}px`;
       ret.style.setProperty('--steady', String(G.aim.steadiness || 0));
       ret.style.opacity = String(0.55 + (G.aim.steadiness || 0) * 0.45);
+      ret.classList.toggle('hit', (G.aim.mark || 0) > 0);
       ret.classList.toggle('crit', G.aim.crit > 0);
+      ret.classList.toggle('blocked', !!G.aim.blocked);
       ret.classList.toggle('cold', cold);
     }
   }

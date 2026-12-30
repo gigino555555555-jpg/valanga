@@ -10,8 +10,21 @@ html,body{margin:0;height:100%;overflow:hidden;background:#0b1018;font-family:"S
 .reticle i:nth-child(2){right:calc(-3px + var(--steady) * 5px)}
 .reticle i:nth-child(3){top:calc(-3px + var(--steady) * 5px)}
 .reticle i:nth-child(4){bottom:calc(-3px + var(--steady) * 5px)}
-.reticle.crit{transform:scale(1.28);transition:transform .05s ease-out}
-.reticle.crit i{background:#f3c14b}
+.reticle.crit{transform:scale(1.12);transition:transform .05s ease-out}
+.reticle.crit i{background:#fbbf24 !important;box-shadow:0 0 6px rgba(251,191,36,.85),0 0 0 1px rgba(255,255,255,.2) !important}
+.reticle b{position:absolute;width:8px;height:2px;left:10px;top:13px;background:#fff;opacity:0;border-radius:1px;box-shadow:0 0 0 1px rgba(0,0,0,.5);pointer-events:none;transition:transform .08s ease-out,opacity .04s linear}
+.reticle.hit b{opacity:1}
+.reticle b:nth-child(5){transform:translate(-6px,-6px) rotate(45deg)}
+.reticle.hit b:nth-child(5){transform:translate(-9px,-9px) rotate(45deg)}
+.reticle b:nth-child(6){transform:translate(6px,-6px) rotate(-45deg)}
+.reticle.hit b:nth-child(6){transform:translate(9px,-9px) rotate(-45deg)}
+.reticle b:nth-child(7){transform:translate(-6px,6px) rotate(-45deg)}
+.reticle.hit b:nth-child(7){transform:translate(-9px,9px) rotate(-45deg)}
+.reticle b:nth-child(8){transform:translate(6px,6px) rotate(45deg)}
+.reticle.hit b:nth-child(8){transform:translate(9px,9px) rotate(45deg)}
+.reticle.crit b{background:#fbbf24 !important;box-shadow:0 0 7px #fbbf24,0 0 0 1px rgba(0,0,0,.45) !important}
+.reticle s{position:absolute;left:1px;top:12px;width:26px;height:3px;background:transparent;opacity:0;border-radius:1px;transform:rotate(-42deg);pointer-events:none}
+.reticle.blocked s{opacity:1;background:rgba(232,112,42,.9);box-shadow:0 0 7px rgba(255,150,40,.6)}
 .wound-vig{position:fixed;inset:0;pointer-events:none;opacity:0;z-index:5;background:radial-gradient(ellipse at center, transparent 48%, rgba(110,6,6,.55) 78%, rgba(70,0,0,.82) 100%);animation:wound-pulse 1.05s ease-in-out infinite}
 @keyframes wound-pulse{0%,100%{filter:saturate(1)}50%{filter:saturate(1.4) brightness(1.12)}}
 .hud-tr{position:absolute;right:16px;top:12px;text-align:right;text-shadow:0 1px 4px #000}

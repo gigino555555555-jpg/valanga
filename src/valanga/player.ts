@@ -1336,12 +1336,44 @@ function stepAim(dt) {
 	if (!armed || walking || mouseMoved) G.aim.steadiness = 0;
 	else G.aim.steadiness = Math.min(1, G.aim.steadiness + dt * ((cold ? 0.65 : 1) / 0.70));
 	G.aim.chance = Math.min(0.95, 0.08 + (cap - 0.08) * G.aim.steadiness + (G.skills.headshotStabilityBonus || 0));
+	G.aim.blocked = armed && shotLineBlocked();
+}
+function kickShot(rifle) {
+	G.shotKickAmp = rifle ? 0.035 : 0.020;
+	G.shotKickDur = rifle ? 0.08 : 0.06;
+	G.shotKick = G.shotKickDur;
+}
+/** true when a wall, rock, trunk or prop sits on the line from the muzzle to the aim point or the fighter under the cursor */
+function shotLineBlocked() {
+	const yaw = P.aimYaw || P.heading;
+	const fx = Math.sin(yaw), fz = Math.cos(yaw);
+	const ax = P.pos.x + fx * 0.7, ay = P.pos.y + 1.32, az = P.pos.z + fz * 0.7;
+	const foe = rayFighter();
+	let bx, by, bz, tmax;
+	if (foe) {
+		bx = foe.pos.x;
+		by = (foe.pos.y || P.pos.y) + 1.15;
+		bz = foe.pos.z;
+		tmax = 0.9;
+	} else {
+		const dx = P.aim.x - ax, dz = P.aim.z - az;
+		const len = Math.hypot(dx, dz);
+		if (len < 1.4) return false;
+		const reach = Math.min(36, len);
+		bx = ax + (dx / len) * reach;
+		bz = az + (dz / len) * reach;
+		by = P.pos.y + 1.2;
+		tmax = 0.97;
+	}
+	return !!clipShot(ax, ay, az, bx, by, bz, 0.15, tmax);
 }
 function markHit(head, rifle) {
 	G.hitShake = 0.14;
 	G.hitMag = head ? (rifle ? 0.42 : 0.26) : (rifle ? 0.22 : 0.12);
+	G.aim.mark = head ? 0.24 : 0.18;
+	sfx.hitTic(head);
 	if (!head) return;
-	G.aim.crit = 0.18;
+	G.aim.crit = 0.24;
 	G.hitStop = 0.05;
 	sfx.headshot();
 }
@@ -1763,7 +1795,7 @@ function shoot(target) {
 	P.shotPose = 0.55;
 	rifleCd = .42;
 	sfx.shot(0);
-	G.shake = .5;
+	kickShot(true);
 	const fx = Math.sin(dir), fz = Math.cos(dir);
 	const mx = P.pos.x + fx * .9, mz = P.pos.z + fz * .9, my = P.pos.y + 1.35;
 	for (let i = 0; i < 4; i++) G.add.emit({
@@ -1869,6 +1901,7 @@ function looseArrow(target) {
 	P.anim.oneShot("Shoot", .06, 1.15, false, true);
 	rifleCd = .48;
 	sfx.twang();
+	kickShot(false);
 	P.noise = Math.max(P.noise, 3.5);
 	const tx = target ? target.pos.x : P.aim.x;
 	const ty = target ? (target.pos.y || P.pos.y) + 1.15 : P.pos.y + 1.1;
