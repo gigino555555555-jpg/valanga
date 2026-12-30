@@ -69,6 +69,8 @@ function buildHot() {
   });
 }
 const hh = (h: number) => `${String(Math.floor(h)).padStart(2, '0')}:${String(Math.floor((h % 1) * 60)).padStart(2, '0')}`;
+let painShown = 0;
+let painClock = 0;
 function paintAim() {
   const ret = document.getElementById('h-reticle');
   const vig = document.getElementById('h-wound');
@@ -90,15 +92,22 @@ function paintAim() {
       ret.classList.toggle('cold', cold);
     }
   }
-  const low = G.stats.hp < 35 ? (35 - Math.max(0, G.stats.hp)) / 35 : 0;
-  const bleed = Math.min(1, (P.bleed || 0) / 2.2);
-  const hit = G.flash > 0.05 || G.woundKick > 0 ? 0.45 : 0;
-  const sev = Math.max(low, bleed, hit);
+  const hp = Math.max(0, Math.min(100, G.stats.hp));
+  if (hp >= 99.5) G.afflict = false;
+  const want = G.afflict && G.mode === 'play' ? (100 - hp) / 100 : 0;
+  const now = G.t;
+  const dt = painClock > 0 ? Math.min(0.05, Math.max(0.001, now - painClock)) : 0.016;
+  painClock = now;
+  const rate = want > painShown ? 14 : 1.8;
+  painShown += (want - painShown) * (1 - Math.exp(-rate * dt));
+  if (painShown < 0.004) painShown = 0;
+  const punch = G.afflict && G.woundKick > 0 ? (G.woundKick / 0.16) * 0.22 : 0;
+  const sev = Math.min(1, painShown + punch);
   if (vig) {
-    vig.style.opacity = sev > 0.02 && !editing ? String(0.18 + sev * 0.72) : '0';
+    vig.style.opacity = sev > 0.012 && !editing ? String(0.22 + sev * 0.7) : '0';
     vig.style.setProperty('--sev', String(sev));
   }
-  sfx.setWound(editing ? 0 : Math.max(low, bleed));
+  sfx.setWound(editing || G.mode !== 'play' ? 0 : sev);
 }
 let tick = 0;
 export function updateHUD() {

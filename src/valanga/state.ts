@@ -55,6 +55,8 @@ export const G = {
   shotKickAmp: 0,
   /** seconds left on the blow that just landed on the player */
   woundKick: 0,
+  /** a rifle, an axe or the open storm has cut into his health. Clears only at full health. */
+  afflict: false,
 };
 export function notify(msg: string, kind: 'good' | 'bad' | 'info' = 'info') {
   window.dispatchEvent(new CustomEvent('notify', { detail: { msg, kind } }));

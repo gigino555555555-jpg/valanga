@@ -184,16 +184,17 @@ export class Sfx {
       this.tone(2800, 1200, 0.028, 0.09, 'square', false, 0.032);
     }
   }
-  /** 0..1 wound pressure: muffles the world and ticks a buried heartbeat */
+  /** 0..1 wound pressure: muffles the world more as health falls, and ticks a buried heartbeat */
   setWound(level: number) {
     if (!this.ctx || !this.hurtF || !this.beatG) return;
     const k = Math.max(0, Math.min(1, level));
     const t = this.t();
-    this.hurtF.frequency.setTargetAtTime(k < 0.04 ? 18000 : 1400 + (1 - k) * 9000, t, 0.25);
-    const bpm = 68 + k * 46;
+    const freq = k < 0.012 ? 18000 : 480 + Math.pow(1 - k, 1.4) * 12500;
+    this.hurtF.frequency.setTargetAtTime(freq, t, k > 0.2 ? 0.18 : 0.4);
+    const bpm = 64 + k * 52;
     const phase = (this.ctx.currentTime * bpm / 60) % 1;
     const thump = phase < 0.07 ? 1 : phase < 0.14 ? 0.4 : 0;
-    this.beatG.gain.setTargetAtTime(k < 0.04 ? 0 : k * 0.2 * thump, t, 0.02);
+    this.beatG.gain.setTargetAtTime(k < 0.08 ? 0 : k * 0.22 * thump, t, 0.02);
   }
   /** cone just turned yellow: one bark, then at least 4s before another */
   alertYellow() {

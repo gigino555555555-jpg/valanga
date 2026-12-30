@@ -25,7 +25,7 @@ html,body{margin:0;height:100%;overflow:hidden;background:#0b1018;font-family:"S
 .reticle.crit b{background:#fbbf24 !important;box-shadow:0 0 7px #fbbf24,0 0 0 1px rgba(0,0,0,.45) !important}
 .reticle s{position:absolute;left:1px;top:12px;width:26px;height:3px;background:transparent;opacity:0;border-radius:1px;transform:rotate(-42deg);pointer-events:none}
 .reticle.blocked s{opacity:1;background:rgba(232,112,42,.9);box-shadow:0 0 7px rgba(255,150,40,.6)}
-.wound-vig{position:fixed;inset:0;pointer-events:none;opacity:0;z-index:5;background:radial-gradient(ellipse at center, transparent 48%, rgba(110,6,6,.55) 78%, rgba(70,0,0,.82) 100%);animation:wound-pulse 1.05s ease-in-out infinite}
+.wound-vig{position:fixed;inset:0;pointer-events:none;opacity:0;z-index:5;background:radial-gradient(ellipse at center, transparent calc(64% - var(--sev, 0) * 30%), rgba(120,8,8,.5) 78%, rgba(70,0,0,.86) 100%);animation:wound-pulse 1.15s ease-in-out infinite}
 @keyframes wound-pulse{0%,100%{filter:saturate(1)}50%{filter:saturate(1.4) brightness(1.12)}}
 .hud-tr{position:absolute;right:16px;top:12px;text-align:right;text-shadow:0 1px 4px #000}
 .hud-tr .temp{font-size:26px;font-weight:600;letter-spacing:.5px}

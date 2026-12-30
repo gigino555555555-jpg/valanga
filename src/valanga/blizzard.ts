@@ -167,6 +167,7 @@ export function updateBlizzard(dt: number): string | null {
       if (dmgAcc >= 2) {
         dmgAcc -= 2;
         G.stats.hp = Math.max(0, G.stats.hp - 1);
+        G.afflict = true;
         if (G.stats.hp <= 0) { tickAtmosphere(dt); return 'Bufera'; }
       }
     } else dmgAcc = 0;

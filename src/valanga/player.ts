@@ -27,7 +27,8 @@ import { stampOval, trailAt, surfaceY, focusSnow, tossClumps } from './snowlayer
 import { snowThick } from './terrain';
 import { shackPlacing, updateShackPlace, refreshShackOffer, shackLine, shackUseR, updateShackCutaway, shackHeatKeep } from './shack';
 import { shelterKeepsFire } from './shelter';
-import { clipShot, bulletImpact, shotTracer } from './cover';
+import { bulletImpact, shotTracer } from './cover';
+import { ballisticHit } from './collide';
 import { firePlacing, startFirePlacing, updateFirePlace } from './fireplace';
 import { pushOutOfWalls, deckAt, pushOutOfFills } from './rockwall';
 import { beginGateFrame, pushGateBody, holdGateBody } from './gate';
@@ -421,6 +422,7 @@ export function applyFallDamage(drop) {
 export function wound(d, bleed, cause, zone) {
 	if (P.dead || G.mode !== "play") return;
 	P.bleedCause = cause;
+	G.afflict = true;
 	hurt(zone === "head" ? d : d, cause);
 	if (P.dead) return;
 	if (bleed > 0) {
@@ -1343,7 +1345,44 @@ function kickShot(rifle) {
 	G.shotKickDur = rifle ? 0.08 : 0.06;
 	G.shotKick = G.shotKickDur;
 }
-/** true when a wall, standing tree, tall rock or building sits on the chest-high line. Logs, stumps and stones under 0.85 m do not close the shot. */
+const _carInv = new THREE.Matrix4();
+const _carA = new THREE.Vector3();
+const _carB = new THREE.Vector3();
+function carSlab(ax, ay, az, bx, by, bz, minX, minY, minZ, maxX, maxY, maxZ) {
+	const dx = bx - ax, dy = by - ay, dz = bz - az;
+	let t0 = 0, t1 = 1;
+	const slab = (p, d, min, max) => {
+		if (Math.abs(d) < 1e-8) return p >= min && p <= max;
+		let a = (min - p) / d, b = (max - p) / d;
+		if (a > b) { const s = a; a = b; b = s; }
+		if (a > t0) t0 = a;
+		if (b < t1) t1 = b;
+		return t0 <= t1;
+	};
+	if (!slab(ax, dx, minX, maxX) || !slab(ay, dy, minY, maxY) || !slab(az, dz, minZ, maxZ)) return null;
+	const t = t0 >= 0 ? t0 : t1;
+	return t >= 0 && t <= 1 ? t : null;
+}
+/** the off-road truck's body, in its own box. A round that meets the panels stops there. */
+function vehicleAlong(ax, ay, az, bx, by, bz) {
+	if (!car.obj) return null;
+	car.obj.updateWorldMatrix(true, false);
+	if (Math.abs(car.obj.matrixWorld.determinant()) < 1e-8) return null;
+	_carInv.copy(car.obj.matrixWorld).invert();
+	_carA.set(ax, ay, az).applyMatrix4(_carInv);
+	_carB.set(bx, by, bz).applyMatrix4(_carInv);
+	const t = carSlab(_carA.x, _carA.y, _carA.z, _carB.x, _carB.y, _carB.z, -1.12, 0.2, -2.32, 1.12, 1.85, 2.32);
+	if (t == null || t < 0.04 || t > 0.98) return null;
+	return { x: ax + (bx - ax) * t, y: ay + (by - ay) * t, z: az + (bz - az) * t, t };
+}
+/** nearest thing that actually stops a shot: a tall solid, or the truck. Logs and stones under 0.95 m do not. */
+function aimStop(ax, ay, az, bx, by, bz, tMin, tMax) {
+	const solid = ballisticHit(ax, ay, az, bx, by, bz, tMin, tMax, 0.95);
+	const truck = vehicleAlong(ax, ay, az, bx, by, bz);
+	if (truck && (!solid || truck.t < solid.t)) return truck;
+	return solid;
+}
+/** true when a wall, standing tree, tall rock, building or the truck sits on the chest-high line. */
 function shotLineBlocked() {
 	const yaw = P.aimYaw || P.heading;
 	const fx = Math.sin(yaw), fz = Math.cos(yaw);
@@ -1365,7 +1404,7 @@ function shotLineBlocked() {
 		by = P.pos.y + 1.15;
 		tmax = 0.97;
 	}
-	return !!clipShot(ax, ay, az, bx, by, bz, 0.15, tmax, true, 0.85);
+	return !!aimStop(ax, ay, az, bx, by, bz, 0.15, tmax);
 }
 function markHit(head, rifle) {
 	G.hitShake = 0.14;
@@ -1826,14 +1865,14 @@ function shoot(target) {
 	let ex = mx + fx * 40, ey = my, ez = mz + fz * 40;
 	if (target) {
 		const tx = target.pos.x, ty = (target.pos.y || P.pos.y) + 1.15, tz = target.pos.z;
-		const wall = clipShot(mx, my, mz, tx, ty, tz, 0.04, 0.92, true, 0.85);
+		const wall = aimStop(mx, my, mz, tx, ty, tz, 0.04, 0.92);
 		if (wall) {
 			bulletImpact(wall.x, wall.y, wall.z);
 			ex = wall.x; ey = wall.y; ez = wall.z;
 			target = null;
 		} else { ex = tx; ey = ty; ez = tz; }
 	} else {
-		const wall = clipShot(mx, my, mz, mx + fx * 48, my, mz + fz * 48, 0.04, 1, true, 0.85);
+		const wall = aimStop(mx, my, mz, mx + fx * 48, my, mz + fz * 48, 0.04, 1);
 		if (wall) {
 			bulletImpact(wall.x, wall.y, wall.z);
 			ex = wall.x; ey = wall.y; ez = wall.z;
@@ -1952,7 +1991,7 @@ function stepBolts(dt) {
 		};
 		for (const a of animals) if (!a.dead) test(a, .75, .85);
 		for (const r of raiders) if (!r.dead) test(r, 1, .9);
-		const wall = clipShot(x0, y0, z0, x1, y1, z1, 0.02, 0.98, true, 0.85);
+		const wall = aimStop(x0, y0, z0, x1, y1, z1, 0.02, 0.98);
 		if (wall && (!hit || wall.t < ht)) {
 			bulletImpact(wall.x, wall.y, wall.z);
 			stickBolt(b, wall.x, wall.y, wall.z);
