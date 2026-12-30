@@ -220,6 +220,18 @@ export class Sfx {
   click() { this.tone(900, 600, 0.05, 0.08, 'square'); }
   pick() { this.tone(600, 900, 0.08, 0.08, 'triangle'); }
   craft() { this.noise(0.25, 1500, 0.15); this.tone(400, 700, 0.15, 0.08, 'triangle', false, 0.1); }
+  /** soft work rhythm while a recipe is held. k is 0..1 along the bar */
+  craftPulse(k = 0) {
+    const n = Math.max(0, Math.min(1, k));
+    this.noise(0.045, 700 + n * 900, 0.045, 'bandpass', false, 1.1);
+    this.tone(160 + n * 70, 90, 0.05, 0.035, 'triangle');
+  }
+  /** crisp snap when the bar hits 100% */
+  craftDone() {
+    this.tone(540, 920, 0.07, 0.11, 'triangle');
+    this.tone(880, 1400, 0.1, 0.07, 'sine', false, 0.045);
+    this.noise(0.06, 2800, 0.05, 'highpass');
+  }
   ignite() { this.noise(0.8, 500, 0.4, 'lowpass', false, 0.5); }
   sizzle() { this.noise(0.32, 2800, 0.16, 'highpass', false, 1.7); this.noise(0.18, 1600, 0.1, 'bandpass', false, 2.4); this.tone(880, 1500, 0.1, 0.035, 'triangle'); }
   howl(_dist = 1) { this.playClip('howl', 0.45); }

@@ -1,8 +1,8 @@
-Checkpoint build 2026-12-30 16:09 CET
-Commit: tag git checkpoint-2026-12-30-1609 su main
-Codice ripristinabile: .checkpoints/build-2026-12-30-1609 (copiare src/ sopra /workspace/src)
-Per tornare a tutta la build: git checkout checkpoint-2026-12-30-1609
-Il checkpoint precedente (2026-12-30-0903) è stato eliminato.
+Checkpoint build 2026-12-30 22:56 CET
+Commit: tag git checkpoint-2026-12-30-2256 su main
+Codice ripristinabile: .checkpoints/build-2026-12-30-2256 (copiare src/ sopra /workspace/src)
+Per tornare a tutta la build: git checkout checkpoint-2026-12-30-2256
+Il checkpoint precedente (2026-12-30-1609) è stato eliminato.
 Include la build attuale:
 - Stamina massima 150, barra HUD invariata.
 - In mira, WASD fisso sulla telecamera. Gambe su Walk a 1,35 m/s, indietro la clip al contrario, busto sul mirino entro ±78°.
@@ -17,3 +17,4 @@ Include la build attuale:
 - Mira: shake leggero su fucile e arco, tacche del colpo (oro sull'headshot) e mirino sbarrato se il tiro è chiuso.
 - Il tiro passa sopra tronchi e ostacoli sotto i 95 cm. Il fuoristrada ferma il colpo. Lupi e animali usano lo stesso colpo a segno.
 - Ferita: vignettatura rossa e suono ovattato partono al colpo di fucile o d'ascia, e anche quando la bufera toglie salute allo scoperto. Crescono mentre la salute scende e svaniscono solo a salute piena.
+- Crafting: pannello compatto in vetro ghiaccio, tab, filtro Solo creabili, scheda ricetta e barra tenuta premuta. La bufera non interrompe la creazione: si ferma solo un attacco di nemici o animali, se molli il tasto o se ti muovi.
