@@ -190,8 +190,10 @@ export function damageAnimal(a, dmg, from, zone) {
 	if (zone === "body") a.bleed = (a.bleed ?? 0) + ACFG[a.type].hp * .03;
 	else if (zone === "limb") a.bleed = (a.bleed ?? 0) + ACFG[a.type].hp * .012;
 	if (zone) for (let k = 0; k < 3; k++) bloodDrop(a.pos.x + (Math.random() - .5), a.pos.z + (Math.random() - .5), .06 + Math.random() * .08);
-	a.hitFlash = .2;
-	bloodPuff(a.pos.x, a.pos.y + .5 * ACFG[a.type].scale * .5, a.pos.z);
+	a.hitFlash = zone === "head" ? .32 : .18;
+	a.stun = a.hitFlash;
+	bloodPuff(a.pos.x, a.pos.y + (zone === "head" ? .85 : .45) * ACFG[a.type].scale * .5, a.pos.z);
+	if (zone === "head") for (let k = 0; k < 4; k++) bloodDrop(a.pos.x + (Math.random() - .5) * .6, a.pos.z + (Math.random() - .5) * .6, .1);
 	if (a.hp <= 0) {
 		a.dead = true;
 		a.state = "dead";
@@ -415,9 +417,11 @@ export function updateAnimals(dt, player) {
 		a.cool -= dt;
 		a.timer -= dt;
 		a.scared -= dt;
-		a.hitFlash -= dt;
+		if (a.hitFlash > 0) a.hitFlash -= dt;
+		if ((a.stun ?? 0) > 0) a.stun = Math.max(0, a.stun - dt);
 		if (a.wanim) {
 			if (storm) { a.stormRun = true; a.state = "flee"; a.timer = 1e6; a.atk = undefined; }
+			const wx = a.pos.x, wz = a.pos.z;
 			stepWolf(a, dt, {
 				pos: player.pos,
 				inCar: !!player.inCar,
@@ -426,6 +430,12 @@ export function updateAnimals(dt, player) {
 				hurt: player.hurt,
 				dmg: c.dmg
 			}, dist, dx, dz, !!(player.torch || fireNear(player.pos.x, player.pos.z, 8)), animals);
+			if ((a.stun ?? 0) > 0) {
+				const k = Math.min(1, a.stun / 0.16);
+				a.pos.x = wx + (a.pos.x - wx) * (1 - k * 0.82);
+				a.pos.z = wz + (a.pos.z - wz) * (1 - k * 0.82);
+				a.obj.rotation.z = Math.sin(G.t * 42) * 0.2 * k;
+			}
 			if (storm && (offCamera(a) || dist > 96)) parkStorm(a);
 			continue;
 		}
@@ -628,6 +638,7 @@ export function updateAnimals(dt, player) {
 		if (player.inCar && player.carSpeed > 6 && Math.hypot(player.carPos.x - a.pos.x, player.carPos.z - a.pos.z) < 2) damageAnimal(a, player.carSpeed * 8, player.carPos);
 		// steer — horizontal only; the shared controller owns Y and obstacle slide
 		const ddx = tx - a.pos.x, ddz = tz - a.pos.z;
+		if ((a.stun ?? 0) > 0) want *= 0.12;
 		if (want > 0 && Math.hypot(ddx, ddz) > .3) a.heading += angleDiff(a.heading, Math.atan2(ddx, ddz)) * Math.min(1, dt * (a.type === "rabbit" ? 8 : 4));
 		a.speed += (want - a.speed) * Math.min(1, dt * 3);
 		const px = a.pos.x, pz = a.pos.z;
@@ -661,6 +672,7 @@ export function updateAnimals(dt, player) {
 		a.obj.rotation.y = a.heading;
 		const n = normalAt(a.pos.x, a.pos.z);
 		a.obj.rotation.x = clamp(-(n.z * Math.cos(a.heading) + n.x * Math.sin(a.heading)) * .8, -.4, .4) * 0 + (a.type === "rabbit" && travel.actual > .5 ? -Math.sin(G.t * 12 + i) * .2 : 0);
+		a.obj.rotation.z = (a.hitFlash ?? 0) > 0 ? Math.sin(G.t * 42) * 0.16 * Math.min(1, a.hitFlash / 0.16) : 0;
 		if (a.anim) {
 			if (!travel.idle) {
 				const rate = travel.actual / (c.base || 1);

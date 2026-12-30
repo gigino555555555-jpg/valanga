@@ -182,10 +182,11 @@ function segCircle(ax: number, az: number, bx: number, bz: number, cx: number, c
   if (t < 0 || t > 1) return null;
   return t;
 }
-function wallT(ax: number, ay: number, az: number, bx: number, by: number, bz: number) {
+function wallT(ax: number, ay: number, az: number, bx: number, by: number, bz: number, minRise = 0) {
   let best: number | null = null;
   for (const w of level.walls) {
     if (w.deck) continue;
+    if (minRise > 0 && w.h < minRise) continue;
     const a = wallAxes(w);
     const cx = w.x + a.ux * w.h * 0.5, cy = w.y + a.uy * w.h * 0.5, cz = w.z + a.uz * w.h * 0.5;
     const into = (x: number, y: number, z: number) => ({
@@ -206,9 +207,22 @@ function cylTop(c: Col) {
   if (c.tag === 'rock') return Math.max(1.3, c.r * 2.2);
   return 1.7;
 }
+/** how far the solid rises above the snow. Rocks use their real radius, not the tall vision cylinder. */
+function colRise(c: Col) {
+  if (c.kind === 'b') {
+    if (c.maxY > 40) return 99;
+    return c.maxY - heightAt((c.minX + c.maxX) * 0.5, (c.minZ + c.maxZ) * 0.5);
+  }
+  if (c.kind === 'p') return c.y1 - heightAt((c.minX + c.maxX) * 0.5, (c.minZ + c.maxZ) * 0.5);
+  if (c.tag === 'tree') return 10;
+  if (c.tag === 'rock') return Math.max(0.2, c.r * 1.15);
+  if (c.tag === 'wolf' || c.tag === 'fire') return 0;
+  return 2.4;
+}
 
-/** first solid between the two points. t is 0 at the start and 1 at the end. ground=false skips snow ridges so an aim beam is not eaten by the slope. */
-export function clipShot(ax: number, ay: number, az: number, bx: number, by: number, bz: number, tMin = 0.05, tMax = 0.93, ground = true): ShotHit | null {
+/** first solid between the two points. t is 0 at the start and 1 at the end. ground=false skips snow ridges so an aim beam is not eaten by the slope.
+ *  minRise drops anything shorter than that above the snow (fallen logs, stumps, low stones) so a chest-high shot passes over them. */
+export function clipShot(ax: number, ay: number, az: number, bx: number, by: number, bz: number, tMin = 0.05, tMax = 0.93, ground = true, minRise = 0): ShotHit | null {
   const dx = bx - ax, dy = by - ay, dz = bz - az;
   const len = Math.hypot(dx, dz);
   const steps = Math.max(1, Math.ceil(len / 0.85));
@@ -220,6 +234,7 @@ export function clipShot(ax: number, ay: number, az: number, bx: number, by: num
   }
   let best: number | null = null;
   for (const c of _seen) {
+    if (minRise > 0 && colRise(c) < minRise) continue;
     if (c.kind === 'c') {
       if (c.tag === 'fire' || c.r < 0.18) continue;
       if (c.tag === 'tree') {
@@ -230,7 +245,8 @@ export function clipShot(ax: number, ay: number, az: number, bx: number, by: num
       if (t == null) continue;
       const y = ay + dy * t;
       const gy = heightAt(c.x, c.z);
-      if (y < gy - 0.25 || y > gy + cylTop(c)) continue;
+      const top = minRise > 0 && c.tag === 'rock' ? colRise(c) : cylTop(c);
+      if (y < gy - 0.25 || y > gy + top) continue;
       if (best == null || t < best) best = t;
     } else if (c.kind === 'b') {
       const gy = heightAt((c.minX + c.maxX) * 0.5, (c.minZ + c.maxZ) * 0.5);
@@ -248,7 +264,7 @@ export function clipShot(ax: number, ay: number, az: number, bx: number, by: num
     const y = ay + dy * t;
     if (heightAt(ax + dx * t, az + dz * t) > y + 0.55 && (best == null || t < best)) best = t;
   }
-  const slab = wallT(ax, ay, az, bx, by, bz);
+  const slab = wallT(ax, ay, az, bx, by, bz, minRise);
   if (slab != null && (best == null || slab < best)) best = slab;
   if (best == null) return null;
   const span = Math.max(len, 0.01);
