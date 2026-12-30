@@ -226,12 +226,25 @@ function worldYaw(model: THREE.Object3D) {
 }
 function laserGripOf(who: FitWho, clip: string): RifleGrip | undefined {
   const bookG = who === 'enemy' ? book.enemy.rifle : book.player.rifle;
-  return bookG[clip] ?? (clip === 'AimWalk' || clip === 'Shoot' ? bookG.Aim : undefined);
+  const own = bookG[clip];
+  if (own) return own;
+  if (who === 'enemy' && (clip === 'AimWalk' || clip === 'Shoot') && bookG.Aim) return bookG.Aim;
+  return undefined;
+}
+/** Saved enemy beam for one pose. Aim, AimWalk and Shoot stay separate: a length saved on Mira is not reused on Sparo. */
+export function readLaserFit(clip: string, who: FitWho = 'enemy') {
+  const name = clip === 'AimWalk' || clip === 'Shoot' ? clip : 'Aim';
+  const g = laserGripOf(who, name);
+  const h = typeof g?.laserH === 'number' && isFinite(g.laserH) ? g.laserH : 0;
+  const len = typeof g?.laserLen === 'number' && isFinite(g.laserLen) ? Math.max(0.05, Math.min(12, g.laserLen)) : 12;
+  return { h, gun: !!g?.laserGun, len };
 }
 /** Beam start. Height lifts it; laserGun sticks it to the muzzle. Gameplay uses this only for raiders. */
 export function laserStart(model: THREE.Object3D, weapon: THREE.Object3D | null, clip: string, out: THREE.Vector3, who: FitWho = 'enemy') {
-  const g = laserGripOf(who, clip);
-  const h = g?.laserH ?? 0;
+  const name = clip === 'AimWalk' || clip === 'Shoot' ? clip : 'Aim';
+  const g = laserGripOf(who, name);
+  const h = typeof g?.laserH === 'number' && isFinite(g.laserH) ? g.laserH : 0;
+  model.updateMatrixWorld(true);
   if (g?.laserGun && weapon) {
     weapon.updateWorldMatrix(true, false);
     out.set(0, 0.02, 0.78).applyMatrix4(weapon.matrixWorld);
@@ -249,11 +262,18 @@ export function laserStart(model: THREE.Object3D, weapon: THREE.Object3D | null,
   out.y += h;
   return out;
 }
-export function readLaserFit(clip: string, who: FitWho = 'enemy') {
-  const g = laserGripOf(who, clip);
-  return { h: g?.laserH ?? 0, gun: !!g?.laserGun, len: g?.laserLen ?? 12 };
+/** Straight beam. The far end stays on the aim point. Length shortens from the start (the body) toward that point. */
+export function laserEnds(ax: number, ay: number, az: number, bx: number, by: number, bz: number, len: number) {
+  let dx = bx - ax, dy = by - ay, dz = bz - az;
+  const span = Math.hypot(dx, dy, dz) || 1;
+  dx /= span; dy /= span; dz /= span;
+  const reach = Math.max(0.05, Math.min(len, span));
+  const gap = Math.max(0, span - reach);
+  return {
+    x0: ax + dx * gap, y0: ay + dy * gap, z0: az + dz * gap,
+    x1: bx, y1: by, z1: bz,
+  };
 }
-/** Saved enemy beam length, in metres. Undefined until that pose has been saved. */
 export function laserLength(clip: string): number | undefined {
   const n = laserGripOf('enemy', clip)?.laserLen;
   if (typeof n !== 'number' || !isFinite(n)) return undefined;
@@ -292,13 +312,11 @@ export function paintPoseLaser(on: boolean, clip: string, who: FitWho, model: TH
   const aimX = _guideB.x + Math.sin(yaw) * 12;
   const aimY = _guideB.y + 1.15;
   const aimZ = _guideB.z + Math.cos(yaw) * 12;
-  let dx = aimX - _guideA.x, dy = aimY - _guideA.y, dz = aimZ - _guideA.z;
-  const span = Math.hypot(dx, dy, dz) || 1;
-  dx /= span; dy /= span; dz /= span;
-  const reach = who === 'enemy' ? Math.min(readLaserFit(clip, 'enemy').len, span) : span;
+  const len = who === 'enemy' ? readLaserFit(clip, 'enemy').len : 12;
+  const seg = laserEnds(_guideA.x, _guideA.y, _guideA.z, aimX, aimY, aimZ, len);
   const pos = aimGuide.geometry.attributes.position as THREE.BufferAttribute;
-  pos.setXYZ(0, aimX - dx * reach, aimY - dy * reach, aimZ - dz * reach);
-  pos.setXYZ(1, aimX, aimY, aimZ);
+  pos.setXYZ(0, seg.x0, seg.y0, seg.z0);
+  pos.setXYZ(1, seg.x1, seg.y1, seg.z1);
   pos.needsUpdate = true;
   aimGuide.geometry.computeBoundingSphere();
   aimGuide.visible = true;

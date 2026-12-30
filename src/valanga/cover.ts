@@ -207,8 +207,8 @@ function cylTop(c: Col) {
   return 1.7;
 }
 
-/** first solid between the two points. t is 0 at the start and 1 at the end. */
-export function clipShot(ax: number, ay: number, az: number, bx: number, by: number, bz: number, tMin = 0.05, tMax = 0.93): ShotHit | null {
+/** first solid between the two points. t is 0 at the start and 1 at the end. ground=false skips snow ridges so an aim beam is not eaten by the slope. */
+export function clipShot(ax: number, ay: number, az: number, bx: number, by: number, bz: number, tMin = 0.05, tMax = 0.93, ground = true): ShotHit | null {
   const dx = bx - ax, dy = by - ay, dz = bz - az;
   const len = Math.hypot(dx, dz);
   const steps = Math.max(1, Math.ceil(len / 0.85));
@@ -243,7 +243,7 @@ export function clipShot(ax: number, ay: number, az: number, bx: number, by: num
     }
   }
   const ridge = Math.max(4, Math.ceil(len / 0.9));
-  for (let s = 1; s < ridge; s++) {
+  if (ground) for (let s = 1; s < ridge; s++) {
     const t = s / ridge;
     const y = ay + dy * t;
     if (heightAt(ax + dx * t, az + dz * t) > y + 0.55 && (best == null || t < best)) best = t;

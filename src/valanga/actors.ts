@@ -4,7 +4,7 @@ import { G, notify } from './state';
 import { heightAt, POI, PLAY, MAPK, normalAt, snowThick, waterDepth } from './terrain';
 import { navMaskOn, navSpawnRank, navOffCamera, navLineBlocked, navFlowAt, navChase, navMayChase, navShoreDir, navRedStuck, raiderMouth, NAV_FAR } from './nav';
 import { agentSteer, settleAgentY, getWalkableSurfaceY, matchIdleClip, pinIdleFrame, steerAround } from './steer';
-import { applyFit, dominantClip, ENEMY_AXE_ANIMS, ENEMY_RIFLE_ANIMS, laserStart, readLaserFit } from './gear';
+import { applyFit, dominantClip, ENEMY_AXE_ANIMS, ENEMY_RIFLE_ANIMS, laserEnds, laserStart, readLaserFit } from './gear';
 import { spawnChar, gltfs, clips, Anim, findBone, makeRifleMesh, makeAxeMesh, tuneRaiderAnim } from './models';
 import { blocked, query, moveCircle, blockingCol } from './collide';
 import { bloodDrop, bloodPool } from './blood';
@@ -1071,7 +1071,7 @@ function ensureLaser(r) {
 	if (r.laser) return r.laser;
 	const geo = new THREE.BufferGeometry();
 	geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
-	const mat = new THREE.LineBasicMaterial({ color: 0xff2218, transparent: true, opacity: 0.55, depthWrite: false });
+	const mat = new THREE.LineBasicMaterial({ color: 0xff2218, transparent: true, opacity: 0.92, depthTest: false, depthWrite: false });
 	const line = new THREE.Line(geo, mat);
 	line.frustumCulled = false;
 	line.visible = false;
@@ -1080,7 +1080,7 @@ function ensureLaser(r) {
 	r.laser = line;
 	const dot = new THREE.Mesh(
 		new THREE.SphereGeometry(0.055, 8, 6),
-		new THREE.MeshBasicMaterial({ color: 0xff2218, transparent: true, opacity: 0.92, depthWrite: false })
+		new THREE.MeshBasicMaterial({ color: 0xff2218, transparent: true, opacity: 0.95, depthTest: false, depthWrite: false })
 	);
 	dot.frustumCulled = false;
 	dot.renderOrder = 3;
@@ -1093,28 +1093,27 @@ function hideLaser(r) {
 	if (r.laser) r.laser.visible = false;
 	if (r.laserDot) r.laserDot.visible = false;
 }
-/** the beam of the pose on screen. Height and length are the ones saved for that pose. The dot sits on the player unless a wall is in the way. */
+/** the beam of the pose on screen. Height and length are the ones saved for Mira, Mira e camminata or Sparo. The dot sits on the player unless a wall is in the way. */
 function paintLaser(r, player, pose) {
 	const line = ensureLaser(r);
-	const clip = pose === "Shoot" || pose === "AimWalk" ? pose : "Aim";
+	const moving = !!r.aimMove || (r.animSpd ?? 0) >= 0.35 || (r.speed ?? 0) >= 0.45;
+	let clip = pose === "Shoot" || (r.shotPose ?? 0) > 0 ? "Shoot" : moving ? "AimWalk" : "Aim";
+	if (pose === "Aim" || pose === "AimWalk" || pose === "Shoot") clip = pose;
+	if ((r.shotPose ?? 0) > 0 || pose === "Shoot") clip = "Shoot";
 	const fit = readLaserFit(clip, "enemy");
 	const m = laserStart(r.obj, r.weaponObj, clip, _chest, "enemy");
 	const tx = player.pos.x, ty = player.pos.y + 1.15, tz = player.pos.z;
-	let dx = tx - m.x, dy = ty - m.y, dz = tz - m.z;
-	const dist = Math.hypot(dx, dy, dz) || 1;
-	dx /= dist; dy /= dist; dz /= dist;
-	const hit = clipShot(m.x, m.y, m.z, tx, ty, tz, 0.02, 0.98);
-	const endDist = hit ? Math.max(0.05, hit.t * dist) : dist;
-	const reach = Math.max(0.05, Math.min(fit.len, endDist));
-	const startDist = Math.max(0, endDist - reach);
+	const hit = clipShot(m.x, m.y, m.z, tx, ty, tz, 0.08, 0.98, false);
+	const bx = hit ? hit.x : tx, by = hit ? hit.y : ty, bz = hit ? hit.z : tz;
+	const seg = laserEnds(m.x, m.y, m.z, bx, by, bz, fit.len);
 	const pos = line.geometry.attributes.position;
-	pos.setXYZ(0, m.x + dx * startDist, m.y + dy * startDist, m.z + dz * startDist);
-	pos.setXYZ(1, m.x + dx * endDist, m.y + dy * endDist, m.z + dz * endDist);
+	pos.setXYZ(0, seg.x0, seg.y0, seg.z0);
+	pos.setXYZ(1, seg.x1, seg.y1, seg.z1);
 	pos.needsUpdate = true;
 	line.geometry.computeBoundingSphere();
 	line.visible = true;
 	if (r.laserDot) {
-		r.laserDot.position.set(m.x + dx * endDist, m.y + dy * endDist, m.z + dz * endDist);
+		r.laserDot.position.set(seg.x1, seg.y1, seg.z1);
 		r.laserDot.visible = true;
 	}
 }
@@ -2176,10 +2175,12 @@ export function updateRaiders(dt, player) {
 			else if (/Hit/i.test(shot) || /Death/i.test(shot)) skipFit = true;
 		} else if (healing) {
 			pose = raiderMove(r.anim, r, 0);
-		} else if ((aiming || shooting) && r.anim.acts.Aim) {
-			pose = raiderAim(r.anim, r, r.animSpd, shooting);
+		} else if (aiming || shooting) {
+			if (r.anim.acts.Aim) pose = raiderAim(r.anim, r, r.animSpd, shooting);
+			else pose = raiderMove(r.anim, r, r.animSpd);
 			if (shooting) pose = "Shoot";
-			else if (r.aimMove) pose = "AimWalk";
+			else if (r.aimMove || (r.animSpd ?? 0) >= 0.35) pose = "AimWalk";
+			else pose = "Aim";
 		} else {
 			pose = raiderMove(r.anim, r, r.animSpd);
 		}
