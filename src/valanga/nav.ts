@@ -657,9 +657,11 @@ export function tickNav(dt: number, px: number, pz: number) {
   acc += dt;
   if (flowDirty && jobPhase !== 0) jobPhase = 0;
   if (jobPhase !== 0) {
+    // A short slice. The old 1.4–2.6 ms budget landed on the same frames as the render and read as a stutter.
     const t0 = performance.now();
-    const cap = flowBuilt ? 1.4 : 2.6;
-    do { pumpFlow(1600); } while (jobPhase !== 0 && performance.now() - t0 < cap);
+    const cap = flowBuilt ? 0.35 : 0.7;
+    pumpFlow(700);
+    if (jobPhase !== 0 && performance.now() - t0 < cap) pumpFlow(700);
     return;
   }
   let fx: number | null = null, fz: number | null = null, best = 1e18;

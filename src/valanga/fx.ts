@@ -203,7 +203,7 @@ const shaftMat = () => new THREE.ShaderMaterial({
   transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
 });
 export class Shafts {
-  list: { mesh: THREE.Mesh; base: THREE.Vector3; w: number; L: number; fixed: boolean; normal?: THREE.Vector3; mat: THREE.ShaderMaterial; k: number }[] = [];
+  list: { mesh: THREE.Mesh; base: THREE.Vector3; w: number; L: number; fixed: boolean; normal?: THREE.Vector3; mat: THREE.ShaderMaterial; k: number; fade: number }[] = [];
   constructor(public scene: THREE.Scene) {
     for (let i = 0; i < 12; i++) this.addShaft(new THREE.Vector3(), 0.8 + Math.random() * 1.6, 9 + Math.random() * 6, false);
   }
@@ -214,35 +214,46 @@ export class Shafts {
     mesh.frustumCulled = false; mesh.renderOrder = 7; mesh.matrixAutoUpdate = false;
     mesh.userData.noAO = true;
     this.scene.add(mesh);
-    this.list.push({ mesh, base: base.clone(), w, L, fixed, normal, mat, k: 0.5 + Math.random() * 0.5 });
+    this.list.push({ mesh, base: base.clone(), w, L, fixed, normal, mat, k: 0.5 + Math.random() * 0.5, fade: fixed ? 1 : 0 });
   }
-  private x = new THREE.Vector3(); private z = new THREE.Vector3(); private mm = new THREE.Matrix4();
+  private x = new THREE.Vector3(); private y = new THREE.Vector3(); private z = new THREE.Vector3(); private mm = new THREE.Matrix4(); private start = new THREE.Vector3();
   update(center: THREE.Vector3, sunDir: THREE.Vector3, sunCol: THREE.Color, intensity: number, camPos: THREE.Vector3, time: number, interior: number) {
+    const dt = Math.min(0.05, Math.max(0, time - this.prevT));
+    this.prevT = time;
     for (const s of this.list) {
-      if (!s.fixed && (s.base.distanceToSquared(center) > 34 * 34 || s.base.y === 0)) {
-        const a = Math.random() * Math.PI * 2, r = 6 + Math.random() * 26;
-        s.base.set(center.x + Math.cos(a) * r, 0, center.z + Math.sin(a) * r);
-        s.base.y = heightAt(s.base.x, s.base.z) + 0.01;
+      if (!s.fixed) {
+        const outside = s.base.y === 0 || s.base.distanceToSquared(center) > 34 * 34;
+        if (outside && (s.fade <= 0.02 || s.base.y === 0)) {
+          const a = Math.random() * Math.PI * 2, r = 6 + Math.random() * 26;
+          s.base.set(center.x + Math.cos(a) * r, 0, center.z + Math.sin(a) * r);
+          s.base.y = heightAt(s.base.x, s.base.z) + 0.01;
+          s.fade = 0;
+        } else if (outside) s.fade = Math.max(0, s.fade - dt * 1.4);
+        else s.fade = Math.min(1, s.fade + dt * 0.8);
       }
-      let I = s.fixed ? interior : intensity;
+      let I = s.fixed ? interior : intensity * s.fade;
       if (s.fixed && s.normal) I *= Math.max(0, s.normal.x * sunDir.x + s.normal.z * sunDir.z) > 0.15 ? 1 : 0;
       s.mat.uniforms.uI.value = I * s.k * (s.fixed ? 0.45 : 0.022);
       s.mat.uniforms.uCol.value.copy(sunCol);
       s.mat.uniforms.uTime.value = time;
       s.mesh.visible = I > 0.01;
       if (!s.mesh.visible) continue;
-      // y axis along sun dir, x axis perpendicular facing camera
-      const y = sunDir;
-      this.z.subVectors(camPos, s.base).normalize();
-      this.x.crossVectors(y, this.z).normalize();
-      this.z.crossVectors(this.x, y).normalize();
-      const L = s.fixed ? s.L : s.L;
-      this.mm.makeBasis(this.x.clone().multiplyScalar(s.w), y.clone().multiplyScalar(L), this.z);
-      const start = s.fixed ? s.base.clone().addScaledVector(sunDir, -L * 0.9) : s.base;
-      this.mm.setPosition(start);
+      this.y.copy(sunDir);
+      this.z.subVectors(camPos, s.base);
+      if (this.z.lengthSq() < 1e-8) this.z.set(0, 0, 1); else this.z.normalize();
+      this.x.crossVectors(this.y, this.z);
+      if (this.x.lengthSq() < 1e-8) this.x.set(1, 0, 0); else this.x.normalize();
+      this.z.crossVectors(this.x, this.y).normalize();
+      this.x.multiplyScalar(s.w);
+      this.y.multiplyScalar(s.L);
+      this.mm.makeBasis(this.x, this.y, this.z);
+      this.start.copy(s.base);
+      if (s.fixed) this.start.addScaledVector(sunDir, -s.L * 0.9);
+      this.mm.setPosition(this.start);
       s.mesh.matrix.copy(this.mm);
     }
   }
+  private prevT = -1;
 }
 
 // ---------------- low fog banks ----------------
@@ -272,16 +283,17 @@ export class FogBanks {
     this.items.forEach((f, i) => {
       f.x += wind.x * dt * 0.5; f.z += wind.z * dt * 0.5;
       const dx = f.x - center.x, dz = f.z - center.z;
-      if (f.y === -999 || dx * dx + dz * dz > 48 * 48) {
-        const a = Math.random() * Math.PI * 2, r = 10 + Math.random() * 38;
+      const far = dx * dx + dz * dz > 48 * 48;
+      if (f.y === -999 || (far && f.a <= 0.02)) {
+        const a = Math.random() * Math.PI * 2, r = 10 + Math.random() * 34;
         f.x = center.x + Math.cos(a) * r; f.z = center.z + Math.sin(a) * r; f.a = 0;
         f.s = 9 + Math.random() * 14;
         f.y = 0;
-      }
+      } else if (far) f.a = Math.max(0, f.a - dt * 1.15);
       const h = heightAt(f.x, f.z);
       f.y = h + 1.2 + f.r * 2;
       const low = Math.max(0, Math.min(1, (4 - h) / 10)) * 0.6 + 0.4; // valleys denser
-      f.a = Math.min(1, f.a + dt * 0.3);
+      if (!far) f.a = Math.min(1, f.a + dt * 0.3);
       this.m.makeScale(f.s, f.s, f.s); this.m.setPosition(f.x, f.y, f.z);
       this.mesh.setMatrixAt(i, this.m);
       this.aCol.setXYZW(i, col.r, col.g, col.b, f.a * density * low * 0.22);
@@ -716,11 +728,12 @@ export function makeComposer(renderer: THREE.WebGLRenderer, scene: THREE.Scene, 
   pass._overrideVisibility = function () {
     const scene = this.scene;
     const n = scene.children.length;
-    if (n !== aoChildren || (aoTick++ & 7) === 0) {
+    if (n !== aoChildren || aoTick >= 90) {
+      aoTick = 0;
       aoChildren = n;
       aoSkip.length = 0;
       scene.traverse((object) => { if (skipAo(object)) aoSkip.push(object); });
-    }
+    } else aoTick++;
     const cache = this._visibilityCache;
     for (let i = 0; i < aoSkip.length; i++) {
       const object = aoSkip[i];

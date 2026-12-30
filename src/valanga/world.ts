@@ -69,17 +69,23 @@ export class Chunked {
       }
     }
   }
-  /** full model when the camera frames the chunk, the light copy otherwise */
+  /** full model before the chunk reaches the screen, light model only once it has left */
   updateLod(fr: THREE.Frustum | null) {
     const sph = Chunked.sph;
     for (const e of this.lodMeshes) {
-      let framed = true;
-      if (fr) {
-        sph.center.set(e.cx, 9, e.cz);
-        sph.radius = this.ch * 0.8;
-        framed = fr.intersectsSphere(sph);
+      if (!fr) {
+        if (!e.hi.visible) { e.hi.visible = true; e.lo.visible = false; }
+        continue;
       }
-      if (e.hi.visible !== framed) { e.hi.visible = framed; e.lo.visible = !framed; }
+      // Larger sphere turns the full pine on while the chunk is still off-screen.
+      // The smaller one turns it off only after the chunk has left, so the horizon does not flicker.
+      const on = e.hi.visible;
+      sph.center.set(e.cx, 9, e.cz);
+      sph.radius = treeLodRadius(this.ch, on);
+      const framed = fr.intersectsSphere(sph);
+      if (framed === on) continue;
+      e.hi.visible = framed;
+      e.lo.visible = !framed;
     }
   }
   private static sph = new THREE.Sphere();
@@ -89,6 +95,11 @@ export class Chunked {
     im.setMatrixAt(ref.i, new THREE.Matrix4().makeScale(0, 0, 0));
     im.instanceMatrix.needsUpdate = true;
   }
+}
+
+/** Metres of the lod test sphere. Full detail turns on early and off late, so a chunk cannot flicker on the horizon. */
+export function treeLodRadius(ch: number, hiOn: boolean) {
+  return hiOn ? ch * 0.8 + 4 : ch * 0.8 + 42;
 }
 
 // ---------- pine tree geometry ----------
