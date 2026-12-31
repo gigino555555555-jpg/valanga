@@ -958,7 +958,6 @@ export function executeRaider(r) {
 	killRaider(r);
 }
 export function alertRaiders(x, z, rad) {
-	let turned = false;
 	for (const rd of raiders) {
 		if (rd.dead || Math.hypot(rd.pos.x - x, rd.pos.z - z) >= rad) continue;
 		if ((rd.alert ?? 0) >= 2) continue;
@@ -972,7 +971,6 @@ export function alertRaiders(x, z, rad) {
 			rd.searchX = open.x; rd.searchZ = open.z;
 		}
 		if ((rd.alert ?? 0) < 1) {
-			turned = true;
 			if (rd.fromX == null) { rd.fromX = rd.pos.x; rd.fromZ = rd.pos.z; }
 		}
 		rd.back = false;
@@ -984,7 +982,6 @@ export function alertRaiders(x, z, rad) {
 			rd.timer = 6;
 		}
 	}
-	if (turned) sfx.alertYellow();
 }
 /** one invisible gunshot mark. Replaced by the next shot, gone 50 real seconds after the last one. */
 let gunWp: { x: number; z: number; life: number } | null = null;
@@ -1034,12 +1031,10 @@ export function markGunshot(x, z) {
 	if (!hearers.length) return;
 	hearers.sort((a, b) => Math.hypot(a.pos.x - x, a.pos.z - z) - Math.hypot(b.pos.x - x, b.pos.z - z));
 	const taken = [];
-	let turned = false;
 	for (let i = 0; i < hearers.length; i++) {
 		const rd = hearers[i];
 		const post = i === 0 ? { x: spot.x, z: spot.z } : hangBack(rd, spot, i, taken);
 		taken.push(post);
-		if ((rd.alert ?? 0) < 1) turned = true;
 		if (rd.fromX == null) { rd.fromX = rd.pos.x; rd.fromZ = rd.pos.z; }
 		rd.back = false;
 		rd.lookT = null;
@@ -1060,7 +1055,6 @@ export function markGunshot(x, z) {
 		rd.holdAim = false;
 		rd.state = "search";
 	}
-	if (turned) sfx.alertYellow();
 }
 /** short of the shot, off to one side, never on a spot another raider already has */
 function hangBack(rd, spot, i, taken) {
@@ -1081,7 +1075,6 @@ function hangBack(rd, spot, i, taken) {
 }
 /** yellow only. Neighbours look up, but they do not walk to the spot the spotter saw. */
 function warnNearby(src, rad) {
-	let turned = false;
 	for (const rd of raiders) {
 		if (rd === src || rd.dead) continue;
 		if (Math.hypot(rd.pos.x - src.pos.x, rd.pos.z - src.pos.z) >= rad) continue;
@@ -1090,9 +1083,7 @@ function warnNearby(src, rad) {
 		rd.alert = 1;
 		rd.susT = Math.max(rd.susT ?? 0, 16);
 		rd.back = false;
-		turned = true;
 	}
-	if (turned) sfx.alertYellow();
 }
 function calmShot(rd) {
 	if (!rd.onShot || (rd.alert ?? 0) >= 2) return;
@@ -1456,7 +1447,6 @@ function beginSearch(r) {
 	r.alert = 1;
 	r.susT = 40;
 	r.axeYell = false;
-	sfx.alertYellow();
 	r.hunt = true;
 	r.searchX = r.seenX != null ? r.seenX : r.searchX;
 	r.searchZ = r.seenZ != null ? r.seenZ : r.searchZ;
@@ -1555,6 +1545,7 @@ function calmYellow(r) {
 	r.sweepX = null;
 	r.sweeping = false;
 	r.susT = 0;
+	r.eyed = false;
 	r.routeLook = null;
 	r.routeHold = false;
 	if (r.route) { r.route.phase = "walk"; }
@@ -1748,10 +1739,42 @@ function strafeToward(r, spot, player) {
 	return { x: r.pos.x + sx * 2.1 + (dx / len) * 1.15, z: r.pos.z + sz * 2.1 + (dz / len) * 1.15 };
 }
 let lastPrey = null;
+/** hey and the lost-sight grunt, each once, until the search ends or the player is 40 m clear */
+let heySaid = false;
+let lostSaid = false;
+let hadEyes = false;
+function resetVoices() {
+	heySaid = false;
+	lostSaid = false;
+	hadEyes = false;
+}
+function sayHey() {
+	if (heySaid) return;
+	heySaid = true;
+	sfx.spotted();
+}
+function sayLost() {
+	if (lostSaid) { hadEyes = false; return; }
+	lostSaid = true;
+	hadEyes = false;
+	sfx.alertYellow();
+}
+function voicesFar(player) {
+	if (!heySaid && !lostSaid) return;
+	let near = Infinity;
+	for (const rd of raiders) {
+		if (rd.dead || (rd.alert ?? 0) < 1) continue;
+		const d = Math.hypot(rd.pos.x - player.pos.x, rd.pos.z - player.pos.z);
+		if (d < near) near = d;
+	}
+	if (near > 40) resetVoices();
+}
 export function updateRaiders(dt, player) {
 	lastPrey = player;
 	frameFrustum();
 	coverClaim.clear();
+	let sawNow = false;
+	let searchOver = false;
 	if (gunWp) {
 		gunWp.life -= dt;
 		if (gunWp.life <= 0) {
@@ -1815,13 +1838,15 @@ export function updateRaiders(dt, player) {
 		const rifleLive = gun && inCam && cone && los;
 		const axeLive = !gun && los && (cone || (r.alert === 2 && dist < 14));
 		const saw = cone && los && r.hostile !== false && !carSafe && !storm;
+		if (saw) { sawNow = true; r.eyed = true; }
 		if (r.hostile !== false && (rifleLive || axeLive) && !carSafe && !storm) {
 			if ((r.alert ?? 0) < 1) warnNearby(r, 30);
-			if ((r.alert ?? 0) < 2 && (r.yellAt ?? 0) <= G.t) {
-				sfx.spotted();
-				r.yellAt = G.t + 5;
+			if ((r.alert ?? 0) < 2) {
 				r.react = r.reflex ?? 0.3;
-				notify(gun ? "Un predone col fucile ti ha visto!" : "Predoni! Ti hanno visto.", "bad");
+				if (!heySaid) {
+					sayHey();
+					notify(gun ? "Un predone col fucile ti ha visto!" : "Predoni! Ti hanno visto.", "bad");
+				}
 			}
 			r.alert = 2;
 			r.hunt = false;
@@ -1856,7 +1881,11 @@ export function updateRaiders(dt, player) {
 		}
 		if (r.alert === 1) {
 			r.susT = (r.susT ?? 4) - dt;
-			if (r.susT <= 0) calmYellow(r);
+			if (r.susT <= 0) {
+				const spotter = r.eyed;
+				calmYellow(r);
+				if (spotter) searchOver = true;
+			}
 		}
 		const sees = r.alert === 2 && !carSafe && !storm;
 		let want = 0, tx = r.home.x, tz = r.home.z, healing = false;
@@ -2392,6 +2421,10 @@ export function updateRaiders(dt, player) {
 		}
 		if (R() < dt * .3) breath(r.pos.x + Math.sin(r.heading) * .25, r.pos.y + 1.65, r.pos.z + Math.cos(r.heading) * .25, r.heading);
 	}
+	if (hadEyes && !sawNow) sayLost();
+	else if (sawNow) hadEyes = true;
+	if (searchOver && !sawNow) resetVoices();
+	voicesFar(player);
 }
 
 
