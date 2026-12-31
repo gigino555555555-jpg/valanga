@@ -6,13 +6,39 @@ import { smooth } from './util';
 
 // A deformable snow blanket that follows the player: footsteps, paws and tyres carve real trenches
 // (with a small berm of pushed snow) that slowly fill again as it snows.
-const S = 64, N = 512, SEG = 192;
+// Blanket is wider than the game camera (dist 30, pitch 55, fov 30 sees ~28 m past the player).
+// The fade, and the rebuild, stay outside that view plus a margin. Texels stay 12.5 cm.
+const S = 144, N = 1152, SEG = 432;
+const SNOW_FADE = 10;
+const SNOW_MARGIN = 18;
 const data = new Uint8Array(N * N);
 const val = new Float32Array(N * N); // shown: -0.35 (berm) .. 1 (pressed)
 const tgt = new Float32Array(N * N); // where the snow is heading: stamps set it, the shown value sinks toward it over a moment
 const tex = new THREE.DataTexture(data, N, N, THREE.RedFormat, THREE.UnsignedByteType);
 tex.magFilter = THREE.LinearFilter; tex.minFilter = THREE.LinearFilter; tex.needsUpdate = true;
 const origin = new THREE.Vector2(1e9, 1e9);
+const _reachRay = new THREE.Raycaster();
+const _reachNdc = new THREE.Vector2();
+const _reachPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+const _reachHit = new THREE.Vector3();
+const REACH_CORNERS: [number, number][] = [[-1, -1], [-1, 1], [1, -1], [1, 1], [0, 1], [0, -1], [1, 0], [-1, 0]];
+/** Furthest ground point this camera can see, in metres from the player, plus a little for slopes. */
+export function cameraGroundReach(cam: THREE.Camera, px: number, pz: number, groundY: number) {
+  _reachPlane.constant = -groundY;
+  let far = 0;
+  for (let i = 0; i < REACH_CORNERS.length; i++) {
+    _reachNdc.set(REACH_CORNERS[i][0], REACH_CORNERS[i][1]);
+    _reachRay.setFromCamera(_reachNdc, cam as THREE.PerspectiveCamera);
+    if (!_reachRay.ray.intersectPlane(_reachPlane, _reachHit)) continue;
+    const d = Math.hypot(_reachHit.x - px, _reachHit.z - pz);
+    if (d > far) far = d;
+  }
+  return (far > 1 ? far : 28) + 6;
+}
+/** How far the player may walk from the blanket centre before it must rebuild, so the fade stays off-screen. */
+export function snowRecenterLimit(reach: number) {
+  return Math.max(4, S / 2 - SNOW_FADE - SNOW_MARGIN - reach);
+}
 let mesh: THREE.Mesh;
 let geo: THREE.PlaneGeometry;
 let dirty = false;
@@ -84,43 +110,86 @@ function groundNY(x: number, z: number) {
   return (2 * e) / Math.hypot(dx, dz, 2 * e);
 }
 
+const shiftScratch = new Float32Array(N * N);
 function shift(arr: Float32Array, di: number, dj: number) {
-  const old = arr.slice();
+  shiftScratch.set(arr);
   arr.fill(0);
   if (Math.abs(di) < N && Math.abs(dj) < N) {
     for (let j = 0; j < N; j++) {
       const oj = j + dj; if (oj < 0 || oj >= N) continue;
-      for (let i = 0; i < N; i++) { const oi = i + di; if (oi < 0 || oi >= N) continue; arr[j * N + i] = old[oj * N + oi]; }
+      const row = j * N, orow = oj * N;
+      for (let i = 0; i < N; i++) {
+        const oi = i + di; if (oi < 0 || oi >= N) continue;
+        arr[row + i] = shiftScratch[orow + oi];
+      }
     }
   }
 }
 // regions where the shown snow is still moving toward its target
 const active: { i0: number; i1: number; j0: number; j1: number; t: number }[] = [];
-function recenter(cx: number, cz: number) {
-  // 1 m is a whole number of mesh cells (1/3 m) and of footprint texels (1/8 m), so a rebuild
-  // lands on the same world points. Painted snow does not slide.
+const VERTS = (SEG + 1) * (SEG + 1);
+/** vertices of a follow rebuilt in one frame while sprinting. The blanket still lands on the same points. */
+const RECENTER_STEP = 4000;
+const rebY = new Float32Array(VERTS);
+const rebLift = new Float32Array(VERTS);
+const rebGny = new Float32Array(VERTS);
+const rebSnow = new Float32Array(VERTS * 3);
+const rebPaint = new Float32Array(VERTS);
+let rebI = -1;
+let rebX = 0, rebZ = 0;
+
+function blanketVerts(nx: number, nz: number, i0: number, i1: number) {
+  const pos = (geo.attributes.position as THREE.BufferAttribute).array as Float32Array;
+  for (let i = i0; i < i1; i++) {
+    const lx = pos[i * 3], lz = pos[i * 3 + 2], wx = lx + nx, wz = lz + nz;
+    const fade = waterDepth(wx, wz) > 0.02 ? -1 : smooth(S / 2, S / 2 - SNOW_FADE, Math.max(Math.abs(lx), Math.abs(lz)));
+    const th = snowThick(wx, wz);
+    rebY[i] = heightAt(wx, wz) + 0.03 + th * fade;
+    rebLift[i] = liftAt(wx, wz);
+    rebGny[i] = groundNY(wx, wz);
+    const o = i * 3;
+    rebSnow[o] = th; rebSnow[o + 1] = fade; rebSnow[o + 2] = roadAt(wx, wz)[0];
+    rebPaint[i] = Math.max(0, snowPaintAt(wx, wz));
+  }
+}
+function commitBlanket(nx: number, nz: number) {
+  fillK = -1;
   const trail = S / N;
-  const nx = Math.round(cx), nz = Math.round(cz);
   const di = Math.round((nx - origin.x) / trail), dj = Math.round((nz - origin.y) / trail);
   shift(val, di, dj); shift(tgt, di, dj);
   for (let k = 0; k < val.length; k++) data[k] = Math.max(0, Math.min(255, ((val[k] + 0.35) / 1.35) * 255));
   for (const r of active) { r.i0 -= di; r.i1 -= di; r.j0 -= dj; r.j1 -= dj; }
   origin.set(nx, nz);
   mesh.position.set(nx, 0, nz);
-  const p = geo.attributes.position as THREE.BufferAttribute, a = geo.attributes.aSnow as THREE.BufferAttribute;
-  for (let i = 0; i < p.count; i++) {
-    const lx = p.getX(i), lz = p.getZ(i), wx = lx + nx, wz = lz + nz;
-    const fade = waterDepth(wx, wz) > 0.02 ? -1 : smooth(S / 2, S / 2 - 8, Math.max(Math.abs(lx), Math.abs(lz)));
-    const th = snowThick(wx, wz);
-    p.setY(i, heightAt(wx, wz) + 0.03 + th * fade);
-    (geo.attributes.aLift as THREE.BufferAttribute).setX(i, liftAt(wx, wz));
-    (geo.attributes.aGroundNY as THREE.BufferAttribute).setX(i, groundNY(wx, wz));
-    a.setXYZ(i, th, fade, roadAt(wx, wz)[0]);
-    (geo.attributes.aPaint as THREE.BufferAttribute).setX(i, Math.max(0, snowPaintAt(wx, wz)));
-  }
-  p.needsUpdate = true; a.needsUpdate = true; geo.attributes.aLift.needsUpdate = true; geo.attributes.aGroundNY.needsUpdate = true; geo.attributes.aPaint.needsUpdate = true;
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const pa = pos.array as Float32Array;
+  const lift = geo.attributes.aLift as THREE.BufferAttribute;
+  const gny = geo.attributes.aGroundNY as THREE.BufferAttribute;
+  const snow = geo.attributes.aSnow as THREE.BufferAttribute;
+  const paint = geo.attributes.aPaint as THREE.BufferAttribute;
+  for (let i = 0; i < VERTS; i++) pa[i * 3 + 1] = rebY[i];
+  (lift.array as Float32Array).set(rebLift);
+  (gny.array as Float32Array).set(rebGny);
+  (snow.array as Float32Array).set(rebSnow);
+  (paint.array as Float32Array).set(rebPaint);
+  pos.needsUpdate = true; lift.needsUpdate = true; gny.needsUpdate = true; snow.needsUpdate = true; paint.needsUpdate = true;
   geo.computeVertexNormals();
   dirty = true;
+}
+function recenter(cx: number, cz: number) {
+  // 1 m is a whole number of mesh cells (1/3 m) and of footprint texels (1/8 m), so a rebuild
+  // lands on the same world points. Painted snow does not slide.
+  rebI = -1;
+  const nx = Math.round(cx), nz = Math.round(cz);
+  blanketVerts(nx, nz, 0, VERTS);
+  commitBlanket(nx, nz);
+}
+function pumpBlanket() {
+  if (rebI < 0 || !geo) return;
+  if (rebI >= VERTS) { commitBlanket(rebX, rebZ); rebI = -1; return; }
+  const end = Math.min(VERTS, rebI + RECENTER_STEP);
+  blanketVerts(rebX, rebZ, rebI, end);
+  rebI = end;
 }
 const _e1 = new THREE.Vector3(), _e2 = new THREE.Vector3(), _va = new THREE.Vector3(), _vb = new THREE.Vector3(), _vc = new THREE.Vector3(), _nn = new THREE.Vector3();
 /** normals only around the vertices that just moved, so a big stroke does not rebuild the whole blanket */
@@ -250,8 +319,16 @@ export function stampOval(x: number, z: number, h: number, hw: number, hl: numbe
   touch(rg);
 }
 let acc = 0;
-export function updateSnowLayer(dt: number, cx: number, cz: number, refill: number) {
-  if (Math.abs(cx - origin.x) > 10 || Math.abs(cz - origin.y) > 10) recenter(cx, cz);
+let fillK = -1;
+let fillR = 0;
+const TRAIL_FILL = 65536;
+export function updateSnowLayer(dt: number, cx: number, cz: number, refill: number, cam?: THREE.Camera | null, groundY = 0) {
+  const reach = cam ? cameraGroundReach(cam, cx, cz, groundY) : 28;
+  const limit = snowRecenterLimit(reach);
+  if (rebI < 0 && (Math.abs(cx - origin.x) > limit || Math.abs(cz - origin.y) > limit)) {
+    rebX = Math.round(cx); rebZ = Math.round(cz); rebI = 0;
+  }
+  if (rebI >= 0) pumpBlanket();
   // the shown snow eases toward its target: boots sink in over a fraction of a second, a trench opens as you push
   const sinkStep = dt * 3.2, rise = dt * 2.2;
   for (let n = active.length - 1; n >= 0; n--) {
@@ -273,10 +350,16 @@ export function updateSnowLayer(dt: number, cx: number, cz: number, refill: numb
     if (!moving || r.t > 3) active.splice(n, 1);
   }
   acc += dt;
-  if (acc > 0.25) {
-    const r = refill * acc;
+  if (fillK < 0 && acc > 0.25) {
+    fillR = refill * acc;
+    acc = 0;
     for (const p of persistent) stamp(p.x, p.z, p.r, 1, false);
-    for (let k = 0; k < val.length; k++) {
+    fillK = 0;
+  }
+  if (fillK >= 0) {
+    const end = Math.min(val.length, fillK + TRAIL_FILL);
+    const r = fillR;
+    for (let k = fillK; k < end; k++) {
       let v = val[k];
       if (v > 0) v = Math.max(0, v - r); else if (v < 0) v = Math.min(0, v + r * 0.6);
       val[k] = v;
@@ -284,8 +367,8 @@ export function updateSnowLayer(dt: number, cx: number, cz: number, refill: numb
       tgt[k] = t > 0 ? Math.max(0, t - r) : t < 0 ? Math.min(0, t + r * 0.6) : 0;
       data[k] = Math.max(0, Math.min(255, ((v + 0.35) / 1.35) * 255));
     }
-    acc = 0;
-    dirty = true;
+    fillK = end >= val.length ? -1 : end;
+    if (fillK < 0) dirty = true;
   }
   if (dirty) {
     tex.needsUpdate = true;

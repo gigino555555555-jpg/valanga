@@ -69,17 +69,23 @@ export class Chunked {
       }
     }
   }
-  /** full model when the camera frames the chunk, the light copy otherwise */
+  /** full model before the chunk reaches the screen, light model only once it has left */
   updateLod(fr: THREE.Frustum | null) {
     const sph = Chunked.sph;
     for (const e of this.lodMeshes) {
-      let framed = true;
-      if (fr) {
-        sph.center.set(e.cx, 9, e.cz);
-        sph.radius = this.ch * 0.8;
-        framed = fr.intersectsSphere(sph);
+      if (!fr) {
+        if (!e.hi.visible) { e.hi.visible = true; e.lo.visible = false; }
+        continue;
       }
-      if (e.hi.visible !== framed) { e.hi.visible = framed; e.lo.visible = !framed; }
+      // Larger sphere turns the full pine on while the chunk is still off-screen.
+      // The smaller one turns it off only after the chunk has left, so the horizon does not flicker.
+      const on = e.hi.visible;
+      sph.center.set(e.cx, 9, e.cz);
+      sph.radius = treeLodRadius(this.ch, on);
+      const framed = fr.intersectsSphere(sph);
+      if (framed === on) continue;
+      e.hi.visible = framed;
+      e.lo.visible = !framed;
     }
   }
   private static sph = new THREE.Sphere();
@@ -89,6 +95,16 @@ export class Chunked {
     im.setMatrixAt(ref.i, new THREE.Matrix4().makeScale(0, 0, 0));
     im.instanceMatrix.needsUpdate = true;
   }
+}
+
+/** The sphere has to cover the chunk and the crown, or a reduced pine shows at the edge of the screen. */
+export function treeLodCover(ch: number) {
+  return ch * 0.72 + 8;
+}
+/** Full detail turns on while the chunk is still off-screen, and stays on until the crown has left. */
+export function treeLodRadius(ch: number, hiOn: boolean) {
+  const cover = treeLodCover(ch);
+  return hiOn ? cover : cover + 18;
 }
 
 // ---------- pine tree geometry ----------
@@ -302,6 +318,7 @@ export function buildVegetation(scene: THREE.Scene) {
   const pine = packParts(propParts.pine);
   const pineLo = packParts(propLodParts.pine);
   const deadPine = packParts(propParts.deadpine);
+  const deadLo = packParts(propLodParts.deadpine);
   const fol = pine ? pine.geo : pineFoliage(10, 8, 5);
   const fMat: THREE.Material | THREE.Material[] = pine ? pine.mat : foliageMaterial();
   const noTrunk = new THREE.BufferGeometry(); noTrunk.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(9), 3));
@@ -315,6 +332,7 @@ export function buildVegetation(scene: THREE.Scene) {
   const cF = new Chunked(fol, fMat, true, 30);
   if (pineLo && pineLo.geo !== fol) { cF.lod = pineLo.geo; treeLods.push(cF); }
   const cD = new Chunked(deadGeo, deadMat, true, 30);
+  if (deadLo && deadLo.geo !== deadGeo) { cD.lod = deadLo.geo; treeLods.push(cD); }
   treeAssets.dead = deadGeo;
   const pm = !!pine;
   // the old bare-branch dead tree drew 14 random numbers before the forest; keep them so every pine stays where it was

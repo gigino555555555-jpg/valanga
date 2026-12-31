@@ -9,6 +9,8 @@ import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { softDot, smokeTex, canvasTex } from './materials';
 import { heightAt, normalAt } from './terrain';
+import { G } from './state';
+import { fireShadowDue } from './shadowbudget';
 
 // ---------------- particle pools ----------------
 interface P { x: number; y: number; z: number; vx: number; vy: number; vz: number; life: number; max: number; s0: number; s1: number; a: number; r: number; g: number; b: number; drag: number; grav: number; rot: number; mist?: boolean }
@@ -55,12 +57,14 @@ export class Particles {
   }
   update(dt: number, wind: THREE.Vector3) {
     const m = this.mesh, arr = m.instanceMatrix.array as Float32Array;
-    let n = 0;
-    for (let i = this.ps.length - 1; i >= 0; i--) {
+    let w = 0;
+    for (let i = 0; i < this.ps.length; i++) {
       const p = this.ps[i];
       p.life += dt;
-      if (p.life >= p.max) { this.ps.splice(i, 1); continue; }
+      if (p.life < p.max) this.ps[w++] = p;
     }
+    this.ps.length = w;
+    let n = 0;
     for (const p of this.ps) {
       const k = Math.exp(-p.drag * dt);
       p.vx = p.vx * k + wind.x * dt * 0.6; p.vz = p.vz * k + wind.z * dt * 0.6; p.vy = p.vy * k - p.grav * dt;
@@ -199,7 +203,7 @@ const shaftMat = () => new THREE.ShaderMaterial({
   transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
 });
 export class Shafts {
-  list: { mesh: THREE.Mesh; base: THREE.Vector3; w: number; L: number; fixed: boolean; normal?: THREE.Vector3; mat: THREE.ShaderMaterial; k: number }[] = [];
+  list: { mesh: THREE.Mesh; base: THREE.Vector3; w: number; L: number; fixed: boolean; normal?: THREE.Vector3; mat: THREE.ShaderMaterial; k: number; fade: number }[] = [];
   constructor(public scene: THREE.Scene) {
     for (let i = 0; i < 12; i++) this.addShaft(new THREE.Vector3(), 0.8 + Math.random() * 1.6, 9 + Math.random() * 6, false);
   }
@@ -210,35 +214,46 @@ export class Shafts {
     mesh.frustumCulled = false; mesh.renderOrder = 7; mesh.matrixAutoUpdate = false;
     mesh.userData.noAO = true;
     this.scene.add(mesh);
-    this.list.push({ mesh, base: base.clone(), w, L, fixed, normal, mat, k: 0.5 + Math.random() * 0.5 });
+    this.list.push({ mesh, base: base.clone(), w, L, fixed, normal, mat, k: 0.5 + Math.random() * 0.5, fade: fixed ? 1 : 0 });
   }
-  private x = new THREE.Vector3(); private z = new THREE.Vector3(); private mm = new THREE.Matrix4();
+  private x = new THREE.Vector3(); private y = new THREE.Vector3(); private z = new THREE.Vector3(); private mm = new THREE.Matrix4(); private start = new THREE.Vector3();
   update(center: THREE.Vector3, sunDir: THREE.Vector3, sunCol: THREE.Color, intensity: number, camPos: THREE.Vector3, time: number, interior: number) {
+    const dt = Math.min(0.05, Math.max(0, time - this.prevT));
+    this.prevT = time;
     for (const s of this.list) {
-      if (!s.fixed && (s.base.distanceToSquared(center) > 34 * 34 || s.base.y === 0)) {
-        const a = Math.random() * Math.PI * 2, r = 6 + Math.random() * 26;
-        s.base.set(center.x + Math.cos(a) * r, 0, center.z + Math.sin(a) * r);
-        s.base.y = heightAt(s.base.x, s.base.z) + 0.01;
+      if (!s.fixed) {
+        const outside = s.base.y === 0 || s.base.distanceToSquared(center) > 34 * 34;
+        if (outside && (s.fade <= 0.02 || s.base.y === 0)) {
+          const a = Math.random() * Math.PI * 2, r = 6 + Math.random() * 26;
+          s.base.set(center.x + Math.cos(a) * r, 0, center.z + Math.sin(a) * r);
+          s.base.y = heightAt(s.base.x, s.base.z) + 0.01;
+          s.fade = 0;
+        } else if (outside) s.fade = Math.max(0, s.fade - dt * 1.4);
+        else s.fade = Math.min(1, s.fade + dt * 0.8);
       }
-      let I = s.fixed ? interior : intensity;
+      let I = s.fixed ? interior : intensity * s.fade;
       if (s.fixed && s.normal) I *= Math.max(0, s.normal.x * sunDir.x + s.normal.z * sunDir.z) > 0.15 ? 1 : 0;
       s.mat.uniforms.uI.value = I * s.k * (s.fixed ? 0.45 : 0.022);
       s.mat.uniforms.uCol.value.copy(sunCol);
       s.mat.uniforms.uTime.value = time;
       s.mesh.visible = I > 0.01;
       if (!s.mesh.visible) continue;
-      // y axis along sun dir, x axis perpendicular facing camera
-      const y = sunDir;
-      this.z.subVectors(camPos, s.base).normalize();
-      this.x.crossVectors(y, this.z).normalize();
-      this.z.crossVectors(this.x, y).normalize();
-      const L = s.fixed ? s.L : s.L;
-      this.mm.makeBasis(this.x.clone().multiplyScalar(s.w), y.clone().multiplyScalar(L), this.z);
-      const start = s.fixed ? s.base.clone().addScaledVector(sunDir, -L * 0.9) : s.base;
-      this.mm.setPosition(start);
+      this.y.copy(sunDir);
+      this.z.subVectors(camPos, s.base);
+      if (this.z.lengthSq() < 1e-8) this.z.set(0, 0, 1); else this.z.normalize();
+      this.x.crossVectors(this.y, this.z);
+      if (this.x.lengthSq() < 1e-8) this.x.set(1, 0, 0); else this.x.normalize();
+      this.z.crossVectors(this.x, this.y).normalize();
+      this.x.multiplyScalar(s.w);
+      this.y.multiplyScalar(s.L);
+      this.mm.makeBasis(this.x, this.y, this.z);
+      this.start.copy(s.base);
+      if (s.fixed) this.start.addScaledVector(sunDir, -s.L * 0.9);
+      this.mm.setPosition(this.start);
       s.mesh.matrix.copy(this.mm);
     }
   }
+  private prevT = -1;
 }
 
 // ---------------- low fog banks ----------------
@@ -268,16 +283,17 @@ export class FogBanks {
     this.items.forEach((f, i) => {
       f.x += wind.x * dt * 0.5; f.z += wind.z * dt * 0.5;
       const dx = f.x - center.x, dz = f.z - center.z;
-      if (f.y === -999 || dx * dx + dz * dz > 48 * 48) {
-        const a = Math.random() * Math.PI * 2, r = 10 + Math.random() * 38;
+      const far = dx * dx + dz * dz > 48 * 48;
+      if (f.y === -999 || (far && f.a <= 0.02)) {
+        const a = Math.random() * Math.PI * 2, r = 10 + Math.random() * 34;
         f.x = center.x + Math.cos(a) * r; f.z = center.z + Math.sin(a) * r; f.a = 0;
         f.s = 9 + Math.random() * 14;
         f.y = 0;
-      }
+      } else if (far) f.a = Math.max(0, f.a - dt * 1.15);
       const h = heightAt(f.x, f.z);
       f.y = h + 1.2 + f.r * 2;
       const low = Math.max(0, Math.min(1, (4 - h) / 10)) * 0.6 + 0.4; // valleys denser
-      f.a = Math.min(1, f.a + dt * 0.3);
+      if (!far) f.a = Math.min(1, f.a + dt * 0.3);
       this.m.makeScale(f.s, f.s, f.s); this.m.setPosition(f.x, f.y, f.z);
       this.mesh.setMatrixAt(i, this.m);
       this.aCol.setXYZW(i, col.r, col.g, col.b, f.a * density * low * 0.22);
@@ -291,6 +307,11 @@ export class FogBanks {
 export interface LightSrc { pos: THREE.Vector3; color: THREE.Color; intensity: number; range: number; flicker: number; on: boolean; seed: number; casts: boolean }
 export class LightPool {
   lights: THREE.PointLight[] = []; srcs: LightSrc[] = [];
+  private act: LightSrc[] = [];
+  private rest: LightSrc[] = [];
+  private fireAt = new THREE.Vector3(1e9, 1e9, 1e9);
+  private fireHold = 0;
+  private litT = -1;
   constructor(scene: THREE.Scene, n: number) {
     for (let i = 0; i < n; i++) {
       const l = new THREE.PointLight(0xffaa55, 0, 10, 1.6);
@@ -316,15 +337,34 @@ export class LightPool {
   }
   remove(s: LightSrc) { const i = this.srcs.indexOf(s); if (i >= 0) this.srcs.splice(i, 1); }
   update(center: THREE.Vector3, t: number, shadowOK: boolean) {
-    const act = this.srcs.filter((s) => s.on).sort((a, b) => a.pos.distanceToSquared(center) - b.pos.distanceToSquared(center));
+    const dt = this.litT < 0 ? 0.016 : Math.min(0.1, Math.max(0, t - this.litT));
+    this.litT = t;
+    const act = this.act, srcs = this.srcs;
+    act.length = 0;
+    for (let i = 0; i < srcs.length; i++) if (srcs[i].on) act.push(srcs[i]);
+    const dist2 = (s: LightSrc) => {
+      const dx = s.pos.x - center.x, dy = s.pos.y - center.y, dz = s.pos.z - center.z;
+      return dx * dx + dy * dy + dz * dz;
+    };
+    for (let i = 1; i < act.length; i++) {
+      const s = act[i];
+      const sd = dist2(s);
+      let j = i;
+      while (j > 0 && dist2(act[j - 1]) > sd) { act[j] = act[j - 1]; j--; }
+      act[j] = s;
+    }
     let fire: LightSrc | null = null;
-    if (shadowOK) for (const s of act) if (s.casts && s.pos.distanceToSquared(center) < 22 * 22) { fire = s; break; }
-    const rest = fire ? act.filter((s) => s !== fire) : act;
+    if (shadowOK) for (let i = 0; i < act.length; i++) if (act[i].casts && dist2(act[i]) < 484) { fire = act[i]; break; }
+    const rest = this.rest;
+    let ri = 0;
+    for (let i = 0; i < act.length; i++) if (act[i] !== fire) rest[ri++] = act[i];
+    rest.length = ri;
     const sh = this.lights[0];
-    sh.shadow.autoUpdate = !!fire;
+    // a point shadow is six full scene draws. Keep it off the per-frame path.
+    sh.shadow.autoUpdate = false;
     this.lights.forEach((l, i) => {
       const s = i === 0 ? fire : rest[i - 1];
-      if (!s || s.pos.distanceToSquared(center) > 45 * 45) { l.intensity = 0; l.visible = true; return; }
+      if (!s || dist2(s) > 2025) { l.intensity = 0; l.visible = true; return; }
       l.visible = true;
       const f = s.flicker ? 1 + (Math.sin(t * 13 + s.seed) * 0.08 + Math.sin(t * 27.3 + s.seed * 2) * 0.06 + Math.sin(t * 5.1 + s.seed) * 0.08) * s.flicker : 1;
       l.position.copy(s.pos);
@@ -332,6 +372,15 @@ export class LightPool {
       l.color.copy(s.color);
       l.intensity = s.intensity * f * (i === 0 ? 1.15 : 1);
       l.distance = s.range;
+      if (i === 0 && fire) {
+        this.fireHold += dt;
+        if (fireShadowDue(this.fireAt.distanceToSquared(l.position), this.fireHold, dt)) {
+          sh.shadow.needsUpdate = true;
+          if (G.renderer) G.renderer.shadowMap.needsUpdate = true;
+          this.fireAt.copy(l.position);
+          this.fireHold = 0;
+        }
+      }
     });
   }
 }
@@ -623,6 +672,8 @@ export function layoutPost(cssW: number, cssH: number, pr: number) {
     composerRef.setPixelRatio(1);
     composerRef.setSize(sw, sh);
   }
+  // AO is a soft screen-space darkening. Half resolution reads the same and skips three quarter of that pass.
+  if (gtaoPass) gtaoPass.setSize(Math.max(1, Math.round(sw / 2)), Math.max(1, Math.round(sh / 2)));
   fsrRef?.setView(sw, sh, nw, nh, scale);
   if (bloomRef) bloomRef.setSize(sw, sh);
 }
@@ -668,15 +719,28 @@ export function makeComposer(renderer: THREE.WebGLRenderer, scene: THREE.Scene, 
   gtao.updateGtaoMaterial({ radius: 0.42, distanceExponent: 1.8, thickness: 1, scale: 1, samples: 12 });
   gtao.blendIntensity = 0.55;
   lockAoAlpha(gtao);
-  const pass = gtao as GTAOPass & { _visibilityCache: THREE.Object3D[]; _overrideVisibility: () => void };
+  const pass = gtao as GTAOPass & { _visibilityCache: THREE.Object3D[]; _overrideVisibility: () => void; scene: THREE.Scene };
   // Hidden only while the normal/depth buffer is drawn. GTAOPass restores them before the AO is composited.
+  // The skip list is the same meshes every frame (snow points, foliage cards, helpers). Rescan a few times a second, not 60.
+  const aoSkip: THREE.Object3D[] = [];
+  let aoChildren = -1;
+  let aoTick = 0;
   pass._overrideVisibility = function () {
+    const scene = this.scene;
+    const n = scene.children.length;
+    if (n !== aoChildren || aoTick >= 90) {
+      aoTick = 0;
+      aoChildren = n;
+      aoSkip.length = 0;
+      scene.traverse((object) => { if (skipAo(object)) aoSkip.push(object); });
+    } else aoTick++;
     const cache = this._visibilityCache;
-    this.scene.traverse((object) => {
-      if (!object.visible || !skipAo(object)) return;
+    for (let i = 0; i < aoSkip.length; i++) {
+      const object = aoSkip[i];
+      if (!object.visible || !object.parent) continue;
       object.visible = false;
       cache.push(object);
-    });
+    }
   };
   composer.addPass(gtao);
   gtaoPass = gtao;

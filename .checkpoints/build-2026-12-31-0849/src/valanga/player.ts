@@ -2715,12 +2715,20 @@ function sprintStamina(eff: number) {
 	if (eff <= 0.42) return 10;
 	return 20;
 }
+let aimCursorNow = '';
+function aimCursor() {
+	const canvas = G.renderer?.domElement;
+	if (!canvas) return;
+	const next = P.aiming && (G.held === "rifle" || G.held === "bow") ? "none" : "";
+	if (next === aimCursorNow) return;
+	aimCursorNow = next;
+	canvas.style.cursor = next;
+}
 /** procedural weight on top of the clips: lean into acceleration and turns, slump and sway when exhausted */
 function bodyLayer(dt) {
 	const b = P.bones, h = P.heading, s = P.speed, fat = P.fat;
 	if (P.anim?.holdClip === "Chop") {
-		const canvas = G.renderer?.domElement;
-		if (canvas) canvas.style.cursor = P.aiming && (G.held === "rifle" || G.held === "bow") ? "none" : "";
+		aimCursor();
 		return;
 	}
 	const busy = P.anim.busy();
@@ -2762,8 +2770,7 @@ function bodyLayer(dt) {
 		const face = G.held === "bow" && P.aiming ? (P.speed > .2 ? "AimWalk" : "Aim") : "";
 		P.model.rotation.y = face ? bowFaceYaw(face) : 0;
 	}
-	const canvas = G.renderer?.domElement;
-	if (canvas) canvas.style.cursor = P.aiming && (G.held === "rifle" || G.held === "bow") ? "none" : "";
+	aimCursor();
 	// breathing heave when tired and standing
 	if (fat > .2 && s < .5) {
 		_ax.set(Math.cos(h), 0, -Math.sin(h));

@@ -6,6 +6,7 @@ import { level, PresetKey } from './leveldata';
 import { gameDelta } from './time';
 import { updateFoliageWind } from './foliagewind';
 import { blizzardLocksWeather } from './blizzard';
+import { sunShadowDue, sunShadowHoldAfter } from './shadowbudget';
 
 // height-aware fog for every built-in material
 export function patchFog() {
@@ -64,12 +65,16 @@ let dark = 0; // how deep the sun's shadows are right now (0 = soft overcast lig
 export function makeLights(scene: THREE.Scene) {
   const sun = new THREE.DirectionalLight(0xffffff, 3);
   sun.castShadow = true;
-  const sm = Math.min(4096, G.renderer.capabilities.maxTextureSize); // HD shadows: 4096 px over 56 m is about 1.4 cm per texel
+  // 1536 over 56 m is about 3.6 cm per texel. A small step down from 2048: the camera is too far for the extra texels.
+  // The same map is the moon's when the moon is the key light.
+  const sm = Math.min(1536, G.renderer.capabilities.maxTextureSize);
   sun.shadow.mapSize.set(sm, sm);
   const c = sun.shadow.camera;
   c.left = -SH_R; c.right = SH_R; c.top = SH_R; c.bottom = -SH_R; c.near = 1; c.far = LD * 2 + 20;
   sun.shadow.bias = -0.0001; sun.shadow.normalBias = 0.025;
   sun.shadow.radius = 1.6;
+  sun.shadow.autoUpdate = false;
+  sun.shadow.needsUpdate = true;
   scene.add(sun); scene.add(sun.target);
   const hemi = new THREE.HemisphereLight(0xbcd0ea, 0x8a96a8, 1);
   scene.add(hemi);
@@ -92,6 +97,9 @@ let skyBake: ((top: THREE.Color, hor: THREE.Color) => void) | null = null;
 /** the PMREM sky probe is rebuilt from these two colours as the day turns */
 export function bindSkyBake(fn: (top: THREE.Color, hor: THREE.Color) => void) { skyBake = fn; }
 const STORM_NIGHT = new THREE.Color(0x3c4a5e), FOG_STORM = new THREE.Color(0xdfe6ee);
+const shadowAt = new THREE.Vector3(1e9, 1e9, 1e9);
+const shadowDir = new THREE.Vector3();
+let shadowHold = 0;
 export function updateEnv(dt: number, center: THREE.Vector3) {
   // one shared clock: gameDelta follows HOUR_SECONDS and clock.extra
   G.hour += gameDelta(dt) / 3600;
@@ -153,6 +161,17 @@ export function updateEnv(dt: number, center: THREE.Vector3) {
   const a1 = tg.dot(rgt), b1 = tg.dot(upl);
   tg.addScaledVector(rgt, Math.round(a1 / ts) * ts - a1).addScaledVector(upl, Math.round(b1 / ts) * ts - b1);
   env.sun.position.copy(tg).addScaledVector(env.sunDir, LD);
+  // 25 Hz standing, walking or running. The texel snap keeps the map from crawling between redraws.
+  shadowHold += dt;
+  const moved2 = tg.distanceToSquared(shadowAt);
+  const turned = env.sunDir.distanceToSquared(shadowDir) > 1e-5;
+  if (sunShadowDue(moved2, turned, shadowHold, dt)) {
+    shadowAt.copy(tg);
+    shadowDir.copy(env.sunDir);
+    env.sun.shadow.needsUpdate = true;
+    if (G.renderer) G.renderer.shadowMap.needsUpdate = true;
+    shadowHold = sunShadowHoldAfter(shadowHold, moved2);
+  }
   const maz = THREE.MathUtils.degToRad(L.moonAz), mel = THREE.MathUtils.degToRad(L.moonEl);
   env.moonDir.set(Math.cos(mel) * Math.sin(maz), Math.sin(mel), Math.cos(mel) * Math.cos(maz)).normalize();
   env.moonCol.copy(L.moonCol).multiplyScalar(Math.max(0, L.moonI) * 2.4);

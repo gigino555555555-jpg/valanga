@@ -319,17 +319,21 @@ function pondNear(x: number, z: number) {
 
 let mirror: THREE.PerspectiveCamera | null = null;
 let rt: THREE.WebGLRenderTarget | null = null;
+const _up = new THREE.Vector3(0, 1, 0);
 const _look = new THREE.Vector3();
 const _plane = new THREE.Plane();
 const _clip = new THREE.Vector4();
 const _q = new THREE.Vector4();
 
+let reflTick = 0;
 /** mirror the world across the nearest pond, once a frame. Skipped when no water is close. */
 export function renderReflection(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, focus: THREE.Vector3) {
   const pr = renderer.getPixelRatio();
   uRes.value.set(renderer.domElement.width / pr, renderer.domElement.height / pr);
   const y = G.quality === 0 ? null : pondNear(focus.x, focus.z);
   if (y == null || !group) { reflOn.value = 0; return; }
+  // the pond is far from the camera: reuse the last mirror on odd frames
+  if (rt && (reflTick++ & 1)) { reflOn.value = 1; return; }
   if (!rt) {
     const s = G.quality > 1 ? 640 : 384;
     rt = new THREE.WebGLRenderTarget(s, s, { type: THREE.HalfFloatType, depthBuffer: true });
@@ -348,7 +352,7 @@ export function renderReflection(renderer: THREE.WebGLRenderer, scene: THREE.Sce
   mirror.lookAt(_look);
   mirror.updateMatrixWorld();
   // tilt the near plane onto the water so the underside of the ground is never drawn
-  _plane.set(new THREE.Vector3(0, 1, 0), -y).applyMatrix4(mirror.matrixWorldInverse);
+  _plane.set(_up, -y).applyMatrix4(mirror.matrixWorldInverse);
   _clip.set(_plane.normal.x, _plane.normal.y, _plane.normal.z, _plane.constant);
   const pe = mirror.projectionMatrix.elements;
   _q.set((Math.sign(_clip.x) + pe[8]) / pe[0], (Math.sign(_clip.y) + pe[9]) / pe[5], -1, (1 + pe[10]) / pe[14]);
