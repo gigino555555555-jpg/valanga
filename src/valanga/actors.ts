@@ -1261,6 +1261,7 @@ function holdAimUpper(anim) {
 	up.setEffectiveWeight(0.985 / 0.015);
 }
 function raiderMove(anim, r, s) {
+	releaseAimLegs(anim);
 	dropAimUpper(anim);
 	let name = gaitOf(r, s);
 	if (!anim.acts[name]) {
@@ -1274,6 +1275,84 @@ function raiderMove(anim, r, s) {
 	else driveLegs(anim, name, Math.max(s, 0.32));
 	return name;
 }
+const AIM_LEG_LIM = 78 * Math.PI / 180;
+const _yawAxis = new THREE.Vector3(0, 1, 0);
+const _boneQ = new THREE.Quaternion();
+const _parentQ = new THREE.Quaternion();
+const _invQ = new THREE.Quaternion();
+/** world-yaw on top of the posed bone, same stack the player uses while aiming */
+function rotBoneYaw(b, ang) {
+	if (!b || !b.parent || Math.abs(ang) < 1e-4) return;
+	b.parent.getWorldQuaternion(_parentQ);
+	_boneQ.setFromAxisAngle(_yawAxis, ang);
+	_invQ.copy(_parentQ).invert();
+	b.quaternion.premultiply(_invQ.multiply(_boneQ).multiply(_parentQ));
+}
+function torsoBones(r) {
+	if (r._torso) return r._torso;
+	r._torso = {
+		Spine: findBone(r.obj, 'Spine'),
+		Chest: findBone(r.obj, 'Chest'),
+		UpperChest: findBone(r.obj, 'UpperChest'),
+	};
+	return r._torso;
+}
+function syncAimClock(anim, name, act) {
+	const dur = act.getClip().duration || 1;
+	const cyc = anim.syncCyc[name] ?? 1;
+	const off = anim.syncOff[name] ?? 0;
+	let u = act.time / dur;
+	u -= Math.floor(u);
+	anim.acc = u * cyc - off;
+	while (anim.acc < 0) anim.acc += 12;
+}
+/** hand the feet back to the shared clock on the frame they were on, playing forward */
+function releaseAimLegs(anim) {
+	for (const n of ['NativeWalk', 'NativeRun', 'Walk']) {
+		const a = anim.acts[n];
+		if (!a || !a.aimDrive) continue;
+		syncAimClock(anim, n, a);
+		a.aimDrive = false;
+		a.clampWhenFinished = false;
+		if (a.timeScale < 0) a.timeScale = -a.timeScale;
+	}
+}
+/** NativeWalk under 3 m/s (stride 1.35), NativeRun above it (stride 3.2). Sign follows the step. */
+function driveAimLegs(anim, name, speed, back) {
+	const stride = name === 'NativeRun' ? 3.2 : 1.35;
+	const mag = Math.max(speed, 0.05) / stride;
+	for (const n of ['NativeWalk', 'NativeRun', 'Walk']) {
+		const a = anim.acts[n];
+		if (!a) continue;
+		if (n !== name) {
+			if (a.aimDrive) {
+				syncAimClock(anim, n, a);
+				a.aimDrive = false;
+				if (a.timeScale < 0) a.timeScale = -a.timeScale;
+			}
+			continue;
+		}
+		a.aimDrive = true;
+		a.clampWhenFinished = false;
+		a.setLoop(THREE.LoopRepeat, Infinity);
+		a.paused = false;
+		a.enabled = true;
+		a.timeScale = back ? -mag : mag;
+	}
+	anim.phaseRate = 0;
+}
+/** after the saved pose: shoulders, rifle and laser stay on the player while the legs face the step */
+function aimTorso(r, dt, on) {
+	const want = on ? angleDiff(r.obj.rotation.y, r.aimYaw ?? r.face) : 0;
+	const k = 1 - Math.exp(-dt * (on ? 12 : 8));
+	r.torsoYaw = (r.torsoYaw || 0) + (want - (r.torsoYaw || 0)) * k;
+	if (!on && Math.abs(r.torsoYaw) < 0.004) { r.torsoYaw = 0; return; }
+	if (Math.abs(r.torsoYaw) < 1e-4) return;
+	const b = torsoBones(r);
+	rotBoneYaw(b.Spine, r.torsoYaw * 0.35);
+	rotBoneYaw(b.Chest, r.torsoYaw * 0.35);
+	rotBoneYaw(b.UpperChest, r.torsoYaw * 0.30);
+}
 /** Aim stays held on the torso. Legs are the native walk under 3 m/s and the native run above it. */
 function raiderAim(anim, r, s, shootUpper) {
 	const aim = anim.acts.Aim;
@@ -1282,29 +1361,32 @@ function raiderAim(anim, r, s, shootUpper) {
 	aim.paused = true;
 	aim.timeScale = 0;
 	let moving = r.aimMove === true;
-	if (s >= 0.55) moving = true;
-	else if (s < 0.26) moving = false;
+	if (s >= 0.08) moving = true;
+	else moving = false;
 	r.aimMove = moving;
 	if (!moving) {
+		releaseAimLegs(anim);
 		dropAimUpper(anim);
 		r.aimRun = false;
+		r.aimBack = false;
 		anim.blend({ Aim: 1 }, 0.28);
 		anim.phaseRate = 0;
 		return 'Aim';
 	}
 	let run = r.aimRun === true;
-	if (s >= 3.25) run = true;
-	else if (s < 2.4) run = false;
+	if (s >= 3) run = true;
+	else if (s < 2.85) run = false;
 	r.aimRun = run;
 	const legs = run && anim.acts.NativeRun ? 'NativeRun' : anim.acts.NativeWalk ? 'NativeWalk' : anim.acts.Walk ? 'Walk' : '';
 	if (!legs) {
+		releaseAimLegs(anim);
 		dropAimUpper(anim);
 		anim.blend({ Aim: 1 }, 0.28);
 		anim.phaseRate = 0;
 		return 'Aim';
 	}
-	anim.blend({ [legs]: 1 }, 0.28);
-	driveLegs(anim, legs, s);
+	anim.blend({ [legs]: 1 }, 0.16);
+	driveAimLegs(anim, legs, s, r.aimBack === true);
 	if (shootUpper) dropAimUpper(anim);
 	else holdAimUpper(anim);
 	return 'Aim';
@@ -2164,13 +2246,30 @@ export function updateRaiders(dt, player) {
 		if (r.routeLook != null && !sees && (r.alert ?? 0) < 1) r.face = yawStep(prevFace, r.routeLook, dt, 0.62);
 		else if (r.routeHold && !sees && (r.alert ?? 0) < 1) r.face = prevFace;
 		else if (r.scanYaw != null && !sees) r.face = yawStep(prevFace, r.scanYaw, dt, 2.4);
-		else if (aiming && r.aimAt) r.face = yawStep(prevFace, Math.atan2(r.aimAt.x - r.pos.x, r.aimAt.z - r.pos.z), dt, 8);
+		else if (gun && (r.alert ?? 0) >= 2 && (aiming || (r.shotPose ?? 0) > 0) && r.aimAt) {
+			const aimYaw = Math.atan2(r.aimAt.x - r.pos.x, r.aimAt.z - r.pos.z);
+			r.aimYaw = aimYaw;
+			const step = dt > 1e-4 ? movedR / dt : 0;
+			if (step >= 0.08 && movedR > 1e-4) {
+				const mx = (r.pos.x - ox) / movedR, mz = (r.pos.z - oz) / movedR;
+				const ax = Math.sin(aimYaw), az = Math.cos(aimYaw);
+				const forwardDot = mx * ax + mz * az;
+				r.aimBack = forwardDot < -0.15;
+				const want = r.aimBack ? Math.atan2(-mx, -mz) : Math.atan2(mx, mz);
+				const off = THREE.MathUtils.clamp(angleDiff(aimYaw, want), -AIM_LEG_LIM, AIM_LEG_LIM);
+				r.face += angleDiff(r.face, aimYaw + off) * (1 - Math.exp(-dt * 8));
+			} else {
+				r.aimBack = false;
+				r.face += angleDiff(r.face, aimYaw) * (1 - Math.exp(-dt * 8));
+			}
+		}
 		else if (movedR > 0.07) r.face = yawStep(prevFace, Math.atan2(r.pos.x - ox, r.pos.z - oz), dt, 8);
 		else if (r.cruise > 0.4 && movedR < 0.02) r.face = prevFace;
 		else if (want < 0.15) r.face = yawStep(prevFace, desired, dt, 1.6);
 		else r.face = yawStep(prevFace, desired, dt, 4);
-		r.heading = r.face;
-		r.headYaw = r.face;
+		const aimLook = gun && (r.alert ?? 0) >= 2 && (aiming || (r.shotPose ?? 0) > 0) && r.aimYaw != null;
+		r.heading = aimLook ? r.aimYaw : r.face;
+		r.headYaw = r.heading;
 		const yawVel = angleDiff(prevFace, r.face) / Math.max(dt, 0.001);
 		const bankTo = aiming ? 0 : Math.max(-0.09, Math.min(0.09, -yawVel * 0.008));
 		r.bank += (bankTo - (r.bank || 0)) * Math.min(1, dt * 4);
@@ -2192,7 +2291,8 @@ export function updateRaiders(dt, player) {
 		} else if (healing) {
 			pose = raiderMove(r.anim, r, 0);
 		} else if (aiming || shooting) {
-			if (r.anim.acts.Aim) pose = raiderAim(r.anim, r, r.animSpd, shooting);
+			const legSpd = gun && (r.alert ?? 0) >= 2 ? movedSpd : r.animSpd;
+			if (r.anim.acts.Aim) pose = raiderAim(r.anim, r, legSpd, shooting);
 			else pose = raiderMove(r.anim, r, r.animSpd);
 			if (shooting) pose = "Shoot";
 			else if (r.aimMove || (r.animSpd ?? 0) >= 0.35) pose = "AimWalk";
@@ -2209,6 +2309,8 @@ export function updateRaiders(dt, player) {
 			const liveClip = pose === "Attack" || (pose === "Axe" && !upperAxe);
 			applyFit(r.obj, r.weaponObj, "enemy", r.weapon, upperAxe ? "Axe" : pose, dt, liveClip, savedShot, upperAxe);
 		}
+		const omni = gun && (r.alert ?? 0) >= 2 && (aiming || shooting) && movedSpd >= 0.08;
+		if (r.weapon === "rifle" || Math.abs(r.torsoYaw || 0) > 1e-4) aimTorso(r, dt, omni);
 		if (storm && offCamera(r) && dist > 14) {
 			r.stormHide = true;
 			r.obj.visible = false;
