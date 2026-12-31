@@ -15,7 +15,7 @@ import { spots } from './world';
 import { stamp, tossClumps } from './snowlayer';
 import { buildWolf, armWolf, stepWolf, directPack, noteWolfDeath, noteWolfHit, dropWolf } from './wolf';
 import { faunaSuspended } from './blizzard';
-import { bestCover, advanceCover, atSpot, peekSide, losClear, clipShot, bulletImpact, shotTracer, pushOffTrunks } from './cover';
+import { bestCover, advanceCover, atSpot, peekSide, visionClear, clipShot, bulletImpact, shotTracer, pushOffTrunks } from './cover';
 const R = mulberry32(31);
 export const ACFG: Record<string, any> = {
 	rabbit: {
@@ -1017,17 +1017,28 @@ function nearestOpen(x, z) {
 	}
 	return { x, z };
 }
-/** player rifle only. One invisible mark, replaced every shot, gone 50 real seconds after the last. */
+/** player rifle only. One invisible mark, replaced every shot, gone 50 real seconds after the last.
+ *  The raider closest to the player walks onto it. The others stop short, each on his own patch of ground. */
 export function markGunshot(x, z) {
 	const spot = nearestOpen(x, z);
 	gunWp = { x: spot.x, z: spot.z, life: 50 };
-	let turned = false;
+	const hearers = [];
 	for (const rd of raiders) {
 		if (rd.dead || (rd.alert ?? 0) >= 2) continue;
 		if (Math.hypot(rd.pos.x - x, rd.pos.z - z) >= 70) {
 			if (rd.onShot) calmShot(rd);
 			continue;
 		}
+		hearers.push(rd);
+	}
+	if (!hearers.length) return;
+	hearers.sort((a, b) => Math.hypot(a.pos.x - x, a.pos.z - z) - Math.hypot(b.pos.x - x, b.pos.z - z));
+	const taken = [];
+	let turned = false;
+	for (let i = 0; i < hearers.length; i++) {
+		const rd = hearers[i];
+		const post = i === 0 ? { x: spot.x, z: spot.z } : hangBack(rd, spot, i, taken);
+		taken.push(post);
 		if ((rd.alert ?? 0) < 1) turned = true;
 		if (rd.fromX == null) { rd.fromX = rd.pos.x; rd.fromZ = rd.pos.z; }
 		rd.back = false;
@@ -1037,8 +1048,8 @@ export function markGunshot(x, z) {
 		rd.hunt = true;
 		rd.onShot = true;
 		rd.susT = 40;
-		rd.searchX = spot.x;
-		rd.searchZ = spot.z;
+		rd.searchX = post.x;
+		rd.searchZ = post.z;
 		rd.sweepX = null;
 		rd.sweeping = false;
 		rd.sweepLook = false;
@@ -1048,6 +1059,38 @@ export function markGunshot(x, z) {
 		rd.cruise = Math.max(rd.cruise || 0, SPD_WALK);
 		rd.holdAim = false;
 		rd.state = "search";
+	}
+	if (turned) sfx.alertYellow();
+}
+/** short of the shot, off to one side, never on a spot another raider already has */
+function hangBack(rd, spot, i, taken) {
+	const dx = spot.x - rd.pos.x, dz = spot.z - rd.pos.z;
+	const len = Math.hypot(dx, dz) || 1;
+	const ux = dx / len, uz = dz / len;
+	const tx = -uz, tz = ux;
+	for (let n = 0; n < 8; n++) {
+		const row = Math.floor((i - 1) / 2) + n;
+		const side = (i % 2 === 0 ? 1 : -1) * (2.2 + row * 0.4);
+		const back = 3.6 + row * 1.8;
+		const open = nearestOpen(spot.x - ux * back + tx * side, spot.z - uz * back + tz * side);
+		let clear = true;
+		for (const p of taken) if (Math.hypot(p.x - open.x, p.z - open.z) < 2) { clear = false; break; }
+		if (clear) return open;
+	}
+	return nearestOpen(rd.pos.x, rd.pos.z);
+}
+/** yellow only. Neighbours look up, but they do not walk to the spot the spotter saw. */
+function warnNearby(src, rad) {
+	let turned = false;
+	for (const rd of raiders) {
+		if (rd === src || rd.dead) continue;
+		if (Math.hypot(rd.pos.x - src.pos.x, rd.pos.z - src.pos.z) >= rad) continue;
+		if ((rd.alert ?? 0) >= 1) continue;
+		rd.hostile = true;
+		rd.alert = 1;
+		rd.susT = Math.max(rd.susT ?? 0, 16);
+		rd.back = false;
+		turned = true;
 	}
 	if (turned) sfx.alertYellow();
 }
@@ -1391,10 +1434,13 @@ function raiderAim(anim, r, s, shootUpper) {
 	else holdAimUpper(anim);
 	return 'Aim';
 }
+/** rifle cone: 60° wide and 20 m long. Axe stays 88° and 12 m. The minimap reads the same numbers. */
+export function visionCone(weapon: string) {
+	if (weapon === 'rifle') return { reach: 20, half: 30 * Math.PI / 180 };
+	return { reach: 12, half: 44 * Math.PI / 180 };
+}
 function seenCone(r, player, los) {
-	const rifle = r.weapon === 'rifle';
-	const reach = rifle ? 21 : 12;
-	const half = (rifle ? 96 : 88) * Math.PI / 360;
+	const { reach, half } = visionCone(r.weapon === 'rifle' ? 'rifle' : 'axe');
 	const dx = player.pos.x - r.pos.x, dz = player.pos.z - r.pos.z;
 	const dist = Math.hypot(dx, dz);
 	if (dist > reach || dist < 0.05) return dist < 1.8 && los;
@@ -1423,6 +1469,7 @@ function beginSearch(r) {
 	r.holdAim = false;
 	r.aim = 0;
 	r.state = "search";
+	warnNearby(r, 30);
 }
 function copyRoute(raw) {
 	if (!raw || !Array.isArray(raw.stops) || raw.stops.length < 2) return null;
@@ -1757,7 +1804,7 @@ export function updateRaiders(dt, player) {
 		const gun = r.weapon === "rifle" && r.ammo > 0;
 		const melee = r.weapon === "axe" || r.weapon === "none" || r.weapon === "club" || (r.weapon === "rifle" && r.ammo <= 0);
 		const eye = r.pos.y + 1.55, ply = player.pos.y + 1.15;
-		const los = dist < 1.8 || losClear(r.pos.x, eye, r.pos.z, player.pos.x, ply, player.pos.z);
+		const los = visionClear(r.pos.x, eye, r.pos.z, player.pos.x, ply, player.pos.z);
 		const cone = seenCone(r, player, los);
 		const carSafe = player.inCar && !gun;
 		const storm = faunaSuspended();
@@ -1767,7 +1814,9 @@ export function updateRaiders(dt, player) {
 		// a rifle opens only when it is on screen and its cone is already on the player
 		const rifleLive = gun && inCam && cone && los;
 		const axeLive = !gun && los && (cone || (r.alert === 2 && dist < 14));
+		const saw = cone && los && r.hostile !== false && !carSafe && !storm;
 		if (r.hostile !== false && (rifleLive || axeLive) && !carSafe && !storm) {
+			if ((r.alert ?? 0) < 1) warnNearby(r, 30);
 			if ((r.alert ?? 0) < 2 && (r.yellAt ?? 0) <= G.t) {
 				sfx.spotted();
 				r.yellAt = G.t + 5;
@@ -1784,6 +1833,23 @@ export function updateRaiders(dt, player) {
 			r.lose = 1.15;
 			r.state = "chase";
 			r.timer = 12;
+		} else if (saw && (r.alert ?? 0) < 2) {
+			if ((r.alert ?? 0) < 1) warnNearby(r, 30);
+			r.seenX = player.pos.x;
+			r.seenZ = player.pos.z;
+			const far = r.searchX == null || Math.hypot(player.pos.x - r.searchX, player.pos.z - r.searchZ) > 2.5;
+			if (far && !r.onShot) {
+				const open = nearestOpen(player.pos.x, player.pos.z);
+				r.searchX = open.x;
+				r.searchZ = open.z;
+			}
+			if (r.fromX == null) { r.fromX = r.pos.x; r.fromZ = r.pos.z; }
+			r.back = false;
+			r.lookT = null;
+			r.alert = 1;
+			r.susT = Math.max(r.susT ?? 0, 40);
+			r.hunt = false;
+			r.state = "search";
 		} else if (r.alert === 2 && !storm) {
 			r.lose = (r.lose ?? 0.4) - dt;
 			if (r.lose <= 0) beginSearch(r);
