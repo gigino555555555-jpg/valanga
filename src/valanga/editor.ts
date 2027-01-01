@@ -2075,6 +2075,17 @@ let studioArrow: THREE.ArrowHelper | null = null;
 let studioTarget: THREE.Mesh | null = null;
 let studioFill = false;
 let copiedStudio: Record<string, [number, number, number, number]> | null = null;
+let studioHipsRest: THREE.Vector3 | null = null;
+let studioHeld: { frozen: boolean } | null = null;
+function setStudioFreeze(on: boolean) {
+  if (studioHeld) studioHeld.frozen = false;
+  studioHeld = null;
+  if (!on) return;
+  const anim = studioHost().anim as { frozen: boolean } | null;
+  if (!anim) return;
+  anim.frozen = true;
+  studioHeld = anim;
+}
 const studioRay = new THREE.Raycaster();
 const studioNdc = new THREE.Vector2();
 const _stE = new THREE.Euler();
@@ -2087,7 +2098,24 @@ function studioHost() {
   return { obj: model, model, anim: P.anim };
 }
 function studioModel() { return studioHost().model as THREE.Object3D | null; }
-function legBone(name: string) { return /Leg|Foot|Hips/.test(name); }
+function studioHips() {
+  const model = studioModel();
+  return model ? findBone(model, 'Hips') : undefined;
+}
+function rememberStudioStand(model: THREE.Object3D) {
+  const hips = findBone(model, 'Hips');
+  if (!hips) return;
+  if (!studioHipsRest) studioHipsRest = new THREE.Vector3();
+  studioHipsRest.copy(hips.position);
+  studioPlants = capturePlants(model);
+}
+function settleStudioFeet(model: THREE.Object3D) {
+  const hips = findBone(model, 'Hips');
+  if (hips && studioHipsRest) hips.position.copy(studioHipsRest);
+  if (!studioIk || studioDraft.bodyMask !== 'full') return;
+  if (!studioPlants.length) studioPlants = capturePlants(model);
+  solveFootIk(model, studioPlants);
+}
 function studioKey(): CustomFrame {
   if (studioDraft.category === 'pose') return studioDraft.frames[0];
   let hit = studioDraft.frames.find((f) => Math.abs(f.time - studioTime) < 0.03);
@@ -2112,10 +2140,7 @@ function applyStudioAuthoring() {
     if (!b || !q) continue;
     b.quaternion.set(q[0], q[1], q[2], q[3]).normalize();
   }
-  if (studioIk && studioDraft.bodyMask === 'full' && !legBone(studioBone)) {
-    if (!studioPlants.length) studioPlants = capturePlants(model);
-    solveFootIk(model, studioPlants);
-  }
+  settleStudioFeet(model);
   model.updateWorldMatrix(true, true);
 }
 function commitStudioBone() {
@@ -2222,9 +2247,11 @@ function showStudioBody() {
     clearEnemy();
     model.visible = true;
   }
+  setStudioFreeze(false);
   host.anim?.play?.('Idle');
   host.anim?.update?.(0.016);
-  studioPlants = capturePlants(model);
+  rememberStudioStand(model);
+  setStudioFreeze(true);
   if (!studioMarkers.length) {
     const geo = new THREE.SphereGeometry(0.045, 8, 6);
     for (const n of STUDIO_BONES) {
@@ -2300,8 +2327,14 @@ function tickStudio(dt: number) {
   const model = host.model as THREE.Object3D | null;
   if (!model) return;
   const run = customRun(host);
-  if (run) host.anim?.update?.(dt);
-  else if (!tc.dragging) applyStudioAuthoring();
+  if (run) {
+    setStudioFreeze(false);
+    host.anim?.update?.(dt);
+  } else {
+    setStudioFreeze(true);
+    if (!tc.dragging) applyStudioAuthoring();
+    else settleStudioFeet(model);
+  }
   model.updateWorldMatrix(true, true);
   for (const m of studioMarkers) {
     const b = findBone(model, String(m.userData.bone));
@@ -2333,6 +2366,9 @@ function enterStudio() {
 }
 function leaveStudio() {
   stopCustomLibrary(studioHost(), 0);
+  const hips = studioHips();
+  if (hips && studioHipsRest) hips.position.copy(studioHipsRest);
+  setStudioFreeze(false);
   for (const m of studioMarkers) m.visible = false;
   if (studioArrow) studioArrow.visible = false;
   if (studioTarget) studioTarget.visible = false;
@@ -2451,7 +2487,13 @@ function bindStudio() {
     studioIk = q<HTMLInputElement>('#dz-st-ik').checked;
     studioDraft.footIk = studioIk;
     const model = studioModel();
-    if (model && studioIk) studioPlants = capturePlants(model);
+    if (!model) return;
+    if (!studioIk) {
+      const hips = studioHips();
+      if (hips && studioHipsRest) hips.position.copy(studioHipsRest);
+      return;
+    }
+    settleStudioFeet(model);
   };
   const tune = () => { readDraft(); if (studioTarget) studioTarget.visible = studioDraft.facingMode !== 'keep'; };
   q<HTMLSelectElement>('#dz-st-face').onchange = tune;
@@ -3413,7 +3455,7 @@ function buildUI() {
         <label class="dz-row"><span>Nome (ID)</span><input type="text" id="dz-st-name" maxlength="48" placeholder="es. scaldare_mani"></label>
         <label class="dz-row"><span>In libreria</span><select id="dz-st-list"></select></label>
         <div class="dz-btns"><button type="button" id="dz-st-save" class="main">Salva / Aggiorna</button><button type="button" id="dz-st-load">Carica</button><button type="button" id="dz-st-dup">Duplica</button><button type="button" id="dz-st-del">Elimina</button><button type="button" id="dz-st-new">Nuova / Reset</button></div>
-        <div class="dz-help">Pallini sul modello, o un bottone. Il gizmo ruota l'osso. I gradi sono fini.</div>
+        <div class="dz-help">Pallini sul modello, o un bottone. Il gizmo ruota l'osso, anche bacino, busto, petto, collo e testa. I gradi sono fini.</div>
         <div class="dz-btns" id="dz-st-bones"></div>
         <label class="dz-row"><span>Rotazione X</span><input type="range" id="dz-st-xr" min="-180" max="180" step="0.5" value="0"><input type="number" id="dz-st-x" step="0.5" value="0"></label>
         <label class="dz-row"><span>Rotazione Y</span><input type="range" id="dz-st-yr" min="-180" max="180" step="0.5" value="0"><input type="number" id="dz-st-y" step="0.5" value="0"></label>
@@ -3421,6 +3463,7 @@ function buildUI() {
         <div class="dz-btns"><button type="button" id="dz-st-mirror">Specchia Dx ↔ Sx</button><button type="button" id="dz-st-reset">Reset osso</button></div>
         <label class="dz-row"><span>Anteprima arma</span><select id="dz-st-weapon"><option value="none">Nessuna</option><option value="axe">Ascia</option><option value="rifle">Fucile</option><option value="bow">Arco</option></select></label>
         <label class="dz-row"><span>Blocca piedi a terra</span><input type="checkbox" id="dz-st-ik" checked></label>
+        <div class="dz-help">Con la spunta i piedi restano a terra e le gambe restano come le pieghi. Più pieghi le ginocchia, più il corpo scende. Se una gamba resta tesa, il player non scende.</div>
         <label class="dz-row"><span>Orientamento</span><select id="dz-st-face"><option value="keep">Mantieni direzione attuale</option><option value="faceTarget">Rivolto verso oggetto</option><option value="backToTarget">Spalle all'oggetto</option></select></label>
         <label class="dz-row"><span>Offset angolo</span><input type="range" id="dz-st-yawr" min="-180" max="180" step="1" value="0"><input type="number" id="dz-st-yaw" step="1" value="0"></label>
         <div class="dz-help">Freccia gialla: fronte del personaggio. Pallino rosso: bersaglio dell'anteprima, 3 m davanti. In gioco il bersaglio è quello che passi a playCustomLibrary.</div>
