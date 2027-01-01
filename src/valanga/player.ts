@@ -1889,7 +1889,7 @@ function shoot(target) {
 	}
 	markGunshot(P.pos.x, P.pos.z);
 }
-const bolts: { obj: THREE.Object3D; v: THREE.Vector3; life: number; stuck: boolean }[] = [];
+const bolts: { obj: THREE.Object3D; v: THREE.Vector3; life: number; stuck: boolean; from: THREE.Vector3; goal: THREE.Vector3; flight: number; age: number; arc: number }[] = [];
 const _boltX = new THREE.Vector3();
 const _boltY = new THREE.Vector3();
 const _boltZ = new THREE.Vector3();
@@ -1943,18 +1943,24 @@ function looseArrow(target) {
 	kickShot(false);
 	P.noise = Math.max(P.noise, 3.5);
 	const tx = target ? target.pos.x : P.aim.x;
-	const ty = target ? (target.pos.y || P.pos.y) + 1.15 : P.pos.y + 1.1;
+	const ty = target ? (target.pos.y || P.pos.y) + 1.15 : P.aim.y;
 	const tz = target ? target.pos.z : P.aim.z;
-	const dir = new THREE.Vector3(tx - from.x, ty - from.y, tz - from.z);
+	const dx = tx - from.x, dy = ty - from.y, dz = tz - from.z;
+	const flat = Math.hypot(dx, dz);
+	const reach = Math.min(flat, 64);
+	const k = flat > 0.2 ? reach / flat : 1;
+	const goal = new THREE.Vector3(from.x + dx * k, from.y + dy * k, from.z + dz * k);
+	const flight = Math.max(0.16, reach / 42);
+	const arc = Math.min(1.15, reach * 0.032);
+	const dir = new THREE.Vector3(goal.x - from.x, goal.y - from.y + arc, goal.z - from.z);
 	if (dir.lengthSq() < 0.04) dir.set(Math.sin(P.heading), 0.02, Math.cos(P.heading));
-	dir.normalize().multiplyScalar(34);
 	const obj = new THREE.Group();
 	const mesh = makeArrowMesh();
 	if (mesh) obj.add(mesh);
 	obj.position.copy(from);
 	aimBolt(obj, dir);
 	G.scene.add(obj);
-	bolts.push({ obj, v: dir, life: 2.6, stuck: false });
+	bolts.push({ obj, v: dir, life: flight + 1.4, stuck: false, from, goal, flight, age: 0, arc });
 	for (const a of animals) if (!a.dead && a.pos.distanceTo(P.pos) < 28) {
 		if (a.type === "rabbit" || a.type === "deer") { a.state = "flee"; a.timer = 3; }
 	}
@@ -1973,9 +1979,12 @@ function stepBolts(dt) {
 			if (b.life <= 0) { G.scene.remove(b.obj); bolts.splice(i, 1); }
 			continue;
 		}
-		b.v.y -= 11 * dt;
+		b.age += dt;
+		const u = Math.min(1, b.age / b.flight);
 		const x0 = b.obj.position.x, y0 = b.obj.position.y, z0 = b.obj.position.z;
-		const x1 = x0 + b.v.x * dt, y1 = y0 + b.v.y * dt, z1 = z0 + b.v.z * dt;
+		const x1 = b.from.x + (b.goal.x - b.from.x) * u;
+		const z1 = b.from.z + (b.goal.z - b.from.z) * u;
+		const y1 = b.from.y + (b.goal.y - b.from.y) * u + Math.sin(u * Math.PI) * b.arc;
 		let hit = null, hy = 1.2, hr = 0.7, hd = 1e9, ht = 1;
 		const test = (o, y, rad) => {
 			if (!o || o.dead) return;
@@ -2000,16 +2009,20 @@ function stepBolts(dt) {
 		if (hit) {
 			const high = y1 > (hit.pos.y || P.pos.y) + 1.35;
 			landShot(hit, false, high);
-			G.scene.remove(b.obj);
-			bolts.splice(i, 1);
+			stickBolt(b, x0 + (x1 - x0) * ht, y0 + (y1 - y0) * ht, z0 + (z1 - z0) * ht);
 			continue;
 		}
 		const gy = heightAt(x1, z1);
-		if (y1 < gy + 0.08 || b.life <= 0) {
+		if (y1 < gy + 0.08) {
 			stickBolt(b, x1, Math.max(y1, gy + 0.05), z1);
 			continue;
 		}
+		if (u >= 1) {
+			stickBolt(b, b.goal.x, b.goal.y, b.goal.z);
+			continue;
+		}
 		b.obj.position.set(x1, y1, z1);
+		b.v.set(x1 - x0, y1 - y0, z1 - z0);
 		aimBolt(b.obj, b.v);
 	}
 }
