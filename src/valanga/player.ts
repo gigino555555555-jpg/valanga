@@ -88,6 +88,7 @@ export const P: any = {
 	stumble: 0,
 	lastPhase: 0,
 	forceBase: null,
+	craftPose: false,
 	turnV: 0,
 	inX: 0,
 	inY: 0,
@@ -2791,6 +2792,11 @@ function aimCursor() {
 /** procedural weight on top of the clips: lean into acceleration and turns, slump and sway when exhausted */
 function bodyLayer(dt) {
 	const b = P.bones, h = P.heading, s = P.speed, fat = P.fat;
+	if (P.craftPose) {
+		if (P.model) P.model.rotation.y = 0;
+		aimCursor();
+		return;
+	}
 	if (P.anim?.holdClip === "Chop") {
 		aimCursor();
 		return;
