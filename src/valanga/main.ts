@@ -42,7 +42,7 @@ import { createPlayer, updatePlayer, P, hurt, wound, setCarTrunk, tesana, giveIt
 import { initBlood, updateBlood } from './blood';
 import { initEnts, updateEnts, alignAnimalSpawns } from './spawns';
 import { preloadAssetCache } from './bootcache';
-import { buildHUD, updateHUD, uiKeys, setLoading, showMainMenu, showDeath, waitLoadingScreen } from './ui';
+import { buildHUD, updateHUD, uiKeys, setLoading, showMainMenu, showDeath, waitLoadingScreen, paintBowCharge } from './ui';
 import { updateBars } from './bars';
 import { updateCook } from './cook';
 import { initInput, inp, escOwner } from './input';
@@ -545,6 +545,7 @@ async function boot() {
     sfx.setAmb(W.wind, !!G.insideB || P.inCar, fireNear, P.inCar && car.running ? 1 : 0, Math.abs(car.speed), playing ? blizzardBed() : 0, playing && shelterProtects() && blizzardBed() > 0.02);
     if (!P.inCar) setLights(false, 0, 0);
     if (playing) updateHUD();
+    paintBowCharge();
     updateMinimap(P.inCar ? car.pos.x : P.pos.x, P.inCar ? car.pos.z : P.pos.z, P.inCar ? car.heading : P.heading, playing);
     composer.render(rdt);
   };

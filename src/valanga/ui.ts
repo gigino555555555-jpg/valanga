@@ -80,8 +80,9 @@ function paintAim() {
     ret.hidden = !show;
     if (show) {
       const cold = G.stats.warmth < 35;
-      const jx = cold ? Math.sin(G.t * 17) * 2.4 : 0;
-      const jy = cold ? Math.cos(G.t * 23) * 2.1 : 0;
+      const fatigue = G.held === 'bow' ? (G.bowShake || 0) : 0;
+      const jx = (cold ? Math.sin(G.t * 17) * 2.4 : 0) + Math.sin(G.t * 31) * fatigue;
+      const jy = (cold ? Math.cos(G.t * 23) * 2.1 : 0) + Math.cos(G.t * 27) * fatigue;
       ret.style.left = `${inp.mouse.x + jx}px`;
       ret.style.top = `${inp.mouse.y + jy}px`;
       ret.style.setProperty('--steady', String(G.aim.steadiness || 0));
@@ -108,6 +109,33 @@ function paintAim() {
     vig.style.setProperty('--sev', String(sev));
   }
   sfx.setWound(editing || G.mode !== 'play' ? 0 : sev);
+}
+const _bowPt = new THREE.Vector3();
+/** small red draw bar, stuck just above the player's head */
+export function paintBowCharge() {
+  let el = document.getElementById('bow-charge');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'bow-charge';
+    el.innerHTML = '<i></i>';
+    el.hidden = true;
+    (document.getElementById('ui') ?? document.body).appendChild(el);
+  }
+  const show = G.mode === 'play' && G.held === 'bow' && P.aiming && inp.mouse.right && !G.uiOpen && !document.body.classList.contains('dbg-on');
+  if (!show || !G.camera || !G.renderer || !P.obj) { el.hidden = true; return; }
+  const canvas = G.renderer.domElement;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (w < 8 || h < 8) { el.hidden = true; return; }
+  _bowPt.set(P.obj.position.x, P.obj.position.y + 2.15, P.obj.position.z).project(G.camera);
+  if (_bowPt.z > 1) { el.hidden = true; return; }
+  const x = (_bowPt.x * 0.5 + 0.5) * w;
+  const y = (-_bowPt.y * 0.5 + 0.5) * h;
+  el.hidden = false;
+  el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, -100%)`;
+  const fill = el.firstElementChild as HTMLElement | null;
+  const k = Math.max(0, Math.min(1, G.bowCharge || 0));
+  if (fill) fill.style.width = `${(k * 100).toFixed(1)}%`;
+  el.classList.toggle('full', k >= 0.995);
 }
 let tick = 0;
 export function updateHUD() {

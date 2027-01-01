@@ -217,6 +217,58 @@ export class Sfx {
     return true;
   }
   twang() { this.tone(220, 90, 0.16, 0.22, 'triangle'); this.noise(0.12, 2400, 0.05, 'highpass'); }
+  private bowDrawEl: HTMLAudioElement | null = null;
+  private bowLooseEl: HTMLAudioElement | null = null;
+  private hookBow() {
+    if (this.bowDrawEl || typeof Audio === 'undefined') return;
+    const draw = new Audio(encodeURI('attachments/caricamento arco.mp3'));
+    const loose = new Audio(encodeURI('attachments/scocco freccia.mp3'));
+    draw.preload = 'auto';
+    loose.preload = 'auto';
+    this.bowDrawEl = draw;
+    this.bowLooseEl = loose;
+  }
+  /** string creak from the start. Stopped by stopBowDraw on release or on the loose. */
+  startBowDraw() {
+    this.start();
+    this.hookBow();
+    const a = this.bowDrawEl;
+    if (!a) { this.bowCreak(); return; }
+    try {
+      a.pause();
+      a.currentTime = 0;
+      void a.play().catch(() => this.bowCreak());
+    } catch { this.bowCreak(); }
+  }
+  stopBowDraw() {
+    const a = this.bowDrawEl;
+    if (!a) return;
+    try { a.pause(); a.currentTime = 0; } catch { /* already quiet */ }
+  }
+  /** loose. Volume 0.65..1 and rate 0.92..1.06 follow the draw. */
+  looseBow(charge: number) {
+    this.stopBowDraw();
+    const k = Math.max(0, Math.min(1, (charge - 0.12) / 0.88));
+    const a = this.bowLooseEl;
+    if (a) {
+      try {
+        a.volume = 0.65 + 0.35 * k;
+        a.playbackRate = 0.92 + 0.14 * k;
+        a.currentTime = 0;
+        void a.play().catch(() => this.bowLooseSynth(k));
+        return;
+      } catch { /* fall through */ }
+    }
+    this.bowLooseSynth(k);
+  }
+  private bowCreak() {
+    this.tone(190, 80, 0.28, 0.07, 'triangle');
+    this.noise(0.07, 700, 0.05, 'bandpass');
+  }
+  private bowLooseSynth(k: number) {
+    this.tone(260 - k * 50, 80, 0.11, 0.12 + k * 0.12, 'triangle');
+    this.noise(0.09, 2000 + k * 800, 0.05 + k * 0.04, 'highpass');
+  }
   click() { this.tone(900, 600, 0.05, 0.08, 'square'); }
   pick() { this.tone(600, 900, 0.08, 0.08, 'triangle'); }
   craft() { this.noise(0.25, 1500, 0.15); this.tone(400, 700, 0.15, 0.08, 'triangle', false, 0.1); }

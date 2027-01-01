@@ -27,7 +27,7 @@ import { stampOval, trailAt, surfaceY, focusSnow, tossClumps } from './snowlayer
 import { snowThick } from './terrain';
 import { shackPlacing, updateShackPlace, refreshShackOffer, shackLine, shackUseR, updateShackCutaway, shackHeatKeep } from './shack';
 import { shelterKeepsFire } from './shelter';
-import { bulletImpact, shotTracer } from './cover';
+import { bulletImpact, shotTracer, clipShot } from './cover';
 import { ballisticHit } from './collide';
 import { firePlacing, startFirePlacing, updateFirePlace } from './fireplace';
 import { pushOutOfWalls, deckAt, pushOutOfFills } from './rockwall';
@@ -1417,19 +1417,20 @@ function markHit(head, rifle) {
 	sfx.headshot();
 }
 /** same confirmation for raiders, wolves and every other animal. A short beast still rolls the aim chance: its head is not 1.35 m up. */
-function landShot(target, rifle, high) {
+function landShot(target, rifle, high, scale) {
 	const animal = "type" in target;
 	const head = animal ? Math.random() < (G.aim.chance || 0.08) : !!high && Math.random() < (G.aim.chance || 0.08);
 	const max = animal ? ACFG[target.type].hp : target.maxHp || 90;
+	const power = typeof scale === "number" ? scale : 1;
 	markHit(head, rifle);
 	spillBlood(target, head);
 	if (head) {
-		if (animal) damageAnimal(target, max, P.pos, "head");
-		else damageRaider(target, max, "head", true);
+		if (animal) damageAnimal(target, max * power, P.pos, "head");
+		else damageRaider(target, max * power, "head", true);
 	} else {
 		const k = rifle ? 0.55 : 0.42;
-		if (animal) damageAnimal(target, max * k, P.pos, "body");
-		else damageRaider(target, max * k, "body", true);
+		if (animal) damageAnimal(target, max * k * power, P.pos, "body");
+		else damageRaider(target, max * k * power, "body", true);
 		shove(target, rifle ? 0.45 : 0.28);
 	}
 }
@@ -1889,7 +1890,7 @@ function shoot(target) {
 	}
 	markGunshot(P.pos.x, P.pos.z);
 }
-const bolts: { obj: THREE.Object3D; v: THREE.Vector3; life: number; stuck: boolean; from: THREE.Vector3; goal: THREE.Vector3; flight: number; age: number; arc: number }[] = [];
+const bolts: { obj: THREE.Object3D; v: THREE.Vector3; life: number; stuck: boolean; from: THREE.Vector3; goal: THREE.Vector3; flight: number; age: number; arc: number; power: number }[] = [];
 const _boltX = new THREE.Vector3();
 const _boltY = new THREE.Vector3();
 const _boltZ = new THREE.Vector3();
@@ -1915,8 +1916,42 @@ function aimBolt(obj: THREE.Object3D, v: THREE.Vector3) {
 	obj.matrix.makeBasis(_boltX, _boltY, _boltZ);
 	obj.quaternion.setFromRotationMatrix(obj.matrix);
 }
+let bowDrawing = false;
+/** 0.12 draw is 6 m and 35% damage. A full draw is 26 m, fast and flat, full damage. */
+function bowProfile(charge) {
+	const t = Math.max(0, Math.min(1, (charge - 0.12) / 0.88));
+	return { range: 6 + 20 * t, speed: 16 + 32 * t, arc: 1.65 * (1 - t) + 0.1, power: 0.35 + 0.65 * t };
+}
+function stepBow(dt) {
+	if (G.bowNock > 0) G.bowNock = Math.max(0, G.bowNock - dt);
+	const live = G.held === "bow" && P.aiming && inp.mouse.right && !P.dead && !P.inCar && climbMode() === "ground" && G.inv.count("arrow") > 0 && !G.uiOpen;
+	if (!live || G.bowNock > 0) {
+		if (bowDrawing || G.bowCharge > 0) sfx.stopBowDraw();
+		G.bowCharge = 0;
+		G.bowFull = 0;
+		G.bowShake = 0;
+		bowDrawing = false;
+		return;
+	}
+	if (!bowDrawing) {
+		bowDrawing = true;
+		sfx.startBowDraw();
+	}
+	if (G.bowCharge < 1) {
+		G.bowCharge = Math.min(1, G.bowCharge + dt / 1.45);
+		G.bowFull = 0;
+		G.bowShake = 0;
+		return;
+	}
+	G.bowFull += dt;
+	if (G.bowFull > 3.2) {
+		G.stats.stamina = Math.max(0, G.stats.stamina - 4 * dt);
+		G.bowShake = Math.min(1.8, (G.bowFull - 3.2) * 0.85);
+	}
+}
 function looseArrow(target) {
 	if (rifleCd > 0) return;
+	if (!inp.mouse.right || !P.aiming || G.bowCharge < 0.12) return;
 	const bow = G.inv.find("bow");
 	if (!bow || (bow.dur ?? 100) <= 0) {
 		notify("L'arco è rotto.", "bad");
@@ -1929,6 +1964,8 @@ function looseArrow(target) {
 		if (P.arrow) P.arrow.visible = false;
 		return;
 	}
+	const prof = bowProfile(G.bowCharge);
+	const charge = G.bowCharge;
 	G.inv.remove("arrow", 1);
 	const from = new THREE.Vector3();
 	if (P.arrow) {
@@ -1938,29 +1975,39 @@ function looseArrow(target) {
 	wearBow(6);
 	if (P.arrow) P.arrow.visible = G.inv.count("arrow") > 0 && G.held === "bow";
 	P.anim.oneShot("Shoot", .06, 1.15, false, true);
-	rifleCd = .48;
-	sfx.twang();
+	rifleCd = 0.38;
+	sfx.looseBow(charge);
 	kickShot(false);
 	P.noise = Math.max(P.noise, 3.5);
+	G.bowCharge = 0;
+	G.bowFull = 0;
+	G.bowShake = 0;
+	bowDrawing = false;
+	G.bowNock = 0.38;
 	const tx = target ? target.pos.x : P.aim.x;
 	const ty = target ? (target.pos.y || P.pos.y) + 1.15 : P.aim.y;
 	const tz = target ? target.pos.z : P.aim.z;
 	const dx = tx - from.x, dy = ty - from.y, dz = tz - from.z;
-	const flat = Math.hypot(dx, dz);
-	const reach = Math.min(flat, 64);
-	const k = flat > 0.2 ? reach / flat : 1;
-	const goal = new THREE.Vector3(from.x + dx * k, from.y + dy * k, from.z + dz * k);
-	const flight = Math.max(0.16, reach / 42);
-	const arc = Math.min(1.15, reach * 0.032);
+	const flat = Math.hypot(dx, dz) || 0.001;
+	const reach = Math.min(flat, prof.range);
+	const along = reach / flat;
+	let gx = from.x + dx * along, gz = from.z + dz * along;
+	let gy = flat <= prof.range + 0.05 ? from.y + dy * along : heightAt(gx, gz) + 0.06;
+	const wall = clipShot(from.x, from.y, from.z, gx, gy, gz, 0.05, 0.98, true, 1);
+	if (wall) { gx = wall.x; gy = wall.y; gz = wall.z; }
+	const goal = new THREE.Vector3(gx, gy, gz);
+	const travel = Math.max(0.4, Math.hypot(goal.x - from.x, goal.z - from.z));
+	const flight = Math.max(0.14, travel / prof.speed);
+	const arc = flat <= prof.range + 0.05 ? prof.arc * Math.min(1, travel / prof.range) : prof.arc;
 	const dir = new THREE.Vector3(goal.x - from.x, goal.y - from.y + arc, goal.z - from.z);
-	if (dir.lengthSq() < 0.04) dir.set(Math.sin(P.heading), 0.02, Math.cos(P.heading));
+	if (dir.lengthSq() < 0.04) dir.set(Math.sin(P.heading), 0.05, Math.cos(P.heading));
 	const obj = new THREE.Group();
 	const mesh = makeArrowMesh();
 	if (mesh) obj.add(mesh);
 	obj.position.copy(from);
 	aimBolt(obj, dir);
 	G.scene.add(obj);
-	bolts.push({ obj, v: dir, life: flight + 1.4, stuck: false, from, goal, flight, age: 0, arc });
+	bolts.push({ obj, v: dir, life: flight + 1.4, stuck: false, from, goal, flight, age: 0, arc, power: prof.power });
 	for (const a of animals) if (!a.dead && a.pos.distanceTo(P.pos) < 28) {
 		if (a.type === "rabbit" || a.type === "deer") { a.state = "flee"; a.timer = 3; }
 	}
@@ -2008,7 +2055,7 @@ function stepBolts(dt) {
 		}
 		if (hit) {
 			const high = y1 > (hit.pos.y || P.pos.y) + 1.35;
-			landShot(hit, false, high);
+			landShot(hit, false, high, b.power);
 			stickBolt(b, x0 + (x1 - x0) * ht, y0 + (y1 - y0) * ht, z0 + (z1 - z0) * ht);
 			continue;
 		}
@@ -2105,6 +2152,7 @@ export function updatePlayer(dt) {
 	followGear(dt);
 	updateFalling(dt);
 	if (P.dead) {
+		stepBow(dt);
 		P.obj.position.copy(P.pos);
 		return;
 	}
@@ -2138,10 +2186,12 @@ export function updatePlayer(dt) {
 	const uiBlock = G.uiOpen !== "";
 	// ---- driving ----
 	if (P.inCar) {
+		stepBow(dt);
 		const dmg = driveCar(dt, uiBlock ? 0 : mv.y, uiBlock ? 0 : mv.x * Math.sign(car.speed >= -.3 ? 1 : -1));
 		if (dmg > 0) notify(`Urto! Danni al veicolo (${Math.round(car.hp)}%)`, "bad");
 		P.pos.copy(car.pos);
 	} else if (updateClimb(dt, mv, P, st)) {
+		stepBow(dt);
 		P.speed = 0;
 	} else {
 		carIdle();
@@ -2181,6 +2231,7 @@ export function updatePlayer(dt) {
 		const aiming = !firePlacing() && !uiBlock && !P.inCar && !pointerBlocked() && (inp.mouse.right || P.aimHold > 0);
 		P.aiming = aiming;
 		stepAim(dt);
+		stepBow(dt);
 		if (!pointerBlocked()) P.aimYaw = aimYawNow();
 		if (aiming && G.held === "axe") {
 			let best = 2.6, snap = null;
