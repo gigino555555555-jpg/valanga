@@ -39,6 +39,7 @@ import { clipBuildingMove, buildingWalkY } from './buildings';
 import { cookBusy, cookFire, beginCook, pressCook, cookHint } from './cook';
 import { wolfHuntPaused, takeWolfReturn } from './wolf';
 import { stillFoliage } from './foliagewind';
+import { playCustomLibrary, stopCustomLibrary, customRun } from './customanims';
 import { attachXray } from './xray';
 import { noteOpen, openNote, survivalPhase, completeObjectiveHighlight } from './objectives';
 import { repairPrompt } from './repair';
@@ -140,6 +141,73 @@ const GAIT = {
 	}
 };
 const _q = new THREE.Quaternion(), _pq = new THREE.Quaternion(), _ax = new THREE.Vector3(), _v = new THREE.Vector3();
+const _spark = new THREE.Vector3();
+const FIRE_ANIM = 'accensione fuoco';
+let fireSpot: THREE.Vector3 | null = null;
+let fireSparkT = 0;
+function fireRun() {
+	const run = customRun(P);
+	if (!run || run.clip.name.trim().toLowerCase() !== FIRE_ANIM) return null;
+	return run;
+}
+function handsMid(out: THREE.Vector3) {
+	const L = P.bones.LeftHand, R = P.bones.RightHand;
+	if (!L || !R) return null;
+	L.getWorldPosition(out);
+	R.getWorldPosition(_spark);
+	return out.add(_spark).multiplyScalar(0.5);
+}
+function emitSpark(hit: boolean) {
+	const mid = handsMid(_v);
+	const x = mid ? mid.x : fireSpot?.x ?? P.pos.x;
+	const y = mid ? mid.y : fireSpot?.y ?? P.pos.y + 1;
+	const z = mid ? mid.z : fireSpot?.z ?? P.pos.z;
+	const n = hit ? 22 : 6;
+	for (let i = 0; i < n; i++) G.add.emit({
+		x, y, z,
+		vx: (Math.random() - .5) * (hit ? 1.4 : .6),
+		vy: .6 + Math.random() * (hit ? 1.8 : .8),
+		vz: (Math.random() - .5) * (hit ? 1.4 : .6),
+		grav: 5,
+		max: .28 + Math.random() * .35,
+		s0: hit ? .055 : .03,
+		s1: .012,
+		r: 1, g: .7, b: .3, a: 1, drag: 1.4
+	});
+	if (hit) G.smoke.emit({ x, y: y + .04, z, vy: .35, max: .7, s0: .06, s1: .22, r: .75, g: .75, b: .75, a: .28, drag: 1 });
+}
+function stepFireSpark(dt: number) {
+	const run = fireRun();
+	if (!run || run.phase === 'out') return;
+	fireSparkT -= dt;
+	if (fireSparkT > 0) return;
+	fireSparkT = 0.07;
+	if (!handsMid(_v)) return;
+	G.add.emit({
+		x: _v.x, y: _v.y, z: _v.z,
+		vx: (Math.random() - .5) * .35,
+		vy: .25 + Math.random() * .45,
+		vz: (Math.random() - .5) * .35,
+		grav: 1.8, max: .18 + Math.random() * .12,
+		s0: .03, s1: .008,
+		r: 1, g: .62, b: .22, a: .85, drag: 1.5
+	});
+}
+function pinFireFacing() {
+	const run = fireRun();
+	if (!run || run.phase === 'out' || run.clip.facingMode === 'keep' || !run.target) return;
+	const t = run.target;
+	let x: number, z: number;
+	if (t instanceof THREE.Object3D) {
+		t.getWorldPosition(_spark);
+		x = _spark.x; z = _spark.z;
+	} else {
+		x = t.x; z = t.z;
+	}
+	let want = Math.atan2(x - P.pos.x, z - P.pos.z) + THREE.MathUtils.degToRad(run.clip.facingYawOffset || 0);
+	if (run.clip.facingMode === 'backToTarget') want += Math.PI;
+	P.heading = want;
+}
 /** rotate a bone by a world-space axis/angle on top of the animated pose */
 function rotBone(b, axis, ang) {
 	if (!b || !b.parent || Math.abs(ang) < 1e-4) return;
@@ -680,47 +748,18 @@ export function startFireGame(cost, x, z, onSuccess) {
 		return;
 	}
 	P.heading = Math.atan2(x - P.pos.x, z - P.pos.z);
-	P.forceBase = "Fix";
+	if (P.obj) P.obj.rotation.y = P.heading;
 	P.speed = 0;
-	const spot = new THREE.Vector3(x, heightAt(x, z) + .15, z);
+	fireSpot = new THREE.Vector3(x, heightAt(x, z) + .15, z);
+	const posed = playCustomLibrary(P, FIRE_ANIM, fireSpot);
+	P.forceBase = posed ? null : "Fix";
 	window.dispatchEvent(new CustomEvent("fireGame", { detail: {
 		windy: G.weather.wind,
 		spark: (hit) => {
-			const n = hit ? 22 : 6;
-			for (let i = 0; i < n; i++) G.add.emit({
-				x: spot.x,
-				y: spot.y,
-				z: spot.z,
-				vx: (Math.random() - .5) * 2.5,
-				vy: 1 + Math.random() * 2.5,
-				vz: (Math.random() - .5) * 2.5,
-				grav: 6,
-				max: .35 + Math.random() * .4,
-				s0: .07,
-				s1: .02,
-				r: 1,
-				g: .7,
-				b: .3,
-				a: 1,
-				drag: 1
-			});
-			if (hit) G.smoke.emit({
-				x: spot.x,
-				y: spot.y + .1,
-				z: spot.z,
-				vy: .5,
-				max: 1.6,
-				s0: .15,
-				s1: .8,
-				r: .7,
-				g: .7,
-				b: .7,
-				a: .35,
-				drag: 1
-			});
+			emitSpark(!!hit);
 			if (hit) sfx.chop();
 			else sfx.click();
-			P.anim.oneShot("Interact", .08, 2.2);
+			if (!posed) P.anim.oneShot("Interact", .08, 2.2);
 		},
 		damp: () => {
 			if (G.inv.remove("stick", 1)) notify("I rametti si inumidiscono: ne hai perso uno.", "bad");
@@ -728,6 +767,8 @@ export function startFireGame(cost, x, z, onSuccess) {
 		},
 		done: (ok) => {
 			P.forceBase = null;
+			if (posed) stopCustomLibrary(P);
+			fireSpot = null;
 			if (!ok) return;
 			for (const k in cost) G.inv.remove(k, cost[k]);
 			onSuccess();
@@ -2151,6 +2192,7 @@ export function updatePlayer(dt) {
 	stepChop(dt);
 	P.anim.update(dt);
 	followGear(dt);
+	stepFireSpark(dt);
 	updateFalling(dt);
 	if (P.dead) {
 		stepBow(dt);
@@ -2527,6 +2569,7 @@ export function updatePlayer(dt) {
 			});
 		}
 		locomotion(P.speed, fat);
+		pinFireFacing();
 		P.obj.position.copy(P.pos);
 		P.obj.rotation.x = 0;
 		P.obj.rotation.z = 0;
@@ -2792,7 +2835,7 @@ function aimCursor() {
 /** procedural weight on top of the clips: lean into acceleration and turns, slump and sway when exhausted */
 function bodyLayer(dt) {
 	const b = P.bones, h = P.heading, s = P.speed, fat = P.fat;
-	if (P.craftPose) {
+	if (P.craftPose || fireRun()) {
 		if (P.model) P.model.rotation.y = 0;
 		aimCursor();
 		return;

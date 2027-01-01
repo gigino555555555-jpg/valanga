@@ -721,7 +721,8 @@ export function seatForVehicleTest() {
 function heldVis() {
   const rifle = asObj(P.rifle), axe = asObj(P.axe), bow = asObj(P.bow), arrow = asObj(P.arrow);
   const run = customRun(P);
-  const crafting = !!P.craftPose || (!!run && run.clip.name.trim().toLowerCase() === 'crafting oggetto');
+  const pose = run?.clip.name.trim().toLowerCase() ?? '';
+  const crafting = !!P.craftPose || pose === 'crafting oggetto' || pose === 'accensione fuoco';
   if (crafting) {
     if (rifle) rifle.visible = false;
     if (axe) axe.visible = false;
