@@ -425,7 +425,6 @@ export function updateAnimals(dt, player) {
 		if ((a.stun ?? 0) > 0) a.stun = Math.max(0, a.stun - dt);
 		if (a.wanim) {
 			if (storm) { a.stormRun = true; a.state = "flee"; a.timer = 1e6; a.atk = undefined; }
-			const wx = a.pos.x, wz = a.pos.z;
 			stepWolf(a, dt, {
 				pos: player.pos,
 				inCar: !!player.inCar,
@@ -434,12 +433,7 @@ export function updateAnimals(dt, player) {
 				hurt: player.hurt,
 				dmg: c.dmg
 			}, dist, dx, dz, !!(player.torch || fireNear(player.pos.x, player.pos.z, 8)), animals);
-			if ((a.stun ?? 0) > 0) {
-				const k = Math.min(1, a.stun / 0.16);
-				a.pos.x = wx + (a.pos.x - wx) * (1 - k * 0.82);
-				a.pos.z = wz + (a.pos.z - wz) * (1 - k * 0.82);
-				a.obj.rotation.z = Math.sin(G.t * 42) * 0.2 * k;
-			}
+			if ((a.stun ?? 0) > 0) a.obj.rotation.z = Math.sin(G.t * 28) * 0.08;
 			if (storm && (offCamera(a) || dist > 96)) parkStorm(a);
 			continue;
 		}

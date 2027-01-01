@@ -4,12 +4,13 @@ import { G } from './state';
 import { gltfs } from './models';
 import { heightAt, normalAt, PLAY, snowThick } from './terrain';
 import { navLineBlocked, navFlowAt, navMayChase, navShoreDir, navRedStuck, NAV_FAR } from './nav';
-import { agentSteer, settleAgentY, matchIdleClip, pinIdleFrame } from './steer';
+import { agentSteer, settleAgentY } from './steer';
 import { addCircle, moveCircle } from './collide';
 import { angleDiff, clamp } from './util';
 import { sfx } from './audio';
 import { stampOval, trailAt, tossClumps } from './snowlayer';
 import { fires, type Fire } from './entities';
+import { cookFire } from './cook';
 import { gameDelta } from './time';
 import type { Animal } from './actors';
 import { faunaSuspended } from './blizzard';
@@ -165,6 +166,11 @@ function facingDot(a: Animal, focus: { pos: THREE.Vector3; heading: number }) {
   return { d, dot: (dx / d) * Math.sin(focus.heading) + (dz / d) * Math.cos(focus.heading) };
 }
 /** 1 when the campfire is well fed, falling as the wood burns down */
+function meatNear() {
+  if ((G.inv?.count?.('raw') ?? 0) > 0) return true;
+  return !!cookFire();
+}
+/** 1 when the campfire is well fed, falling as the wood burns down */
 function blaze(f: Fire) {
   if (f.fuel <= 0) return 0;
   return f.raider ? 1 : Math.min(1, f.fuel / 0.22);
@@ -309,7 +315,7 @@ export function directPack(dt: number, all: Animal[], focus: { pos: THREE.Vector
     campHeld = false;
     siegeT = 0;
     packCd = 0;
-    let pick: Animal | null = null, bestD = 22;
+    let pick: Animal | null = null, bestD = meatNear() ? 20 : 22;
     for (const w of all) {
       if (w.type !== 'wolf' || w.dead || !w.wanim || w.state === 'flee' || w.state === 'jump' || w.state === 'LEAVE_CAMP' || inAir(w)) continue;
       const d = Math.hypot(w.pos.x - focus.pos.x, w.pos.z - focus.pos.z);
@@ -328,9 +334,9 @@ export function directPack(dt: number, all: Animal[], focus: { pos: THREE.Vector
     packCd = Math.max(packCd, attackCd());
   }
   if (packAttack || packCd > 0) return;
-  let stalker: Animal | null = null, stalkD = 9;
-  let best: Animal | null = null, bestD = 11;
-  let solo: Animal | null = null, soloD = 11;
+  let stalker: Animal | null = null, stalkD = meatNear() ? 12 : 9;
+  let best: Animal | null = null, bestD = meatNear() ? 16 : 11;
+  let solo: Animal | null = null, soloD = meatNear() ? 16 : 11;
   for (const w of all) {
     if (w.type !== 'wolf' || w.dead || !w.wanim) continue;
     if (w.state === 'retreat' || w.state === 'flee' || w.state === 'jump' || w.state === 'CAMPFIRE_PATROL' || w.state === 'LEAVE_CAMP') continue;
@@ -428,8 +434,6 @@ function wolfSnow(a: Animal, clip: string, moved: number, dt: number, dist: numb
   if (dist < 28 && G.quality > 0) for (let i = 0; i < 2; i++) G.smoke.emit({ x: px, y: a.pos.y + 0.06, z: pz, vx: (Math.random() - 0.5) * 0.7, vy: 0.35 + Math.random() * 0.4, vz: (Math.random() - 0.5) * 0.7, grav: 3, max: 0.45, s0: 0.04, s1: 0.16, r: 0.95, g: 0.97, b: 1, a: 0.32, drag: 1.4 });
 }
 
-const STEER_CLIP = /run|walk/;
-
 /**
  * Pack tactics on top of the circle: one attacker, a pounce, the torch, a bite from behind.
  */
@@ -438,7 +442,8 @@ export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: 
   if (!w || a.dead) return;
   const snowX = a.pos.x, snowZ = a.pos.z;
   if ((a.navCool ?? 0) > 0) a.navCool = Math.max(0, a.navCool - dt);
-  const hunt = huntBan <= 0 && (a.pack != null || dist < 34 || focus.inCar);
+  const smell = meatNear();
+  const hunt = huntBan <= 0 && (a.pack != null || dist < (smell ? 52 : 34) || focus.inCar);
   const { dot } = facingDot(a, focus);
   const camp = huntBan > 0 ? null : activeCamp(focus.pos.x, focus.pos.z);
   const pit = fireShelter(a.pos.x, a.pos.z);
@@ -475,8 +480,10 @@ export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: 
     const torchFace = focus.torch && !focus.inCar && !inAir(a) && !committed && a.state !== 'leap' && dot > 0.5 && dist < 6;
     if (torchSave) {
       release(a, 4);
+      if (a.state !== 'retreat') sfx.growl();
       a.state = 'retreat'; a.hop = 0; a.atk = undefined;
     } else if (torchFace) {
+      if (a.state !== 'retreat') sfx.growl();
       a.state = 'retreat'; a.hop = 0; a.atk = undefined;
     }
   }
@@ -569,8 +576,8 @@ export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: 
           if (ad < 0.55 && ad > 1e-3) a.orbit -= Math.sign(dAng) * Math.min(0.55 - ad, dt * 0.5);
         }
         const here = Math.hypot(a.pos.x - zone.x, a.pos.z - zone.z);
-        const far = here > targetR + 6;
-        const moveSp = far ? 3.2 : 1.45;
+        const far = here > targetR + 5;
+        const moveSp = far ? 5.2 : 1.45;
         a.orbitR += clamp(targetR - a.orbitR, -moveSp * dt, moveSp * dt);
         a.orbit += (moveSp / Math.max(2, a.orbitR)) * dt * 0.85;
         let tx = zone.x + Math.sin(a.orbit) * a.orbitR;
@@ -586,7 +593,7 @@ export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: 
         const through = crossesFire(a.pos.x, a.pos.z, tx, tz);
         const runIn = far && !through;
         clip = runIn ? 'wolf_run_fight_forward' : 'wolf_walk_fight_forward';
-        speed = runIn ? 3.2 : 1.45;
+        speed = runIn ? 5.2 : 1.45;
         face = !through && err > 0.25 ? Math.atan2(ex, ez) : tangent;
         if (!runIn && a.timer <= 0 && err < 1.6) {
           if (Math.random() < 0.4) patrolPause.set(a, 1.5);
@@ -640,11 +647,11 @@ export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: 
   } else if (a.state === 'back') {
     clip = 'wolf_walk_fight_back'; speed = 1.4; backpedal = true; face = Math.atan2(dx, dz);
     if (dist > (fire ? 9.6 : 6.15)) { a.state = 'circle'; a.timer = 1.5 + Math.random(); }
-  } else if (a.state === 'approach' || dist > (fire ? 16 : 12)) {
+  } else if (a.state === 'approach' || dist > (fire ? 15 : 11.5)) {
     a.state = 'approach';
-    clip = 'wolf_run_fight_forward'; speed = 4.2;
+    clip = 'wolf_run_fight_forward'; speed = 5.2;
     face = Math.atan2(slot.x - a.pos.x, slot.z - a.pos.z);
-    if (dist < (fire ? 13 : 9.5)) {
+    if (dist < (fire ? 12 : 8.6)) {
       a.state = 'circle'; a.timer = 1.8 + Math.random() * 2;
       clip = 'wolf_walk_fight_forward'; speed = 1.5;
     }
@@ -654,7 +661,7 @@ export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: 
     const rad = Math.hypot(slot.x - focus.pos.x, slot.z - focus.pos.z);
     const cruise = rad * 0.21;
     clip = 'wolf_walk_fight_forward';
-    speed = to > 2.2 ? cruise + Math.min(0.55, (to - 2.2) * 0.2) : cruise;
+    speed = to > 1.2 ? cruise + Math.min(0.8, to * 0.25) : cruise;
     const cut = segmentNear(a.pos.x, a.pos.z, slot.x, slot.z, focus.pos.x, focus.pos.z, 2.2) || crossesFire(a.pos.x, a.pos.z, slot.x, slot.z);
     if (!cut && to > 1.35) face = Math.atan2(slot.x - a.pos.x, slot.z - a.pos.z);
     else face = ringTangent(a.pos.x, a.pos.z, focus.pos.x, focus.pos.z, slot.ang);
@@ -669,7 +676,16 @@ export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: 
     }
   }
 
-  if (!gated && (a.state === 'approach' || a.state === 'attack' || a.state === 'stalk') && navLineBlocked('fauna', a.pos.x, a.pos.z, focus.pos.x, focus.pos.z)) {
+  if (a.state === 'flee' && faunaSuspended()) {
+    const awayX = a.pos.x - dx, awayZ = a.pos.z - dz;
+    if (navLineBlocked('fauna', a.pos.x, a.pos.z, awayX, awayZ)) {
+      const flow = navFlowAt('fauna', a.pos.x, a.pos.z);
+      if ((flow.x !== 0 || flow.z !== 0) && flow.dist < NAV_FAR) {
+        face = Math.atan2(flow.x, flow.z);
+        flowOnly = true;
+      }
+    }
+  } else if (!gated && (a.state === 'approach' || a.state === 'attack' || a.state === 'stalk') && navLineBlocked('fauna', a.pos.x, a.pos.z, focus.pos.x, focus.pos.z)) {
     const flow = navFlowAt('fauna', a.pos.x, a.pos.z);
     if ((flow.x !== 0 || flow.z !== 0) && flow.dist < NAV_FAR) {
       face = Math.atan2(flow.x, flow.z);
@@ -681,24 +697,14 @@ export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: 
   a.heading = slerpYaw(a.heading, face, dt, turning);
   const flying = a.state === 'leap' && (a.hop ?? 0) < LEAP_AIR_AT;
   const lift = a.state === 'leap' ? arc : a.state === 'jump' ? Math.sin(Math.min(1, (a.hop ?? 0) / 1.15) * Math.PI) * 0.9 : 0;
-  let pinWolf = false;
-  const orbiting = a.state === 'circle' || a.state === 'CAMPFIRE_PATROL';
+  const keepFace = a.state === 'circle' || a.state === 'CAMPFIRE_PATROL' || a.state === 'retreat' || a.state === 'hold' || a.state === 'stalk';
   if (!scripted) {
     a.speed += (speed - a.speed) * (1 - Math.exp(-dt * (a.state === 'attack' ? 4.5 : 3.2)));
-    if (orbiting) {
-      const step = Math.max(0, a.speed) * dt;
-      const dir = backpedal ? -1 : 1;
-      if (step > 0) {
-        a.pos.x += Math.sin(a.heading) * step * dir;
-        a.pos.z += Math.cos(a.heading) * step * dir;
-      }
-    } else {
-      const stepped = agentSteer.step(a, {
-        kind: 'fauna', heading: a.heading, wishSpeed: a.speed, dt, radius: 0.45, footOffset: 0,
-        extraY: lift, pressing: speed > 0.2, followFlow: flowOnly, backpedal,
-      });
-      if (!backpedal) a.heading = stepped.heading;
-    }
+    const stepped = agentSteer.step(a, {
+      kind: 'fauna', heading: a.heading, wishSpeed: a.speed, dt, radius: 0.45, footOffset: 0,
+      extraY: lift, pressing: speed > 0.2, followFlow: flowOnly, backpedal,
+    });
+    if (!keepFace && !backpedal) a.heading = stepped.heading;
     for (const o of all) {
       if (o === a || o.dead || o.type !== 'wolf' || a.state === 'attack' || a.state === 'stalk' || a.state === 'CAMPFIRE_PATROL') continue;
       const ox = a.pos.x - o.pos.x, oz = a.pos.z - o.pos.z;
@@ -708,15 +714,7 @@ export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: 
     const rr = Math.hypot(a.pos.x, a.pos.z);
     if (rr > PLAY) { a.pos.x *= PLAY / rr; a.pos.z *= PLAY / rr; }
     pushOffFires(a);
-    if (!orbiting) {
-      const travel = agentSteer.commit(a, 'fauna', snowX, snowZ, dt, speed > 0.2, 0.45);
-      if (travel.idle && STEER_CLIP.test(clip) && a.state !== 'jump') {
-        const names = (gltfs.wolf?.animations ?? []).map((c) => c.name);
-        const idleName = matchIdleClip(names) ?? matchIdleClip(Object.keys(w.acts));
-        if (idleName && w.acts[idleName]) clip = idleName;
-        else pinWolf = true;
-      }
-    }
+    if (!keepFace) agentSteer.commit(a, 'fauna', snowX, snowZ, dt, speed > 0.2, 0.45);
   } else a.speed = speed;
   const moved = Math.hypot(a.pos.x - snowX, a.pos.z - snowZ);
   const stuck = navRedStuck(a, 'fauna', a.pos.x, a.pos.z, dt, moved, flowOnly && speed > 1.2);
@@ -737,8 +735,7 @@ export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: 
   a.obj.rotation.y = a.heading;
   a.obj.rotation.x = a.state === 'leap' || a.state === 'jump' ? 0 : clamp(-(n.z * Math.cos(a.heading) + n.x * Math.sin(a.heading)) * 0.6, -0.3, 0.3);
   w.play(clip, a.state === 'leap' ? 0.1 : FADE);
-  if (pinWolf) pinIdleFrame(w.acts[w.cur]);
-  else if (a.state !== 'leap') w.pace(a.speed);
+  if (a.state !== 'leap') w.pace(a.speed);
   else { const act = w.acts[w.cur]; if (act) act.setEffectiveTimeScale(1); }
   w.update(dt);
   a.obj.updateMatrixWorld(true);
