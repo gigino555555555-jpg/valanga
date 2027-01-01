@@ -16,6 +16,7 @@ import { itemIcon, slotIcon } from './icons';
 import { treeCoverOn, setTreeCover } from './cover';
 import * as THREE from 'three';
 import { clone as skClone } from 'three/addons/utils/SkeletonUtils.js';
+import { clipByName, customRun, library, playCustomLibrary, stopCustomLibrary } from './customanims';
 
 const $ = (h: string) => { const d = document.createElement('div'); d.innerHTML = h.trim(); return d.firstElementChild as HTMLElement; };
 const ico = (id: string, wide = false) => itemIcon(id, wide);
@@ -80,8 +81,9 @@ function paintAim() {
     ret.hidden = !show;
     if (show) {
       const cold = G.stats.warmth < 35;
-      const jx = cold ? Math.sin(G.t * 17) * 2.4 : 0;
-      const jy = cold ? Math.cos(G.t * 23) * 2.1 : 0;
+      const fatigue = G.held === 'bow' ? (G.bowShake || 0) : 0;
+      const jx = (cold ? Math.sin(G.t * 17) * 2.4 : 0) + Math.sin(G.t * 31) * fatigue;
+      const jy = (cold ? Math.cos(G.t * 23) * 2.1 : 0) + Math.cos(G.t * 27) * fatigue;
       ret.style.left = `${inp.mouse.x + jx}px`;
       ret.style.top = `${inp.mouse.y + jy}px`;
       ret.style.setProperty('--steady', String(G.aim.steadiness || 0));
@@ -108,6 +110,33 @@ function paintAim() {
     vig.style.setProperty('--sev', String(sev));
   }
   sfx.setWound(editing || G.mode !== 'play' ? 0 : sev);
+}
+const _bowPt = new THREE.Vector3();
+/** small red draw bar, stuck just above the player's head */
+export function paintBowCharge() {
+  let el = document.getElementById('bow-charge');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'bow-charge';
+    el.innerHTML = '<i></i>';
+    el.hidden = true;
+    (document.getElementById('ui') ?? document.body).appendChild(el);
+  }
+  const show = G.mode === 'play' && G.held === 'bow' && P.aiming && inp.mouse.right && !G.uiOpen && !document.body.classList.contains('dbg-on');
+  if (!show || !G.camera || !G.renderer || !P.obj) { el.hidden = true; return; }
+  const canvas = G.renderer.domElement;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (w < 8 || h < 8) { el.hidden = true; return; }
+  _bowPt.set(P.obj.position.x, P.obj.position.y + 2.15, P.obj.position.z).project(G.camera);
+  if (_bowPt.z > 1) { el.hidden = true; return; }
+  const x = (_bowPt.x * 0.5 + 0.5) * w;
+  const y = (-_bowPt.y * 0.5 + 0.5) * h;
+  el.hidden = false;
+  el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, -100%)`;
+  const fill = el.firstElementChild as HTMLElement | null;
+  const k = Math.max(0, Math.min(1, G.bowCharge || 0));
+  if (fill) fill.style.width = `${(k * 100).toFixed(1)}%`;
+  el.classList.toggle('full', k >= 0.995);
 }
 let tick = 0;
 export function updateHUD() {
@@ -555,6 +584,29 @@ let craftSel = 'torch';
 let craftKeyWas = false;
 let craftHold: { id: string; t: number; dur: number; pointer: boolean; kick: number; pulse: number } | null = null;
 let craftClock = 0;
+let craftAnimOn = false;
+const CRAFT_ANIM = 'crafting oggetto';
+
+function craftClip() {
+  return clipByName(CRAFT_ANIM) ?? library().find((c) => c.name.trim().toLowerCase() === CRAFT_ANIM) ?? null;
+}
+function startCraftPose() {
+  P.craftPose = true;
+  if (craftAnimOn) return;
+  const clip = craftClip();
+  if (!clip || !playCustomLibrary(P, clip.name)) return;
+  craftAnimOn = true;
+  const run = customRun(P);
+  if (!run) return;
+  run.clip.loop = true;
+  run.fadeOut = 0.2;
+}
+function endCraftPose(fade = 0.2) {
+  P.craftPose = false;
+  if (!craftAnimOn) return;
+  craftAnimOn = false;
+  stopCustomLibrary(P, fade);
+}
 
 function craftDur(id: string) { return CRAFT_SECS[id] ?? 2; }
 function craftSecs(id: string) { return craftDur(id).toFixed(1) + 's'; }
@@ -606,6 +658,7 @@ function reqHtml(r: Recipe) {
 }
 function cancelCraftHold() {
   craftHold = null;
+  endCraftPose();
   const bar = document.getElementById('craft-prog');
   if (bar) bar.hidden = true;
   const fill = document.getElementById('craft-fill');
@@ -629,11 +682,13 @@ function beginCraftHold(r: Recipe, pointer: boolean) {
   if (G.uiOpen !== 'craft' || !canCraft(r)) return;
   if (craftHold && craftHold.id === r.id) { craftHold.pointer = craftHold.pointer || pointer; return; }
   craftHold = { id: r.id, t: 0, dur: craftDur(r.id), pointer, kick: G.woundKick, pulse: 0.12 };
+  startCraftPose();
   paintHold();
 }
 function finishCraft() {
   const id = craftHold?.id;
   craftHold = null;
+  endCraftPose(0);
   const r = RECIPES.find((x) => x.id === id);
   if (!r || !canCraft(r)) { renderCraft(); return; }
   sfx.craftDone();
@@ -653,7 +708,13 @@ function craftKeyDown() {
   return inp.keys.has('Space') || inp.keys.has('KeyE');
 }
 function stepCraftHold() {
-  if (G.uiOpen !== 'craft') { craftHold = null; craftKeyWas = false; craftClock = G.t; return; }
+  if (G.uiOpen !== 'craft') {
+    if (craftHold || P.craftPose || craftAnimOn) endCraftPose();
+    craftHold = null;
+    craftKeyWas = false;
+    craftClock = G.t;
+    return;
+  }
   take('interact');
   take('unhook');
   const now = G.t;

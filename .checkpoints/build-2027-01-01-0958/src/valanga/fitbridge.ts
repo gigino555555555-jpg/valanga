@@ -2,6 +2,7 @@
 // Fucile and ascia of the raiders read and write the same book as the player. The bow stays the player's.
 import * as THREE from 'three';
 import { G } from './state';
+import { customRun } from './customanims';
 import { P, enterCar } from './player';
 import { findBone, boneFromHero, boneToHero, type Anim } from './models';
 import { ARM_BONES, RIFLE_BONES, TORSO_BONES, type RifleGrip, type SwingClip } from './leveldata';
@@ -719,6 +720,15 @@ export function seatForVehicleTest() {
 }
 function heldVis() {
   const rifle = asObj(P.rifle), axe = asObj(P.axe), bow = asObj(P.bow), arrow = asObj(P.arrow);
+  const run = customRun(P);
+  const crafting = !!P.craftPose || (!!run && run.clip.name.trim().toLowerCase() === 'crafting oggetto');
+  if (crafting) {
+    if (rifle) rifle.visible = false;
+    if (axe) axe.visible = false;
+    if (bow) bow.visible = false;
+    if (arrow) arrow.visible = false;
+    return { rifle, axe, bow, arrow, rifleOn: false, axeOn: false, bowOn: false };
+  }
   const tool = gearTool();
   const rifleOn = !!(rifle && (G.held === 'rifle' || (preview && tool === 'rifle')) && !G.torchLit);
   const axeOn = !!(axe && G.held === 'axe' && !preview && !G.torchLit);

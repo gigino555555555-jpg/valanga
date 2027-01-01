@@ -44,6 +44,11 @@ export const G = {
   skills: { headshotStabilityBonus: 0, headshotCapBonus: 0 },
   /** aim charge 0..1, resulting headshot chance, seconds left on the confirmed-crit flash, hitmarker time, and whether the shot line is blocked */
   aim: { steadiness: 0, chance: 0.08, crit: 0, mark: 0, blocked: false },
+  /** bow draw 0..1. Nock is the wait before the next draw. Full is how long the string has been held at 1. Shake is the fatigue wobble on the sight. */
+  bowCharge: 0,
+  bowNock: 0,
+  bowFull: 0,
+  bowShake: 0,
   /** seconds of gameplay pause on a confirmed headshot. Real time, audio and the editor keep running. */
   hitStop: 0,
   /** seconds left on the impact camera kick (decays in real time) */

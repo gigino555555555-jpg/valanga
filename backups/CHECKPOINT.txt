@@ -1,24 +1,25 @@
-Checkpoint build 2026-12-31 08:49 CET
-Commit: tag git checkpoint-2026-12-31-0849 su main
-Codice ripristinabile: .checkpoints/build-2026-12-31-0849 (copiare src/ sopra /workspace/src)
-Per tornare a tutta la build: git checkout checkpoint-2026-12-31-0849
-Il checkpoint precedente (2026-12-30-2256) è stato eliminato.
+Checkpoint build 2027-01-01 09:58 CET
+Commit: tag git checkpoint-2027-01-01-0958 su main
+Codice ripristinabile: .checkpoints/build-2027-01-01-0958 (copiare src/ sopra /workspace/src)
+Per tornare a tutta la build: git checkout checkpoint-2027-01-01-0958
+Il checkpoint precedente (2026-12-31-0849) è stato eliminato.
 Include la build attuale:
 - Stamina massima 150, barra HUD invariata.
 - In mira, WASD fisso sulla telecamera. Gambe su Walk a 1,35 m/s, indietro la clip al contrario, busto sul mirino entro ±78°.
 - Aim Look-Ahead a 360° anche da fermo: 7,5 (fucile/arco) e 3,0 (ascia), smussato.
-- Predoni: ronda a tappe, coni interi sulla minimappa, ricerca gialla 40 s, udito sparo 70 m, nav 512×512.
-- Davanti a un muro o a un oggetto di scena il predone si sposta di lato, non cammina sul posto.
-- Fucile: player e predoni usano la posa Sparo salvata in editor (busto e braccia). Le gambe restano in camminata, corsa o fermo.
-- Laser nemico su Mira, Mira e camminata e Sparo: altezza e lunghezza sono quelle salvate. Il puntino sta sul player, salvo un ostacolo in mezzo.
+- Predoni col fucile: in mira le gambe seguono il passo reale, busto, arma e laser restano sul player.
+- Cono fucile 60° e 20 m, più stretto e lungo di quello con l'ascia. Sulla minimappa si vede la forma. Un oggetto più alto di 1 m blocca la vista, per fucile e per ascia.
+- Allerta gialla: solo chi vede il player va all'ultimo punto. I vicini entro 30 m diventano gialli e non ci vanno.
+- Sparo: il più vicino va al waypoint, gli altri restano un po' indietro senza sovrapporsi. L'ingaggio con l'ascia non cambia.
+- Hei una volta sola, da chi vede e ingaggia. Mmmhh una volta sola, da chi perde di vista. I due suoni tornano se scadono i 40 s di ricerca o se il player scappa oltre 40 m.
+- Ronda a tappe, ricerca gialla 40 s, udito sparo 70 m, nav 512×512. Davanti a un muro il predone si sposta di lato.
+- Fucile: posa Sparo salvata in editor. Laser nemico su Mira, Mira e camminata e Sparo, con altezza e lunghezza salvate.
 - Ascia nemici: clip da colpo di ascia.glb, solo dal busto in su.
-- Niente musica di inizio: attraversamento.mp3 è stato rimosso.
-- Editor F9: scheda Studio Pose e Animazioni, libreria per nome separata dalle armi.
-- Mira: shake leggero su fucile e arco, tacche del colpo (oro sull'headshot) e mirino sbarrato se il tiro è chiuso.
-- Il tiro passa sopra tronchi e ostacoli sotto i 95 cm. Il fuoristrada ferma il colpo. Lupi e animali usano lo stesso colpo a segno.
-- Ferita: vignettatura rossa e suono ovattato partono al colpo di fucile o d'ascia, e anche quando la bufera toglie salute allo scoperto. Crescono mentre la salute scende e svaniscono solo a salute piena.
-- Crafting: pannello compatto in vetro ghiaccio, tab, filtro Solo creabili, scheda ricetta e barra tenuta premuta. La bufera non interrompe la creazione: si ferma solo un attacco di nemici o animali, se molli il tasto o se ti muovi.
-- Props di scena alleggeriti (meno poligoni, texture a 1K). Abeti e alberi secchi esclusi.
-- Ombre di sole e luna a 25 Hz sia da fermo sia camminando o correndo. Mappa ombre un filo più bassa.
-- Neve spezzata su più frame in sprint, stessa coperta a vedersi. La ricostruzione resta fuori dalla camera, con un bordo di sicurezza.
-- Alberi in camera: modello originale. La copia ridotta si vede solo fuori dall'inquadratura, anche per pioppo e albero morto caricati dall'editor.
+- Arco: carica lenta col tasto destro in 1,45 s, scocco col sinistro da 0,12. Gittata da 6 m a 26 m, danni dal 35% al 100%. Barra rossa sopra la testa. Suoni caricamento arco.mp3 e scocco freccia.mp3.
+- La freccia si vede arrivare fino al bersaglio.
+- Crafting: pannello in vetro, tab, Solo creabili, barra tenuta premuta. Durante la barra il player esegue in loop l'animazione crafting oggetto. L'arma in mano sparisce e torna quando l'oggetto è creato.
+- Editor F9: Studio Pose e Animazioni. La libreria sta nel mondo salvato.
+- Mira: shake su fucile e arco, tacche del colpo e mirino sbarrato se il tiro è chiuso. Il tiro passa sopra ostacoli sotto i 95 cm.
+- Ferita: vignettatura e suono ovattato al colpo e sotto la bufera allo scoperto. Svaniscono solo a salute piena.
+- Ombre di sole e luna a 25 Hz, da fermo e in movimento. Neve ricostruita fuori dalla camera. Alberi originali in inquadratura, copia ridotta solo fuori.
+- Props di scena alleggeriti. Abeti e alberi secchi esclusi. Niente musica di inizio.

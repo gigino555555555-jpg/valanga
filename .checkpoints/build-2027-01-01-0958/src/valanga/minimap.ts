@@ -10,7 +10,7 @@ import { heightAt, onRiver, POI, PLAY, HUTS, roadAt, waterDepth } from './terrai
 import { trees, buildings, pathDist } from './world';
 import { fires } from './entities';
 import { car } from './vehicle';
-import { raiders } from './actors';
+import { raiders, visionCone } from './actors';
 
 let EXT = 300, SZ = 768, MPP = (EXT * 2) / SZ; // world metres per map pixel (set from the valley size)
 let world: HTMLCanvasElement;
@@ -146,9 +146,7 @@ function north(ctx: CanvasRenderingContext2D, cx: number, cy: number, rad: numbe
 function drawCones(ctx: CanvasRenderingContext2D, cx: number, cy: number, s: number, px: number, pz: number, rad: number) {
   for (const r of raiders) {
     if (!r || r.dead || r.stormHide) continue;
-    const rifle = r.weapon === 'rifle';
-    const half = (rifle ? 48 : 44) * Math.PI / 180;
-    const reach = rifle ? 21 : 12;
+    const { reach, half } = visionCone(r.weapon === 'rifle' ? 'rifle' : 'axe');
     const [sx, sy] = toScreen(r.pos.x - px, r.pos.z - pz, s);
     const far = rad + reach * s + 8;
     if (sx * sx + sy * sy > far * far) continue;

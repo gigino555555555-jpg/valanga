@@ -15,7 +15,7 @@ import { spots } from './world';
 import { stamp, tossClumps } from './snowlayer';
 import { buildWolf, armWolf, stepWolf, directPack, noteWolfDeath, noteWolfHit, dropWolf } from './wolf';
 import { faunaSuspended } from './blizzard';
-import { bestCover, advanceCover, atSpot, peekSide, losClear, clipShot, bulletImpact, shotTracer, pushOffTrunks } from './cover';
+import { bestCover, advanceCover, atSpot, peekSide, visionClear, clipShot, bulletImpact, shotTracer, pushOffTrunks } from './cover';
 const R = mulberry32(31);
 export const ACFG: Record<string, any> = {
 	rabbit: {
@@ -958,7 +958,6 @@ export function executeRaider(r) {
 	killRaider(r);
 }
 export function alertRaiders(x, z, rad) {
-	let turned = false;
 	for (const rd of raiders) {
 		if (rd.dead || Math.hypot(rd.pos.x - x, rd.pos.z - z) >= rad) continue;
 		if ((rd.alert ?? 0) >= 2) continue;
@@ -972,7 +971,6 @@ export function alertRaiders(x, z, rad) {
 			rd.searchX = open.x; rd.searchZ = open.z;
 		}
 		if ((rd.alert ?? 0) < 1) {
-			turned = true;
 			if (rd.fromX == null) { rd.fromX = rd.pos.x; rd.fromZ = rd.pos.z; }
 		}
 		rd.back = false;
@@ -984,7 +982,6 @@ export function alertRaiders(x, z, rad) {
 			rd.timer = 6;
 		}
 	}
-	if (turned) sfx.alertYellow();
 }
 /** one invisible gunshot mark. Replaced by the next shot, gone 50 real seconds after the last one. */
 let gunWp: { x: number; z: number; life: number } | null = null;
@@ -1017,18 +1014,27 @@ function nearestOpen(x, z) {
 	}
 	return { x, z };
 }
-/** player rifle only. One invisible mark, replaced every shot, gone 50 real seconds after the last. */
+/** player rifle only. One invisible mark, replaced every shot, gone 50 real seconds after the last.
+ *  The raider closest to the player walks onto it. The others stop short, each on his own patch of ground. */
 export function markGunshot(x, z) {
 	const spot = nearestOpen(x, z);
 	gunWp = { x: spot.x, z: spot.z, life: 50 };
-	let turned = false;
+	const hearers = [];
 	for (const rd of raiders) {
 		if (rd.dead || (rd.alert ?? 0) >= 2) continue;
 		if (Math.hypot(rd.pos.x - x, rd.pos.z - z) >= 70) {
 			if (rd.onShot) calmShot(rd);
 			continue;
 		}
-		if ((rd.alert ?? 0) < 1) turned = true;
+		hearers.push(rd);
+	}
+	if (!hearers.length) return;
+	hearers.sort((a, b) => Math.hypot(a.pos.x - x, a.pos.z - z) - Math.hypot(b.pos.x - x, b.pos.z - z));
+	const taken = [];
+	for (let i = 0; i < hearers.length; i++) {
+		const rd = hearers[i];
+		const post = i === 0 ? { x: spot.x, z: spot.z } : hangBack(rd, spot, i, taken);
+		taken.push(post);
 		if (rd.fromX == null) { rd.fromX = rd.pos.x; rd.fromZ = rd.pos.z; }
 		rd.back = false;
 		rd.lookT = null;
@@ -1037,8 +1043,8 @@ export function markGunshot(x, z) {
 		rd.hunt = true;
 		rd.onShot = true;
 		rd.susT = 40;
-		rd.searchX = spot.x;
-		rd.searchZ = spot.z;
+		rd.searchX = post.x;
+		rd.searchZ = post.z;
 		rd.sweepX = null;
 		rd.sweeping = false;
 		rd.sweepLook = false;
@@ -1049,7 +1055,35 @@ export function markGunshot(x, z) {
 		rd.holdAim = false;
 		rd.state = "search";
 	}
-	if (turned) sfx.alertYellow();
+}
+/** short of the shot, off to one side, never on a spot another raider already has */
+function hangBack(rd, spot, i, taken) {
+	const dx = spot.x - rd.pos.x, dz = spot.z - rd.pos.z;
+	const len = Math.hypot(dx, dz) || 1;
+	const ux = dx / len, uz = dz / len;
+	const tx = -uz, tz = ux;
+	for (let n = 0; n < 8; n++) {
+		const row = Math.floor((i - 1) / 2) + n;
+		const side = (i % 2 === 0 ? 1 : -1) * (2.2 + row * 0.4);
+		const back = 3.6 + row * 1.8;
+		const open = nearestOpen(spot.x - ux * back + tx * side, spot.z - uz * back + tz * side);
+		let clear = true;
+		for (const p of taken) if (Math.hypot(p.x - open.x, p.z - open.z) < 2) { clear = false; break; }
+		if (clear) return open;
+	}
+	return nearestOpen(rd.pos.x, rd.pos.z);
+}
+/** yellow only. Neighbours look up, but they do not walk to the spot the spotter saw. */
+function warnNearby(src, rad) {
+	for (const rd of raiders) {
+		if (rd === src || rd.dead) continue;
+		if (Math.hypot(rd.pos.x - src.pos.x, rd.pos.z - src.pos.z) >= rad) continue;
+		if ((rd.alert ?? 0) >= 1) continue;
+		rd.hostile = true;
+		rd.alert = 1;
+		rd.susT = Math.max(rd.susT ?? 0, 16);
+		rd.back = false;
+	}
 }
 function calmShot(rd) {
 	if (!rd.onShot || (rd.alert ?? 0) >= 2) return;
@@ -1261,6 +1295,7 @@ function holdAimUpper(anim) {
 	up.setEffectiveWeight(0.985 / 0.015);
 }
 function raiderMove(anim, r, s) {
+	releaseAimLegs(anim);
 	dropAimUpper(anim);
 	let name = gaitOf(r, s);
 	if (!anim.acts[name]) {
@@ -1274,6 +1309,84 @@ function raiderMove(anim, r, s) {
 	else driveLegs(anim, name, Math.max(s, 0.32));
 	return name;
 }
+const AIM_LEG_LIM = 78 * Math.PI / 180;
+const _yawAxis = new THREE.Vector3(0, 1, 0);
+const _boneQ = new THREE.Quaternion();
+const _parentQ = new THREE.Quaternion();
+const _invQ = new THREE.Quaternion();
+/** world-yaw on top of the posed bone, same stack the player uses while aiming */
+function rotBoneYaw(b, ang) {
+	if (!b || !b.parent || Math.abs(ang) < 1e-4) return;
+	b.parent.getWorldQuaternion(_parentQ);
+	_boneQ.setFromAxisAngle(_yawAxis, ang);
+	_invQ.copy(_parentQ).invert();
+	b.quaternion.premultiply(_invQ.multiply(_boneQ).multiply(_parentQ));
+}
+function torsoBones(r) {
+	if (r._torso) return r._torso;
+	r._torso = {
+		Spine: findBone(r.obj, 'Spine'),
+		Chest: findBone(r.obj, 'Chest'),
+		UpperChest: findBone(r.obj, 'UpperChest'),
+	};
+	return r._torso;
+}
+function syncAimClock(anim, name, act) {
+	const dur = act.getClip().duration || 1;
+	const cyc = anim.syncCyc[name] ?? 1;
+	const off = anim.syncOff[name] ?? 0;
+	let u = act.time / dur;
+	u -= Math.floor(u);
+	anim.acc = u * cyc - off;
+	while (anim.acc < 0) anim.acc += 12;
+}
+/** hand the feet back to the shared clock on the frame they were on, playing forward */
+function releaseAimLegs(anim) {
+	for (const n of ['NativeWalk', 'NativeRun', 'Walk']) {
+		const a = anim.acts[n];
+		if (!a || !a.aimDrive) continue;
+		syncAimClock(anim, n, a);
+		a.aimDrive = false;
+		a.clampWhenFinished = false;
+		if (a.timeScale < 0) a.timeScale = -a.timeScale;
+	}
+}
+/** NativeWalk under 3 m/s (stride 1.35), NativeRun above it (stride 3.2). Sign follows the step. */
+function driveAimLegs(anim, name, speed, back) {
+	const stride = name === 'NativeRun' ? 3.2 : 1.35;
+	const mag = Math.max(speed, 0.05) / stride;
+	for (const n of ['NativeWalk', 'NativeRun', 'Walk']) {
+		const a = anim.acts[n];
+		if (!a) continue;
+		if (n !== name) {
+			if (a.aimDrive) {
+				syncAimClock(anim, n, a);
+				a.aimDrive = false;
+				if (a.timeScale < 0) a.timeScale = -a.timeScale;
+			}
+			continue;
+		}
+		a.aimDrive = true;
+		a.clampWhenFinished = false;
+		a.setLoop(THREE.LoopRepeat, Infinity);
+		a.paused = false;
+		a.enabled = true;
+		a.timeScale = back ? -mag : mag;
+	}
+	anim.phaseRate = 0;
+}
+/** after the saved pose: shoulders, rifle and laser stay on the player while the legs face the step */
+function aimTorso(r, dt, on) {
+	const want = on ? angleDiff(r.obj.rotation.y, r.aimYaw ?? r.face) : 0;
+	const k = 1 - Math.exp(-dt * (on ? 12 : 8));
+	r.torsoYaw = (r.torsoYaw || 0) + (want - (r.torsoYaw || 0)) * k;
+	if (!on && Math.abs(r.torsoYaw) < 0.004) { r.torsoYaw = 0; return; }
+	if (Math.abs(r.torsoYaw) < 1e-4) return;
+	const b = torsoBones(r);
+	rotBoneYaw(b.Spine, r.torsoYaw * 0.35);
+	rotBoneYaw(b.Chest, r.torsoYaw * 0.35);
+	rotBoneYaw(b.UpperChest, r.torsoYaw * 0.30);
+}
 /** Aim stays held on the torso. Legs are the native walk under 3 m/s and the native run above it. */
 function raiderAim(anim, r, s, shootUpper) {
 	const aim = anim.acts.Aim;
@@ -1282,37 +1395,43 @@ function raiderAim(anim, r, s, shootUpper) {
 	aim.paused = true;
 	aim.timeScale = 0;
 	let moving = r.aimMove === true;
-	if (s >= 0.55) moving = true;
-	else if (s < 0.26) moving = false;
+	if (s >= 0.08) moving = true;
+	else moving = false;
 	r.aimMove = moving;
 	if (!moving) {
+		releaseAimLegs(anim);
 		dropAimUpper(anim);
 		r.aimRun = false;
+		r.aimBack = false;
 		anim.blend({ Aim: 1 }, 0.28);
 		anim.phaseRate = 0;
 		return 'Aim';
 	}
 	let run = r.aimRun === true;
-	if (s >= 3.25) run = true;
-	else if (s < 2.4) run = false;
+	if (s >= 3) run = true;
+	else if (s < 2.85) run = false;
 	r.aimRun = run;
 	const legs = run && anim.acts.NativeRun ? 'NativeRun' : anim.acts.NativeWalk ? 'NativeWalk' : anim.acts.Walk ? 'Walk' : '';
 	if (!legs) {
+		releaseAimLegs(anim);
 		dropAimUpper(anim);
 		anim.blend({ Aim: 1 }, 0.28);
 		anim.phaseRate = 0;
 		return 'Aim';
 	}
-	anim.blend({ [legs]: 1 }, 0.28);
-	driveLegs(anim, legs, s);
+	anim.blend({ [legs]: 1 }, 0.16);
+	driveAimLegs(anim, legs, s, r.aimBack === true);
 	if (shootUpper) dropAimUpper(anim);
 	else holdAimUpper(anim);
 	return 'Aim';
 }
+/** rifle cone: 60° wide and 20 m long. Axe stays 88° and 12 m. The minimap reads the same numbers. */
+export function visionCone(weapon: string) {
+	if (weapon === 'rifle') return { reach: 20, half: 30 * Math.PI / 180 };
+	return { reach: 12, half: 44 * Math.PI / 180 };
+}
 function seenCone(r, player, los) {
-	const rifle = r.weapon === 'rifle';
-	const reach = rifle ? 21 : 12;
-	const half = (rifle ? 96 : 88) * Math.PI / 360;
+	const { reach, half } = visionCone(r.weapon === 'rifle' ? 'rifle' : 'axe');
 	const dx = player.pos.x - r.pos.x, dz = player.pos.z - r.pos.z;
 	const dist = Math.hypot(dx, dz);
 	if (dist > reach || dist < 0.05) return dist < 1.8 && los;
@@ -1328,7 +1447,6 @@ function beginSearch(r) {
 	r.alert = 1;
 	r.susT = 40;
 	r.axeYell = false;
-	sfx.alertYellow();
 	r.hunt = true;
 	r.searchX = r.seenX != null ? r.seenX : r.searchX;
 	r.searchZ = r.seenZ != null ? r.seenZ : r.searchZ;
@@ -1341,6 +1459,7 @@ function beginSearch(r) {
 	r.holdAim = false;
 	r.aim = 0;
 	r.state = "search";
+	warnNearby(r, 30);
 }
 function copyRoute(raw) {
 	if (!raw || !Array.isArray(raw.stops) || raw.stops.length < 2) return null;
@@ -1426,6 +1545,7 @@ function calmYellow(r) {
 	r.sweepX = null;
 	r.sweeping = false;
 	r.susT = 0;
+	r.eyed = false;
 	r.routeLook = null;
 	r.routeHold = false;
 	if (r.route) { r.route.phase = "walk"; }
@@ -1619,10 +1739,42 @@ function strafeToward(r, spot, player) {
 	return { x: r.pos.x + sx * 2.1 + (dx / len) * 1.15, z: r.pos.z + sz * 2.1 + (dz / len) * 1.15 };
 }
 let lastPrey = null;
+/** hey and the lost-sight grunt, each once, until the search ends or the player is 40 m clear */
+let heySaid = false;
+let lostSaid = false;
+let hadEyes = false;
+function resetVoices() {
+	heySaid = false;
+	lostSaid = false;
+	hadEyes = false;
+}
+function sayHey() {
+	if (heySaid) return;
+	heySaid = true;
+	sfx.spotted();
+}
+function sayLost() {
+	if (lostSaid) { hadEyes = false; return; }
+	lostSaid = true;
+	hadEyes = false;
+	sfx.alertYellow();
+}
+function voicesFar(player) {
+	if (!heySaid && !lostSaid) return;
+	let near = Infinity;
+	for (const rd of raiders) {
+		if (rd.dead || (rd.alert ?? 0) < 1) continue;
+		const d = Math.hypot(rd.pos.x - player.pos.x, rd.pos.z - player.pos.z);
+		if (d < near) near = d;
+	}
+	if (near > 40) resetVoices();
+}
 export function updateRaiders(dt, player) {
 	lastPrey = player;
 	frameFrustum();
 	coverClaim.clear();
+	let sawNow = false;
+	let searchOver = false;
 	if (gunWp) {
 		gunWp.life -= dt;
 		if (gunWp.life <= 0) {
@@ -1675,7 +1827,7 @@ export function updateRaiders(dt, player) {
 		const gun = r.weapon === "rifle" && r.ammo > 0;
 		const melee = r.weapon === "axe" || r.weapon === "none" || r.weapon === "club" || (r.weapon === "rifle" && r.ammo <= 0);
 		const eye = r.pos.y + 1.55, ply = player.pos.y + 1.15;
-		const los = dist < 1.8 || losClear(r.pos.x, eye, r.pos.z, player.pos.x, ply, player.pos.z);
+		const los = visionClear(r.pos.x, eye, r.pos.z, player.pos.x, ply, player.pos.z);
 		const cone = seenCone(r, player, los);
 		const carSafe = player.inCar && !gun;
 		const storm = faunaSuspended();
@@ -1685,12 +1837,16 @@ export function updateRaiders(dt, player) {
 		// a rifle opens only when it is on screen and its cone is already on the player
 		const rifleLive = gun && inCam && cone && los;
 		const axeLive = !gun && los && (cone || (r.alert === 2 && dist < 14));
+		const saw = cone && los && r.hostile !== false && !carSafe && !storm;
+		if (saw) { sawNow = true; r.eyed = true; }
 		if (r.hostile !== false && (rifleLive || axeLive) && !carSafe && !storm) {
-			if ((r.alert ?? 0) < 2 && (r.yellAt ?? 0) <= G.t) {
-				sfx.spotted();
-				r.yellAt = G.t + 5;
+			if ((r.alert ?? 0) < 1) warnNearby(r, 30);
+			if ((r.alert ?? 0) < 2) {
 				r.react = r.reflex ?? 0.3;
-				notify(gun ? "Un predone col fucile ti ha visto!" : "Predoni! Ti hanno visto.", "bad");
+				if (!heySaid) {
+					sayHey();
+					notify(gun ? "Un predone col fucile ti ha visto!" : "Predoni! Ti hanno visto.", "bad");
+				}
 			}
 			r.alert = 2;
 			r.hunt = false;
@@ -1702,13 +1858,34 @@ export function updateRaiders(dt, player) {
 			r.lose = 1.15;
 			r.state = "chase";
 			r.timer = 12;
+		} else if (saw && (r.alert ?? 0) < 2) {
+			if ((r.alert ?? 0) < 1) warnNearby(r, 30);
+			r.seenX = player.pos.x;
+			r.seenZ = player.pos.z;
+			const far = r.searchX == null || Math.hypot(player.pos.x - r.searchX, player.pos.z - r.searchZ) > 2.5;
+			if (far && !r.onShot) {
+				const open = nearestOpen(player.pos.x, player.pos.z);
+				r.searchX = open.x;
+				r.searchZ = open.z;
+			}
+			if (r.fromX == null) { r.fromX = r.pos.x; r.fromZ = r.pos.z; }
+			r.back = false;
+			r.lookT = null;
+			r.alert = 1;
+			r.susT = Math.max(r.susT ?? 0, 40);
+			r.hunt = false;
+			r.state = "search";
 		} else if (r.alert === 2 && !storm) {
 			r.lose = (r.lose ?? 0.4) - dt;
 			if (r.lose <= 0) beginSearch(r);
 		}
 		if (r.alert === 1) {
 			r.susT = (r.susT ?? 4) - dt;
-			if (r.susT <= 0) calmYellow(r);
+			if (r.susT <= 0) {
+				const spotter = r.eyed;
+				calmYellow(r);
+				if (spotter) searchOver = true;
+			}
 		}
 		const sees = r.alert === 2 && !carSafe && !storm;
 		let want = 0, tx = r.home.x, tz = r.home.z, healing = false;
@@ -2164,13 +2341,30 @@ export function updateRaiders(dt, player) {
 		if (r.routeLook != null && !sees && (r.alert ?? 0) < 1) r.face = yawStep(prevFace, r.routeLook, dt, 0.62);
 		else if (r.routeHold && !sees && (r.alert ?? 0) < 1) r.face = prevFace;
 		else if (r.scanYaw != null && !sees) r.face = yawStep(prevFace, r.scanYaw, dt, 2.4);
-		else if (aiming && r.aimAt) r.face = yawStep(prevFace, Math.atan2(r.aimAt.x - r.pos.x, r.aimAt.z - r.pos.z), dt, 8);
+		else if (gun && (r.alert ?? 0) >= 2 && (aiming || (r.shotPose ?? 0) > 0) && r.aimAt) {
+			const aimYaw = Math.atan2(r.aimAt.x - r.pos.x, r.aimAt.z - r.pos.z);
+			r.aimYaw = aimYaw;
+			const step = dt > 1e-4 ? movedR / dt : 0;
+			if (step >= 0.08 && movedR > 1e-4) {
+				const mx = (r.pos.x - ox) / movedR, mz = (r.pos.z - oz) / movedR;
+				const ax = Math.sin(aimYaw), az = Math.cos(aimYaw);
+				const forwardDot = mx * ax + mz * az;
+				r.aimBack = forwardDot < -0.15;
+				const want = r.aimBack ? Math.atan2(-mx, -mz) : Math.atan2(mx, mz);
+				const off = THREE.MathUtils.clamp(angleDiff(aimYaw, want), -AIM_LEG_LIM, AIM_LEG_LIM);
+				r.face += angleDiff(r.face, aimYaw + off) * (1 - Math.exp(-dt * 8));
+			} else {
+				r.aimBack = false;
+				r.face += angleDiff(r.face, aimYaw) * (1 - Math.exp(-dt * 8));
+			}
+		}
 		else if (movedR > 0.07) r.face = yawStep(prevFace, Math.atan2(r.pos.x - ox, r.pos.z - oz), dt, 8);
 		else if (r.cruise > 0.4 && movedR < 0.02) r.face = prevFace;
 		else if (want < 0.15) r.face = yawStep(prevFace, desired, dt, 1.6);
 		else r.face = yawStep(prevFace, desired, dt, 4);
-		r.heading = r.face;
-		r.headYaw = r.face;
+		const aimLook = gun && (r.alert ?? 0) >= 2 && (aiming || (r.shotPose ?? 0) > 0) && r.aimYaw != null;
+		r.heading = aimLook ? r.aimYaw : r.face;
+		r.headYaw = r.heading;
 		const yawVel = angleDiff(prevFace, r.face) / Math.max(dt, 0.001);
 		const bankTo = aiming ? 0 : Math.max(-0.09, Math.min(0.09, -yawVel * 0.008));
 		r.bank += (bankTo - (r.bank || 0)) * Math.min(1, dt * 4);
@@ -2192,7 +2386,8 @@ export function updateRaiders(dt, player) {
 		} else if (healing) {
 			pose = raiderMove(r.anim, r, 0);
 		} else if (aiming || shooting) {
-			if (r.anim.acts.Aim) pose = raiderAim(r.anim, r, r.animSpd, shooting);
+			const legSpd = gun && (r.alert ?? 0) >= 2 ? movedSpd : r.animSpd;
+			if (r.anim.acts.Aim) pose = raiderAim(r.anim, r, legSpd, shooting);
 			else pose = raiderMove(r.anim, r, r.animSpd);
 			if (shooting) pose = "Shoot";
 			else if (r.aimMove || (r.animSpd ?? 0) >= 0.35) pose = "AimWalk";
@@ -2209,6 +2404,8 @@ export function updateRaiders(dt, player) {
 			const liveClip = pose === "Attack" || (pose === "Axe" && !upperAxe);
 			applyFit(r.obj, r.weaponObj, "enemy", r.weapon, upperAxe ? "Axe" : pose, dt, liveClip, savedShot, upperAxe);
 		}
+		const omni = gun && (r.alert ?? 0) >= 2 && (aiming || shooting) && movedSpd >= 0.08;
+		if (r.weapon === "rifle" || Math.abs(r.torsoYaw || 0) > 1e-4) aimTorso(r, dt, omni);
 		if (storm && offCamera(r) && dist > 14) {
 			r.stormHide = true;
 			r.obj.visible = false;
@@ -2224,6 +2421,10 @@ export function updateRaiders(dt, player) {
 		}
 		if (R() < dt * .3) breath(r.pos.x + Math.sin(r.heading) * .25, r.pos.y + 1.65, r.pos.z + Math.cos(r.heading) * .25, r.heading);
 	}
+	if (hadEyes && !sawNow) sayLost();
+	else if (sawNow) hadEyes = true;
+	if (searchOver && !sawNow) resetVoices();
+	voicesFar(player);
 }
 
 

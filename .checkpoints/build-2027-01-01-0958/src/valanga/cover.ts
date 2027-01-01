@@ -278,6 +278,10 @@ export function clipShot(ax: number, ay: number, az: number, bx: number, by: num
 export function losClear(ax: number, ay: number, az: number, bx: number, by: number, bz: number) {
   return !clipShot(ax, ay, az, bx, by, bz, 0.04, 0.96);
 }
+/** vision only: a prop taller than a metre hides the player. Anything shorter does not. */
+export function visionClear(ax: number, ay: number, az: number, bx: number, by: number, bz: number) {
+  return !clipShot(ax, ay, az, bx, by, bz, 0.04, 0.96, true, 1.01);
+}
 
 /** how far a vision ray travels before a wall, rock or trunk. */
 export function visionReach(x: number, y: number, z: number, dx: number, dz: number, reach: number) {

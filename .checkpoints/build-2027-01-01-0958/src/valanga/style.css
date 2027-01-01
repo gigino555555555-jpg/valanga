@@ -18,6 +18,10 @@ html,body{margin:0;height:100%;overflow:hidden;background:#0b1018;font-family:"S
 .reticle.hit b:nth-child(5){transform:translate(-9px,-9px) rotate(45deg)}
 .reticle b:nth-child(6){transform:translate(6px,-6px) rotate(-45deg)}
 .reticle.hit b:nth-child(6){transform:translate(9px,-9px) rotate(-45deg)}
+#bow-charge{position:fixed;left:0;top:0;width:46px;height:5px;z-index:7;pointer-events:none;background:rgba(8,10,14,.55);border:1px solid rgba(255,255,255,.32);border-radius:2px;overflow:hidden}
+#bow-charge i{display:block;height:100%;width:0;background:#ef4444}
+#bow-charge.full{border-color:rgba(255,80,90,.7)}
+#bow-charge.full i{background:#ff2438;box-shadow:0 0 6px #ff2a3a}
 .reticle b:nth-child(7){transform:translate(-6px,6px) rotate(-45deg)}
 .reticle.hit b:nth-child(7){transform:translate(-9px,9px) rotate(-45deg)}
 .reticle b:nth-child(8){transform:translate(6px,6px) rotate(45deg)}
