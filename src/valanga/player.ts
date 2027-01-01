@@ -99,6 +99,7 @@ export const P: any = {
 	bleedCause: "",
 	aiming: false,
 	aimHold: 0,
+	warmHands: false,
 	aimYaw: Math.PI * .8,
 	torsoYaw: 0,
 	lungeT: 0,
@@ -143,8 +144,10 @@ const GAIT = {
 const _q = new THREE.Quaternion(), _pq = new THREE.Quaternion(), _ax = new THREE.Vector3(), _v = new THREE.Vector3();
 const _spark = new THREE.Vector3();
 const FIRE_ANIM = 'accensione fuoco';
+const WARM_ANIM = 'scaldarsi le mani';
 let fireSpot: THREE.Vector3 | null = null;
 let fireSparkT = 0;
+let warmStill = 0;
 function fireRun() {
 	const run = customRun(P);
 	if (!run || run.clip.name.trim().toLowerCase() !== FIRE_ANIM) return null;
@@ -194,7 +197,7 @@ function stepFireSpark(dt: number) {
 	});
 }
 function pinFireFacing() {
-	const run = fireRun();
+	const run = customRun(P);
 	if (!run || run.phase === 'out' || run.clip.facingMode === 'keep' || !run.target) return;
 	const t = run.target;
 	let x: number, z: number;
@@ -204,9 +207,41 @@ function pinFireFacing() {
 	} else {
 		x = t.x; z = t.z;
 	}
-	let want = Math.atan2(x - P.pos.x, z - P.pos.z) + THREE.MathUtils.degToRad(run.clip.facingYawOffset || 0);
+	const dx = x - P.pos.x, dz = z - P.pos.z;
+	if (dx * dx + dz * dz < 0.04) return;
+	let want = Math.atan2(dx, dz) + THREE.MathUtils.degToRad(run.clip.facingYawOffset || 0);
 	if (run.clip.facingMode === 'backToTarget') want += Math.PI;
 	P.heading = want;
+}
+function litFireNear() {
+	let best: { pos: THREE.Vector3 } | null = null, bd = 1;
+	for (const f of fires) {
+		if (!f || !(f.fuel > 0) || !f.pos) continue;
+		const d = Math.hypot(f.pos.x - P.pos.x, f.pos.z - P.pos.z);
+		if (d <= 1 && d <= bd) { bd = d; best = f; }
+	}
+	return best;
+}
+function stepWarmHands(dt: number, mv: { x: number; y: number }) {
+	const run = customRun(P);
+	const warming = !!run && run.clip.name.trim().toLowerCase() === WARM_ANIM;
+	const moved = Math.hypot(mv.x, mv.y) > 0.2 || P.speed > 0.55;
+	const blocked = P.dead || P.inCar || climbMode() !== 'ground' || !!P.carrying || !!heldCrate || rope.on || P.craftPose || G.uiOpen !== '';
+	P.warmHands = !!(warming && run);
+	if (warming && run && run.phase !== 'out') {
+		if (moved || blocked || !litFireNear()) stopCustomLibrary(P, 0.45);
+		warmStill = 0;
+		return;
+	}
+	if (warming || (!!run && !warming) || blocked || moved || !litFireNear()) { warmStill = 0; return; }
+	if (dt > 0) warmStill += Math.min(0.05, dt);
+	if (warmStill <= 1) return;
+	const fire = litFireNear();
+	warmStill = 0;
+	if (!fire || !playCustomLibrary(P, WARM_ANIM, fire.pos)) return;
+	const started = customRun(P);
+	if (started) started.clip.fadeIn = 0.22;
+	P.warmHands = true;
 }
 /** rotate a bone by a world-space axis/angle on top of the animated pose */
 function rotBone(b, axis, ang) {
@@ -2227,6 +2262,7 @@ export function updatePlayer(dt) {
 	camAxes();
 	const mv = moveAxes(shackPlacing() ? { sideArrows: false } : undefined);
 	const uiBlock = G.uiOpen !== "";
+	stepWarmHands(dt, mv);
 	// ---- driving ----
 	if (P.inCar) {
 		stepBow(dt);
@@ -2835,7 +2871,7 @@ function aimCursor() {
 /** procedural weight on top of the clips: lean into acceleration and turns, slump and sway when exhausted */
 function bodyLayer(dt) {
 	const b = P.bones, h = P.heading, s = P.speed, fat = P.fat;
-	if (P.craftPose || fireRun()) {
+	if (P.craftPose || P.warmHands || fireRun()) {
 		if (P.model) P.model.rotation.y = 0;
 		aimCursor();
 		return;

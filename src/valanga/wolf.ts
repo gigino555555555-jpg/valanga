@@ -164,7 +164,53 @@ function facingDot(a: Animal, focus: { pos: THREE.Vector3; heading: number }) {
   const d = Math.hypot(dx, dz) || 1;
   return { d, dot: (dx / d) * Math.sin(focus.heading) + (dz / d) * Math.cos(focus.heading) };
 }
-/** 1 when the campfire is well fed, falling as the wood burns down */
+const FIRE_KEEP = 2.6;
+function litFires() {
+  const out: Fire[] = [];
+  for (const f of fires) if (f.fuel > 0) out.push(f);
+  return out;
+}
+/** the straight step would cut the fire or the body already standing in it */
+function fireOnSegment(x: number, z: number, tx: number, tz: number, keep = FIRE_KEEP) {
+  let best: Fire | null = null;
+  let bestD = keep;
+  const vx = tx - x, vz = tz - z;
+  const l2 = vx * vx + vz * vz;
+  for (const f of litFires()) {
+    let t = 0;
+    if (l2 > 1e-6) t = ((f.pos.x - x) * vx + (f.pos.z - z) * vz) / l2;
+    t = Math.max(0, Math.min(1, t));
+    const d = Math.hypot(x + vx * t - f.pos.x, z + vz * t - f.pos.z);
+    if (d < bestD) { bestD = d; best = f; }
+  }
+  return best;
+}
+/** walk the rim instead of crossing the flames */
+function skirtFire(x: number, z: number, face: number) {
+  const tx = x + Math.sin(face) * 5;
+  const tz = z + Math.cos(face) * 5;
+  const f = fireOnSegment(x, z, tx, tz);
+  if (!f) return face;
+  const dx = x - f.pos.x, dz = z - f.pos.z;
+  const r = Math.hypot(dx, dz) || 1;
+  const sign = Math.sin(face) * dz - Math.cos(face) * dx >= 0 ? 1 : -1;
+  const mx = (dz / r) * sign;
+  const mz = -(dx / r) * sign;
+  return Math.atan2(mx, mz);
+}
+function pushOffFire(a: Animal) {
+  if (inAir(a)) return;
+  for (const f of litFires()) {
+    const dx = a.pos.x - f.pos.x, dz = a.pos.z - f.pos.z;
+    const d = Math.hypot(dx, dz);
+    if (d >= FIRE_KEEP) continue;
+    const l = d > 0.05 ? d : 1;
+    const ox = d > 0.05 ? dx / l : 1;
+    const oz = d > 0.05 ? dz / l : 0;
+    a.pos.x = f.pos.x + ox * FIRE_KEEP;
+    a.pos.z = f.pos.z + oz * FIRE_KEEP;
+  }
+}
 function blaze(f: Fire) {
   if (f.fuel <= 0) return 0;
   return f.raider ? 1 : Math.min(1, f.fuel / 0.22);
@@ -476,8 +522,12 @@ export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: 
   const slot = ringPoint(a, all, focus.pos, fire);
 
   if (a.state === 'attack' && dist <= 3.2) {
-    a.state = 'leap'; a.hop = 0;
-    a.atk = { ox: a.pos.x, oz: a.pos.z, tx: focus.pos.x, tz: focus.pos.z, hit: false };
+    if (fireOnSegment(a.pos.x, a.pos.z, focus.pos.x, focus.pos.z, FIRE_KEEP + 0.4)) {
+      a.state = 'circle'; a.timer = 1.4; a.hop = 0;
+    } else {
+      a.state = 'leap'; a.hop = 0;
+      a.atk = { ox: a.pos.x, oz: a.pos.z, tx: focus.pos.x, tz: focus.pos.z, hit: false };
+    }
   }
   if (a.state === 'leap' && a.atk) {
     scripted = true;
@@ -502,7 +552,8 @@ export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: 
       clip = 'wolf_walk_fight_forward'; arc = 0; speed = 1.4;
     }
   } else if (a.state === 'attack') {
-    clip = 'wolf_run_fight_forward'; speed = 7.4; face = Math.atan2(dx, dz);
+    clip = 'wolf_run_fight_forward'; speed = fire ? 3.2 : 4.6; face = Math.atan2(dx, dz);
+    face = skirtFire(a.pos.x, a.pos.z, face);
     if (a.timer <= 0) { release(a, attackCd()); a.state = 'circle'; a.timer = 1.5; }
   } else if (a.state === 'stalk') {
     const elapsed = (a.hop ?? 2) - a.timer;
@@ -530,17 +581,23 @@ export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: 
           if (ad < 0.55 && ad > 1e-3) a.orbit -= Math.sign(dAng) * Math.min(0.55 - ad, dt * 0.5);
         }
         const far = a.orbitR > targetR + 1.6;
-        const moveSp = far ? 5.2 : 1.45;
+        const moveSp = far ? 3.1 : 1.45;
         a.orbitR += clamp(targetR - a.orbitR, -moveSp * dt, moveSp * dt);
         a.orbit += (moveSp / Math.max(2, a.orbitR)) * dt * 0.85;
-        const tx = zone.x + Math.sin(a.orbit) * a.orbitR;
-        const tz = zone.z + Math.cos(a.orbit) * a.orbitR;
+        let tx = zone.x + Math.sin(a.orbit) * a.orbitR;
+        let tz = zone.z + Math.cos(a.orbit) * a.orbitR;
+        if (fireOnSegment(a.pos.x, a.pos.z, tx, tz)) {
+          a.orbit = Math.atan2(a.pos.x - zone.x, a.pos.z - zone.z);
+          tx = zone.x + Math.sin(a.orbit) * Math.max(a.orbitR, targetR);
+          tz = zone.z + Math.cos(a.orbit) * Math.max(a.orbitR, targetR);
+        }
         const ex = tx - a.pos.x, ez = tz - a.pos.z;
         const err = Math.hypot(ex, ez);
-        const runIn = far || err > 3;
+        const runIn = far && err > 3 && !fireOnSegment(a.pos.x, a.pos.z, tx, tz);
         clip = runIn ? 'wolf_run_fight_forward' : 'wolf_walk_fight_forward';
-        speed = runIn ? 5.2 : 1.45;
+        speed = runIn ? 3.1 : 1.45;
         face = err > 0.25 ? Math.atan2(ex, ez) : tangent;
+        face = skirtFire(a.pos.x, a.pos.z, face);
         if (!runIn && a.timer <= 0 && err < 1.6) {
           if (Math.random() < 0.4) patrolPause.set(a, 1.5);
           a.timer = 5.5 + Math.random() * 4;
@@ -587,17 +644,19 @@ export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: 
     const bd = Math.hypot(bx, bz);
     a.state = 'approach';
     clip = 'wolf_run_fight_forward';
-    speed = 5.4;
+    speed = 3.2;
     face = Math.atan2(bx, bz);
+    face = skirtFire(a.pos.x, a.pos.z, face);
     if (bd < 3.2) a.beacon = null;
   } else if (a.state === 'back') {
     clip = 'wolf_walk_fight_back'; speed = 1.4; backpedal = true; face = Math.atan2(dx, dz);
     if (dist > (fire ? 9.6 : 6.15)) { a.state = 'circle'; a.timer = 1.5 + Math.random(); }
-  } else if (a.state === 'approach' || dist > (fire ? 12.2 : 8.05)) {
+  } else if (a.state === 'approach' || dist > (fire ? 16 : 12)) {
     a.state = 'approach';
-    clip = 'wolf_run_fight_forward'; speed = 5.2;
+    clip = 'wolf_run_fight_forward'; speed = fire ? 3.1 : 3.4;
     face = Math.atan2(slot.x - a.pos.x, slot.z - a.pos.z);
-    if (dist < (fire ? 11.2 : 7.25)) {
+    face = skirtFire(a.pos.x, a.pos.z, face);
+    if (dist < (fire ? 12 : 9)) {
       a.state = 'circle'; a.timer = 1.8 + Math.random() * 2;
       clip = 'wolf_walk_fight_forward'; speed = 1.5;
     }
@@ -607,9 +666,10 @@ export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: 
     const rad = Math.hypot(slot.x - focus.pos.x, slot.z - focus.pos.z);
     const cruise = rad * 0.21;
     clip = 'wolf_walk_fight_forward';
-    speed = to > 1.2 ? cruise + Math.min(1.25, to * 0.4) : cruise;
+    speed = to > 1.2 ? cruise + Math.min(0.7, to * 0.22) : cruise;
     if (to > 1.35) face = Math.atan2(slot.x - a.pos.x, slot.z - a.pos.z);
     else face = Math.atan2(Math.cos(slot.ang), -Math.sin(slot.ang));
+    face = skirtFire(a.pos.x, a.pos.z, face);
     if (a.timer <= 0 && to < 1.5 && packAttack !== a) {
       if (Math.random() < 0.42) { a.state = 'hold'; a.timer = 1 + Math.random(); clip = 'wolf_idle1'; speed = 0; face = Math.atan2(dx, dz); }
       else a.timer = 2.4 + Math.random() * 2.6;
@@ -623,9 +683,11 @@ export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: 
 
   if (!gated && (a.state === 'approach' || a.state === 'attack' || a.state === 'circle' || a.state === 'stalk') && navLineBlocked('fauna', a.pos.x, a.pos.z, focus.pos.x, focus.pos.z)) {
     const flow = navFlowAt('fauna', a.pos.x, a.pos.z);
-    if ((flow.x !== 0 || flow.z !== 0) && flow.dist < NAV_FAR) {
-      face = Math.atan2(flow.x, flow.z);
-      flowOnly = true;
+    if (flow.dist >= NAV_FAR || (flow.x === 0 && flow.z === 0)) {
+      face = skirtFire(a.pos.x, a.pos.z, face);
+    } else {
+      face = skirtFire(a.pos.x, a.pos.z, Math.atan2(flow.x, flow.z));
+      flowOnly = !fireOnSegment(a.pos.x, a.pos.z, a.pos.x + Math.sin(face) * 4, a.pos.z + Math.cos(face) * 4);
     }
   }
 
@@ -650,6 +712,7 @@ export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: 
     }
     const rr = Math.hypot(a.pos.x, a.pos.z);
     if (rr > PLAY) { a.pos.x *= PLAY / rr; a.pos.z *= PLAY / rr; }
+    pushOffFire(a);
     const travel = agentSteer.commit(a, 'fauna', snowX, snowZ, dt, speed > 0.2, 0.45);
     movedSpeed = travel.actual;
     if (travel.idle && STEER_CLIP.test(clip) && a.state !== 'jump') {

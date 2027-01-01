@@ -722,12 +722,14 @@ function heldVis() {
   const rifle = asObj(P.rifle), axe = asObj(P.axe), bow = asObj(P.bow), arrow = asObj(P.arrow);
   const run = customRun(P);
   const pose = run?.clip.name.trim().toLowerCase() ?? '';
-  const crafting = !!P.craftPose || pose === 'crafting oggetto' || pose === 'accensione fuoco';
+  const crafting = !!P.craftPose || !!P.warmHands || pose === 'crafting oggetto' || pose === 'accensione fuoco' || pose === 'scaldarsi le mani';
+  const torch = asObj(P.torch);
   if (crafting) {
     if (rifle) rifle.visible = false;
     if (axe) axe.visible = false;
     if (bow) bow.visible = false;
     if (arrow) arrow.visible = false;
+    if (torch) torch.visible = false;
     return { rifle, axe, bow, arrow, rifleOn: false, axeOn: false, bowOn: false };
   }
   const tool = gearTool();
@@ -738,6 +740,7 @@ function heldVis() {
   if (axe) axe.visible = axeOn && !bowOn && !rifleOn;
   if (bow) bow.visible = bowOn;
   if (arrow) arrow.visible = bowOn && G.inv.count('arrow') > 0;
+  if (torch) torch.visible = !!G.torchLit;
   return { rifle, axe, bow, arrow, rifleOn, axeOn, bowOn };
 }
 function gearPose(anim: Anim, names: readonly string[], fallback: string) {
