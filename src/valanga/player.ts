@@ -10,7 +10,7 @@ import { resolve, query, moveCircle } from './collide';
 import { ITEMS, RECIPES, carrySize } from './items';
 import { felled, buildings, setCutaway, treeAssets } from './world';
 import { pickups, removePickup, logs, spawnLog, containers, fires, spawnFire, shelters, spawnShelter, snares, spawnSnare, spawnPickup } from './entities';
-import { animals, damageAnimal, ACFG, raiders, damageRaider, alertRaiders, markGunshot, breath, spawnWolfPack, rollZone, executeRaider } from './actors';
+import { animals, damageAnimal, ACFG, raiders, damageRaider, alertRaiders, markGunshot, breath, spawnWolfPack, rollZone, executeRaider, wildWolfChance } from './actors';
 import { faunaSuspended, blizzardLocksWeather } from './blizzard';
 import { bloodDrop } from './blood';
 import { floorAt } from './terrain';
@@ -2833,17 +2833,12 @@ export function updatePlayer(dt) {
 		if (G.day >= 1 && !faunaSuspended() && !G.insideB && !P.inCar && !wolfHuntPaused()) {
 			const near = animals.filter((a) => a.type === "wolf" && !a.dead && a.pos.distanceTo(P.pos) < 90);
 			const back = takeWolfReturn();
+			const chance = wildWolfChance();
+			const cooked = cookFire();
 			if (back) {
-				if (Math.random() < 0.3 && near.length < 2) spawnWolfPack(P.pos.x, P.pos.z, back);
+				if (Math.random() < chance && near.length < 2) spawnWolfPack(P.pos.x, P.pos.z, back);
 			} else if (near.length < 2) {
-				const meat = G.inv.count("raw") > 0;
-				const cooked = cookFire();
-				const packOn = near.some((a) => a.pack != null);
-				let chance = 0.4;
-				let toward = null;
-				if (meat) chance = 0.65;
-				else if (cooked && !packOn) { chance = 0.65; toward = cooked; }
-				if (Math.random() < chance) spawnWolfPack(P.pos.x, P.pos.z, toward);
+				if (Math.random() < chance) spawnWolfPack(P.pos.x, P.pos.z, cooked || null);
 			}
 		}
 	}

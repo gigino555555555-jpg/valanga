@@ -11,6 +11,7 @@ import { bloodDrop, bloodPool } from './blood';
 import { angleDiff, clamp, mulberry32 } from './util';
 import { sfx } from './audio';
 import { fires } from './entities';
+import { cookFire } from './cook';
 import { spots } from './world';
 import { stamp, tossClumps } from './snowlayer';
 import { buildWolf, armWolf, stepWolf, directPack, noteWolfDeath, noteWolfHit, dropWolf } from './wolf';
@@ -285,6 +286,10 @@ function hiddenSpot(cx, cz) {
 		if (rank === 1 && !mid) mid = { x, z };
 	}
 	return mid;
+}
+export function wildWolfChance() {
+	const raw = (G.inv?.count?.("raw") ?? 0) > 0;
+	return raw || !!cookFire() ? 0.5 : 0.3;
 }
 export function spawnWolfPack(px, pz, toward = null, zone = false) {
 	const aim = toward && isFinite(toward.x) && isFinite(toward.z) ? toward : { x: px, z: pz };
