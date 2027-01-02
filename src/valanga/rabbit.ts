@@ -19,9 +19,30 @@ const HOP = 'rabbit_ANIM_Rabbit_1Hop';
 const GALLOP = 'rabbit_ANIM_Rabbit_Gallop';
 const DEATH = 'rabbit_ANIM_Rabbit_Death';
 const ONCE = new Set([HOP, LIE, DEATH]);
-const GALLOP_MS = 6.8;
-const HOP_M = 1.05;
+const GALLOP_MS = 3.4;
+const HOP_M = 0.65;
+const MAX_STEP = 3.6;
 const BODY = 0.32;
+
+/** Keep the vertical bounce and the rotations; the code owns the ground move. */
+function plantRoot(clip: THREE.AnimationClip) {
+  const copy = clip.clone();
+  for (const track of copy.tracks) {
+    const dot = track.name.indexOf('.');
+    const node = dot < 0 ? track.name : track.name.slice(0, dot);
+    const path = dot < 0 ? '' : track.name.slice(dot + 1);
+    if (node !== 'root' || (path !== 'position' && path !== 'translation')) continue;
+    const v = track.values;
+    if (v.length < 3) continue;
+    const x0 = v[0];
+    const z0 = v[2];
+    for (let i = 0; i < v.length; i += 3) {
+      v[i] = x0;
+      v[i + 2] = z0;
+    }
+  }
+  return copy;
+}
 
 export class RabbitAnim {
   mixer: THREE.AnimationMixer;
@@ -30,8 +51,9 @@ export class RabbitAnim {
   constructor(root: THREE.Object3D, clips: THREE.AnimationClip[]) {
     this.mixer = new THREE.AnimationMixer(root);
     for (const name of [SNIFF, ALERT, LIE, HOP, GALLOP, DEATH]) {
-      const clip = THREE.AnimationClip.findByName(clips, name);
-      if (!clip) continue;
+      const src = THREE.AnimationClip.findByName(clips, name);
+      if (!src) continue;
+      const clip = name === HOP || name === GALLOP ? plantRoot(src) : src;
       const act = this.mixer.clipAction(clip);
       act.enabled = true;
       act.setEffectiveWeight(0);
@@ -194,7 +216,7 @@ function commit(a: Animal, face: number, dist: number, dt: number) {
   const ox = a.pos.x, oz = a.pos.z;
   a.heading += angleDiff(a.heading, face) * Math.min(1, dt * 7);
   if (dist > 0.001) {
-    const cap = Math.min(dist, 7.4 * Math.min(dt, 0.05));
+    const cap = Math.min(dist, MAX_STEP * Math.min(dt, 0.05));
     let nx = ox + Math.sin(a.heading) * cap;
     let nz = oz + Math.cos(a.heading) * cap;
     if (navLineBlocked('fauna', ox, oz, nx, nz)) {
@@ -366,7 +388,7 @@ export function stepRabbit(a: Animal, dt: number, player: Pace, all: Animal[]) {
   else r.play(clip, a.state === 'flee' ? 0.1 : 0.16);
   const act = r.acts[r.cur];
   if (act) {
-    if (r.cur === GALLOP) act.setEffectiveTimeScale(clamp(real / GALLOP_MS, 0.82, 1.2));
+    if (r.cur === GALLOP) act.setEffectiveTimeScale(clamp(real / GALLOP_MS, 0, 1.15));
     else act.setEffectiveTimeScale(1);
   }
   r.update(dt);
