@@ -1,8 +1,14 @@
-Checkpoint build 2027-01-01 09:58 CET
-Commit: tag git checkpoint-2027-01-01-0958 su main
-Codice ripristinabile: .checkpoints/build-2027-01-01-0958 (copiare src/ sopra /workspace/src)
-Per tornare a tutta la build: git checkout checkpoint-2027-01-01-0958
-Il checkpoint precedente (2026-12-31-0849) è stato eliminato.
+Checkpoint build 2027-01-02 10:26 CET
+Commit: tag git checkpoint-2027-01-02-1026 su main
+Codice ripristinabile: .checkpoints/build-2027-01-02-1026 (copiare src/ sopra /workspace/src)
+Per tornare a tutta la build: git checkout checkpoint-2027-01-02-1026
+Il checkpoint precedente (2027-01-01-0958) è stato eliminato.
+
+Backup solo lupi, se il resto della build va tenuto:
+  backups/wolves-2027-01-02-1026
+  git checkout wolves-2027-01-02-1026 -- src/valanga/wolf.ts src/valanga/actors.ts src/valanga/audio.ts
+  Il ripristino minimo è solo wolf.ts. actors.ts e audio.ts riportano anche predoni e suoni di questo momento.
+
 Include la build attuale:
 - Stamina massima 150, barra HUD invariata.
 - In mira, WASD fisso sulla telecamera. Gambe su Walk a 1,35 m/s, indietro la clip al contrario, busto sul mirino entro ±78°.
@@ -23,3 +29,5 @@ Include la build attuale:
 - Ferita: vignettatura e suono ovattato al colpo e sotto la bufera allo scoperto. Svaniscono solo a salute piena.
 - Ombre di sole e luna a 25 Hz, da fermo e in movimento. Neve ricostruita fuori dalla camera. Alberi originali in inquadratura, copia ridotta solo fuori.
 - Props di scena alleggeriti. Abeti e alberi secchi esclusi. Niente musica di inizio.
+- Lupi: accerchiamento, un attacco alla volta, salto in tre fasi, tronchi aggirati, stop sulle rocce. Falò orbitato finché arde, poi attacco. Carne 56 m, incontri 50% con carne e 30% senza. Fuga in bufera. Teste ferme in pausa, falcata continua. Solo MP3: ululato una volta per branco, accerchiamento a caso una volta per attacco.
+- Scaldarsi le mani vicino al falò acceso, accensione fuoco nel minigioco.

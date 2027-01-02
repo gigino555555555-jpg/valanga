@@ -11,6 +11,7 @@ import { bloodDrop, bloodPool } from './blood';
 import { angleDiff, clamp, mulberry32 } from './util';
 import { sfx } from './audio';
 import { fires } from './entities';
+import { cookFire } from './cook';
 import { spots } from './world';
 import { stamp, tossClumps } from './snowlayer';
 import { buildWolf, armWolf, stepWolf, directPack, noteWolfDeath, noteWolfHit, dropWolf } from './wolf';
@@ -286,6 +287,10 @@ function hiddenSpot(cx, cz) {
 	}
 	return mid;
 }
+export function wildWolfChance() {
+	const raw = (G.inv?.count?.("raw") ?? 0) > 0;
+	return raw || !!cookFire() ? 0.5 : 0.3;
+}
 export function spawnWolfPack(px, pz, toward = null, zone = false) {
 	const aim = toward && isFinite(toward.x) && isFinite(toward.z) ? toward : { x: px, z: pz };
 	const atFire = Math.hypot(aim.x - px, aim.z - pz) > 1.5;
@@ -311,7 +316,6 @@ export function spawnWolfPack(px, pz, toward = null, zone = false) {
 			w.beacon = { x: aim.x + vx / L * 9.2, z: aim.z + vz / L * 9.2 };
 		}
 	}
-	sfx.howl(1.5);
 	notify("Ululati vicini... un branco di lupi ti ha fiutato.", "bad");
 }
 const _fr = new THREE.Frustum();
@@ -425,7 +429,6 @@ export function updateAnimals(dt, player) {
 		if ((a.stun ?? 0) > 0) a.stun = Math.max(0, a.stun - dt);
 		if (a.wanim) {
 			if (storm) { a.stormRun = true; a.state = "flee"; a.timer = 1e6; a.atk = undefined; }
-			const wx = a.pos.x, wz = a.pos.z;
 			stepWolf(a, dt, {
 				pos: player.pos,
 				inCar: !!player.inCar,
@@ -434,12 +437,7 @@ export function updateAnimals(dt, player) {
 				hurt: player.hurt,
 				dmg: c.dmg
 			}, dist, dx, dz, !!(player.torch || fireNear(player.pos.x, player.pos.z, 8)), animals);
-			if ((a.stun ?? 0) > 0) {
-				const k = Math.min(1, a.stun / 0.16);
-				a.pos.x = wx + (a.pos.x - wx) * (1 - k * 0.82);
-				a.pos.z = wz + (a.pos.z - wz) * (1 - k * 0.82);
-				a.obj.rotation.z = Math.sin(G.t * 42) * 0.2 * k;
-			}
+			if ((a.stun ?? 0) > 0) a.obj.rotation.z = Math.sin(G.t * 28) * 0.08;
 			if (storm && (offCamera(a) || dist > 96)) parkStorm(a);
 			continue;
 		}
@@ -612,13 +610,11 @@ export function updateAnimals(dt, player) {
 						if (a.timer <= 0 && !fireRepel && faunaMayStart(a, player.pos.x, player.pos.z, 12) && R() < dt * .35) {
 							a.state = "lunge";
 							a.timer = 2.5;
-							sfx.wolfAttack();
+							sfx.wolfCircle();
 						}
 						if (a.timer <= 0) a.timer = 1 + R() * 2;
 					}
 				}
-				// howl now and then
-				if (a.state !== "lunge" && a.state !== "flee" && R() < dt * .01) sfx.wolfCircle();
 				break;
 			}
 		}

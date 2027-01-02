@@ -10,7 +10,7 @@ import { resolve, query, moveCircle } from './collide';
 import { ITEMS, RECIPES, carrySize } from './items';
 import { felled, buildings, setCutaway, treeAssets } from './world';
 import { pickups, removePickup, logs, spawnLog, containers, fires, spawnFire, shelters, spawnShelter, snares, spawnSnare, spawnPickup } from './entities';
-import { animals, damageAnimal, ACFG, raiders, damageRaider, alertRaiders, markGunshot, breath, spawnWolfPack, rollZone, executeRaider } from './actors';
+import { animals, damageAnimal, ACFG, raiders, damageRaider, alertRaiders, markGunshot, breath, spawnWolfPack, rollZone, executeRaider, wildWolfChance } from './actors';
 import { faunaSuspended, blizzardLocksWeather } from './blizzard';
 import { bloodDrop } from './blood';
 import { floorAt } from './terrain';
@@ -39,6 +39,7 @@ import { clipBuildingMove, buildingWalkY } from './buildings';
 import { cookBusy, cookFire, beginCook, pressCook, cookHint } from './cook';
 import { wolfHuntPaused, takeWolfReturn } from './wolf';
 import { stillFoliage } from './foliagewind';
+import { playCustomLibrary, stopCustomLibrary, customRun } from './customanims';
 import { attachXray } from './xray';
 import { noteOpen, openNote, survivalPhase, completeObjectiveHighlight } from './objectives';
 import { repairPrompt } from './repair';
@@ -98,6 +99,7 @@ export const P: any = {
 	bleedCause: "",
 	aiming: false,
 	aimHold: 0,
+	warmHands: false,
 	aimYaw: Math.PI * .8,
 	torsoYaw: 0,
 	lungeT: 0,
@@ -140,6 +142,107 @@ const GAIT = {
 	}
 };
 const _q = new THREE.Quaternion(), _pq = new THREE.Quaternion(), _ax = new THREE.Vector3(), _v = new THREE.Vector3();
+const _spark = new THREE.Vector3();
+const FIRE_ANIM = 'accensione fuoco';
+const WARM_ANIM = 'scaldarsi le mani';
+let fireSpot: THREE.Vector3 | null = null;
+let fireSparkT = 0;
+let warmStill = 0;
+function fireRun() {
+	const run = customRun(P);
+	if (!run || run.clip.name.trim().toLowerCase() !== FIRE_ANIM) return null;
+	return run;
+}
+function handsMid(out: THREE.Vector3) {
+	const L = P.bones.LeftHand, R = P.bones.RightHand;
+	if (!L || !R) return null;
+	L.getWorldPosition(out);
+	R.getWorldPosition(_spark);
+	return out.add(_spark).multiplyScalar(0.5);
+}
+function emitSpark(hit: boolean) {
+	const mid = handsMid(_v);
+	const x = mid ? mid.x : fireSpot?.x ?? P.pos.x;
+	const y = mid ? mid.y : fireSpot?.y ?? P.pos.y + 1;
+	const z = mid ? mid.z : fireSpot?.z ?? P.pos.z;
+	const n = hit ? 22 : 6;
+	for (let i = 0; i < n; i++) G.add.emit({
+		x, y, z,
+		vx: (Math.random() - .5) * (hit ? 1.4 : .6),
+		vy: .6 + Math.random() * (hit ? 1.8 : .8),
+		vz: (Math.random() - .5) * (hit ? 1.4 : .6),
+		grav: 5,
+		max: .28 + Math.random() * .35,
+		s0: hit ? .055 : .03,
+		s1: .012,
+		r: 1, g: .7, b: .3, a: 1, drag: 1.4
+	});
+	if (hit) G.smoke.emit({ x, y: y + .04, z, vy: .35, max: .7, s0: .06, s1: .22, r: .75, g: .75, b: .75, a: .28, drag: 1 });
+}
+function stepFireSpark(dt: number) {
+	const run = fireRun();
+	if (!run || run.phase === 'out') return;
+	fireSparkT -= dt;
+	if (fireSparkT > 0) return;
+	fireSparkT = 0.07;
+	if (!handsMid(_v)) return;
+	G.add.emit({
+		x: _v.x, y: _v.y, z: _v.z,
+		vx: (Math.random() - .5) * .35,
+		vy: .25 + Math.random() * .45,
+		vz: (Math.random() - .5) * .35,
+		grav: 1.8, max: .18 + Math.random() * .12,
+		s0: .03, s1: .008,
+		r: 1, g: .62, b: .22, a: .85, drag: 1.5
+	});
+}
+function pinFireFacing() {
+	const run = customRun(P);
+	if (!run || run.phase === 'out' || run.clip.facingMode === 'keep' || !run.target) return;
+	const t = run.target;
+	let x: number, z: number;
+	if (t instanceof THREE.Object3D) {
+		t.getWorldPosition(_spark);
+		x = _spark.x; z = _spark.z;
+	} else {
+		x = t.x; z = t.z;
+	}
+	const dx = x - P.pos.x, dz = z - P.pos.z;
+	if (dx * dx + dz * dz < 0.04) return;
+	let want = Math.atan2(dx, dz) + THREE.MathUtils.degToRad(run.clip.facingYawOffset || 0);
+	if (run.clip.facingMode === 'backToTarget') want += Math.PI;
+	P.heading = want;
+}
+function litFireNear() {
+	let best: { pos: THREE.Vector3 } | null = null, bd = 1;
+	for (const f of fires) {
+		if (!f || !(f.fuel > 0) || !f.pos) continue;
+		const d = Math.hypot(f.pos.x - P.pos.x, f.pos.z - P.pos.z);
+		if (d <= 1 && d <= bd) { bd = d; best = f; }
+	}
+	return best;
+}
+function stepWarmHands(dt: number, mv: { x: number; y: number }) {
+	const run = customRun(P);
+	const warming = !!run && run.clip.name.trim().toLowerCase() === WARM_ANIM;
+	const moved = Math.hypot(mv.x, mv.y) > 0.2 || P.speed > 0.55;
+	const blocked = P.dead || P.inCar || climbMode() !== 'ground' || !!P.carrying || !!heldCrate || rope.on || P.craftPose || G.uiOpen !== '';
+	P.warmHands = !!(warming && run);
+	if (warming && run && run.phase !== 'out') {
+		if (moved || blocked || !litFireNear()) stopCustomLibrary(P, 0.45);
+		warmStill = 0;
+		return;
+	}
+	if (warming || (!!run && !warming) || blocked || moved || !litFireNear()) { warmStill = 0; return; }
+	if (dt > 0) warmStill += Math.min(0.05, dt);
+	if (warmStill <= 1) return;
+	const fire = litFireNear();
+	warmStill = 0;
+	if (!fire || !playCustomLibrary(P, WARM_ANIM, fire.pos)) return;
+	const started = customRun(P);
+	if (started) started.clip.fadeIn = 0.22;
+	P.warmHands = true;
+}
 /** rotate a bone by a world-space axis/angle on top of the animated pose */
 function rotBone(b, axis, ang) {
 	if (!b || !b.parent || Math.abs(ang) < 1e-4) return;
@@ -680,47 +783,18 @@ export function startFireGame(cost, x, z, onSuccess) {
 		return;
 	}
 	P.heading = Math.atan2(x - P.pos.x, z - P.pos.z);
-	P.forceBase = "Fix";
+	if (P.obj) P.obj.rotation.y = P.heading;
 	P.speed = 0;
-	const spot = new THREE.Vector3(x, heightAt(x, z) + .15, z);
+	fireSpot = new THREE.Vector3(x, heightAt(x, z) + .15, z);
+	const posed = playCustomLibrary(P, FIRE_ANIM, fireSpot);
+	P.forceBase = posed ? null : "Fix";
 	window.dispatchEvent(new CustomEvent("fireGame", { detail: {
 		windy: G.weather.wind,
 		spark: (hit) => {
-			const n = hit ? 22 : 6;
-			for (let i = 0; i < n; i++) G.add.emit({
-				x: spot.x,
-				y: spot.y,
-				z: spot.z,
-				vx: (Math.random() - .5) * 2.5,
-				vy: 1 + Math.random() * 2.5,
-				vz: (Math.random() - .5) * 2.5,
-				grav: 6,
-				max: .35 + Math.random() * .4,
-				s0: .07,
-				s1: .02,
-				r: 1,
-				g: .7,
-				b: .3,
-				a: 1,
-				drag: 1
-			});
-			if (hit) G.smoke.emit({
-				x: spot.x,
-				y: spot.y + .1,
-				z: spot.z,
-				vy: .5,
-				max: 1.6,
-				s0: .15,
-				s1: .8,
-				r: .7,
-				g: .7,
-				b: .7,
-				a: .35,
-				drag: 1
-			});
+			emitSpark(!!hit);
 			if (hit) sfx.chop();
 			else sfx.click();
-			P.anim.oneShot("Interact", .08, 2.2);
+			if (!posed) P.anim.oneShot("Interact", .08, 2.2);
 		},
 		damp: () => {
 			if (G.inv.remove("stick", 1)) notify("I rametti si inumidiscono: ne hai perso uno.", "bad");
@@ -728,6 +802,8 @@ export function startFireGame(cost, x, z, onSuccess) {
 		},
 		done: (ok) => {
 			P.forceBase = null;
+			if (posed) stopCustomLibrary(P);
+			fireSpot = null;
 			if (!ok) return;
 			for (const k in cost) G.inv.remove(k, cost[k]);
 			onSuccess();
@@ -2151,6 +2227,7 @@ export function updatePlayer(dt) {
 	stepChop(dt);
 	P.anim.update(dt);
 	followGear(dt);
+	stepFireSpark(dt);
 	updateFalling(dt);
 	if (P.dead) {
 		stepBow(dt);
@@ -2185,6 +2262,7 @@ export function updatePlayer(dt) {
 	camAxes();
 	const mv = moveAxes(shackPlacing() ? { sideArrows: false } : undefined);
 	const uiBlock = G.uiOpen !== "";
+	stepWarmHands(dt, mv);
 	// ---- driving ----
 	if (P.inCar) {
 		stepBow(dt);
@@ -2527,6 +2605,7 @@ export function updatePlayer(dt) {
 			});
 		}
 		locomotion(P.speed, fat);
+		pinFireFacing();
 		P.obj.position.copy(P.pos);
 		P.obj.rotation.x = 0;
 		P.obj.rotation.z = 0;
@@ -2754,17 +2833,12 @@ export function updatePlayer(dt) {
 		if (G.day >= 1 && !faunaSuspended() && !G.insideB && !P.inCar && !wolfHuntPaused()) {
 			const near = animals.filter((a) => a.type === "wolf" && !a.dead && a.pos.distanceTo(P.pos) < 90);
 			const back = takeWolfReturn();
+			const chance = wildWolfChance();
+			const cooked = cookFire();
 			if (back) {
-				if (Math.random() < 0.3 && near.length < 2) spawnWolfPack(P.pos.x, P.pos.z, back);
+				if (Math.random() < chance && near.length < 2) spawnWolfPack(P.pos.x, P.pos.z, back);
 			} else if (near.length < 2) {
-				const meat = G.inv.count("raw") > 0;
-				const cooked = cookFire();
-				const packOn = near.some((a) => a.pack != null);
-				let chance = 0.4;
-				let toward = null;
-				if (meat) chance = 0.65;
-				else if (cooked && !packOn) { chance = 0.65; toward = cooked; }
-				if (Math.random() < chance) spawnWolfPack(P.pos.x, P.pos.z, toward);
+				if (Math.random() < chance) spawnWolfPack(P.pos.x, P.pos.z, cooked || null);
 			}
 		}
 	}
@@ -2792,7 +2866,7 @@ function aimCursor() {
 /** procedural weight on top of the clips: lean into acceleration and turns, slump and sway when exhausted */
 function bodyLayer(dt) {
 	const b = P.bones, h = P.heading, s = P.speed, fat = P.fat;
-	if (P.craftPose) {
+	if (P.craftPose || P.warmHands || fireRun()) {
 		if (P.model) P.model.rotation.y = 0;
 		aimCursor();
 		return;

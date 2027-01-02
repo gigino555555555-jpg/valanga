@@ -130,12 +130,8 @@ export function sampleFrame(clip: CustomClip, time: number): Record<string, [num
 
 const _qa = new THREE.Quaternion();
 const _qb = new THREE.Quaternion();
-const _qc = new THREE.Quaternion();
 const _v1 = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
-const _v3 = new THREE.Vector3();
-const _v4 = new THREE.Vector3();
-const _v5 = new THREE.Vector3();
 
 function masked(clip: CustomClip, bone: string) {
   if (clip.bodyMask === 'full') return true;
@@ -170,63 +166,27 @@ export function capturePlants(model: THREE.Object3D): FootPlant[] {
   }
   return out;
 }
-/** Two-bone IK. Feet stay on the planted spot (their height when the pose started). */
+/** Keep the posed legs. Drop or raise the hips so the supporting foot stays on its planted height.
+ *  A straight leg holds the body up. Bending both knees lowers it. Does not rewrite joint angles.
+ *  The hips position must be the un-offset pose (mixer output, or the studio rest pose). */
 export function solveFootIk(model: THREE.Object3D, plants: FootPlant[]) {
-  model.updateWorldMatrix(true, false);
-  const fwd = _v5.set(0, 0, 1).applyQuaternion(model.getWorldQuaternion(_qc)).setY(0);
-  if (fwd.lengthSq() < 1e-6) fwd.set(0, 0, 1);
-  fwd.normalize();
+  const hips = findBone(model, 'Hips');
+  if (!hips || !plants.length) return;
+  model.updateWorldMatrix(true, true);
+  let delta = Infinity;
   for (const p of plants) {
-    const upper = findBone(model, p.upper);
-    const lower = findBone(model, p.lower);
     const foot = findBone(model, p.foot);
-    if (!upper || !lower || !foot) continue;
-    upper.updateWorldMatrix(true, true);
-    const hip = upper.getWorldPosition(_v1);
-    const knee = lower.getWorldPosition(_v2);
-    const end = foot.getWorldPosition(_v3);
-    const a = Math.max(0.05, hip.distanceTo(knee));
-    const b = Math.max(0.05, knee.distanceTo(end));
-    const target = p.pos;
-    const dist = Math.min(a + b - 0.004, Math.max(Math.abs(a - b) + 0.004, hip.distanceTo(target)));
-    const dir = _v4.copy(target).sub(hip);
-    if (dir.lengthSq() < 1e-6) dir.set(0, -1, 0);
-    dir.normalize();
-    const pole = hip.clone().addScaledVector(fwd, 0.45).add(new THREE.Vector3(0, 0.15, 0));
-    const side = _v2.copy(pole).sub(hip).cross(dir);
-    if (side.lengthSq() < 1e-6) side.set(1, 0, 0);
-    side.normalize();
-    const bend = _v3.crossVectors(dir, side).normalize();
-    const cos = THREE.MathUtils.clamp((a * a + dist * dist - b * b) / (2 * a * dist), -1, 1);
-    const sin = Math.sqrt(Math.max(0, 1 - cos * cos));
-    const kneePos = hip.clone().addScaledVector(dir, cos * a).addScaledVector(bend, sin * a);
-    swingBone(upper, kneePos);
-    upper.updateWorldMatrix(true, true);
-    swingBone(lower, target);
-    lower.updateWorldMatrix(true, true);
-    const parent = foot.parent;
-    if (!parent) continue;
-    parent.updateWorldMatrix(true, false);
-    parent.getWorldQuaternion(_qa);
-    foot.quaternion.copy(_qa.invert()).multiply(p.quat);
+    if (!foot) continue;
+    delta = Math.min(delta, foot.getWorldPosition(_v1).y - p.pos.y);
   }
-}
-function swingBone(bone: THREE.Object3D, worldPoint: THREE.Vector3) {
-  const parent = bone.parent;
+  if (!isFinite(delta) || Math.abs(delta) < 0.0008) return;
+  const parent = hips.parent;
   if (!parent) return;
-  bone.updateWorldMatrix(true, false);
+  hips.getWorldPosition(_v1);
+  _v1.y -= delta;
   parent.updateWorldMatrix(true, false);
-  const origin = bone.getWorldPosition(_v1);
-  const desired = worldPoint.clone().sub(origin);
-  if (desired.lengthSq() < 1e-8) return;
-  desired.normalize();
-  bone.getWorldQuaternion(_qb);
-  const current = _v2.set(0, 1, 0).applyQuaternion(_qb).normalize();
-  if (current.dot(desired) > 0.9995) return;
-  _qc.setFromUnitVectors(current, desired);
-  _qb.premultiply(_qc);
-  parent.getWorldQuaternion(_qa);
-  bone.quaternion.copy(_qa.invert()).multiply(_qb).normalize();
+  parent.worldToLocal(_v1);
+  hips.position.copy(_v1);
 }
 
 export function mirrorEuler(q: THREE.Quaternion) {
