@@ -266,7 +266,7 @@ function beginStalk(w: Animal) {
   w.hop = 0;
   w.atk = undefined;
   w.speed = 0;
-  sfx.growl();
+  sfx.wolfCircle();
 }
 function liftHuntBan(focus: { pos: THREE.Vector3 }, all: Animal[]) {
   if (huntBan <= 0) return;
@@ -592,7 +592,6 @@ export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: 
     a.state = 'circle'; a.timer = 1.2;
   } else if (!inAir(a) && a.state !== 'hurt' && a.state !== 'LEAVE_CAMP' && focus.torch && !focus.inCar && dot > 0.45 && dist < 12) {
     if (engaged(a) || packAttack === a) release(a, attackCd());
-    if (a.state !== 'retreat') sfx.growl();
     a.state = 'retreat'; a.atk = undefined; a.hop = 0;
   } else if (a.state === 'retreat') {
     a.state = 'circle'; a.timer = 1.2;
@@ -651,7 +650,7 @@ export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: 
   } else if (a.state === 'stalk') {
     clip = 'wolf_idle2'; speed = 0; face = toward;
     if (a.timer <= 0) {
-      a.state = 'attack'; a.timer = 3.4; sfx.wolfAttack();
+      a.state = 'attack'; a.timer = 3.4;
     }
   } else if (a.state === 'attack') {
     clip = 'wolf_run_fight_forward'; speed = 5.6; face = toward;
@@ -765,7 +764,6 @@ export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: 
         clip = holdClip(a);
         speed = 0;
         face = toward;
-        sfx.growl();
       }
     }
     }
@@ -822,6 +820,5 @@ export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: 
   w.update(dt);
   a.obj.updateMatrixWorld(true);
   if (a.state !== 'leap') lookAtPlayer(a.obj, a.heading, focus.pos.x, focus.pos.z, a.pos.x, a.pos.z);
-  if ((a.state === 'circle' || a.state === 'CAMPFIRE_PATROL' || a.state === 'stalk_hold') && hunt) sfx.wolfCircle();
   wolfSnow(a, clip, Math.hypot(a.pos.x - ox, a.pos.z - oz), dt, dist);
 }

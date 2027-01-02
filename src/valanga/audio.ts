@@ -6,7 +6,6 @@ export class Sfx {
   private beatG: GainNode | null = null;
   private clips = new Map<string, AudioBuffer>();
   private beds = false;
-  private circleAt = 0;
   private yellowAt = 0;
   private yellAt = 0;
   private painAt = 0;
@@ -296,9 +295,7 @@ export class Sfx {
   wolfHit() { this.playClip('hit', 0.45); }
   wolfDie() { this.playClip('die', 0.45); }
   wolfCircle() {
-    if (!this.ctx || this.t() < this.circleAt) return;
-    this.circleAt = this.t() + 3.4 + Math.random() * 3.2;
-    this.playClip('c' + (1 + Math.floor(Math.random() * 3)), 0.45);
+    this.playClip('c' + (1 + Math.floor(Math.random() * 3)), 0.62);
   }
   growl() { this.noise(0.9, 140, 0.5, 'lowpass', true, 0.4); this.tone(70, 50, 0.9, 0.25, 'sawtooth'); }
   snarl() { this.noise(0.4, 400, 0.3, 'bandpass', false, 0.7); this.tone(150, 110, 0.4, 0.12, 'sawtooth'); }

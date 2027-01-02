@@ -610,13 +610,11 @@ export function updateAnimals(dt, player) {
 						if (a.timer <= 0 && !fireRepel && faunaMayStart(a, player.pos.x, player.pos.z, 12) && R() < dt * .35) {
 							a.state = "lunge";
 							a.timer = 2.5;
-							sfx.wolfAttack();
+							sfx.wolfCircle();
 						}
 						if (a.timer <= 0) a.timer = 1 + R() * 2;
 					}
 				}
-				// howl now and then
-				if (a.state !== "lunge" && a.state !== "flee" && R() < dt * .01) sfx.wolfCircle();
 				break;
 			}
 		}
