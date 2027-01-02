@@ -1,0 +1,25 @@
+Backup lupi 2027-01-02 10:26 CET
+Tag git: wolves-2027-01-02-1026
+Commit di partenza: la build corrente su main, prima del checkpoint completo.
+
+Per ripristinare SOLO i lupi, senza toccare il resto della build:
+  cp backups/wolves-2027-01-02-1026/wolf.ts src/valanga/wolf.ts
+
+Se non tornano anche gli incontri o i suoni:
+  cp backups/wolves-2027-01-02-1026/actors.ts src/valanga/actors.ts
+  cp backups/wolves-2027-01-02-1026/audio.ts src/valanga/audio.ts
+
+Oppure, dal git, solo questi file:
+  git checkout wolves-2027-01-02-1026 -- src/valanga/wolf.ts src/valanga/actors.ts src/valanga/audio.ts
+
+wolf.ts è l'intelligenza del branco. actors.ts include anche i predoni di questo momento: copialo solo se vuoi tornare anche a spawn e incontri. audio.ts include tutti i suoni di questo momento, non solo i lupi.
+
+Cosa contiene:
+- Accerchiamento a ventaglio, un solo lupo attacca, salto in tre fasi e ritirata.
+- Aggirano i tronchi, non salgono sulle rocce e non schizzano via.
+- Orbitano il falò acceso e attaccano quando si spegne.
+- Carne cruda a 56 m. Incontri naturali 50% con carne, 30% senza.
+- In bufera fuggono.
+- In pausa le teste restano ferme. La corsa non riparte dal frame zero.
+- Solo MP3: ululato una volta per branco, un accerchiamento a caso una volta per attacco.
+- Morso, colpo e morte restano i loro file MP3.
