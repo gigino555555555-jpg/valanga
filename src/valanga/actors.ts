@@ -437,7 +437,7 @@ export function updateAnimals(dt, player) {
 		}
 		if (!storm && a.stormRun && !a.dead) releaseStorm(a);
 		const seenPose = a.dead || dist < 34 || !offCamera(a);
-		if (a.anim) {
+		if (a.anim && a.type !== "rabbit") {
 			if (seenPose) a.anim.update(dt * (a.dead ? 0 : 1));
 			else if (((a.poseN = ((a.poseN ?? 0) + 1) | 0) & 3) === 0) a.anim.update(dt * 4);
 		}
@@ -474,6 +474,15 @@ export function updateAnimals(dt, player) {
 		a.scared -= dt;
 		if (a.hitFlash > 0) a.hitFlash -= dt;
 		if ((a.stun ?? 0) > 0) a.stun = Math.max(0, a.stun - dt);
+		if (a.type === "rabbit") {
+			a.speed = 0;
+			if (a.ranim) {
+				if (storm) a.stormRun = true;
+				if (stepRabbit(a, dt, player, animals)) { removeAnimal(a); continue; }
+				if (storm && (offCamera(a) || dist > 96)) parkStorm(a);
+			}
+			continue;
+		}
 		if (a.wanim) {
 			if (storm) { a.stormRun = true; a.state = "flee"; a.timer = 1e6; a.atk = undefined; }
 			const focus = prey || {
@@ -483,12 +492,6 @@ export function updateAnimals(dt, player) {
 			const fdx = focus.pos.x - a.pos.x, fdz = focus.pos.z - a.pos.z;
 			stepWolf(a, dt, focus, Math.hypot(fdx, fdz), fdx, fdz, prey ? false : !!(player.torch || fireNear(player.pos.x, player.pos.z, 8)), animals);
 			if ((a.stun ?? 0) > 0) a.obj.rotation.z = Math.sin(G.t * 28) * 0.08;
-			if (storm && (offCamera(a) || dist > 96)) parkStorm(a);
-			continue;
-		}
-		if (a.ranim) {
-			if (storm) a.stormRun = true;
-			if (stepRabbit(a, dt, player, animals)) { removeAnimal(a); continue; }
 			if (storm && (offCamera(a) || dist > 96)) parkStorm(a);
 			continue;
 		}

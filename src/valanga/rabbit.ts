@@ -1,9 +1,8 @@
 import * as THREE from 'three';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { gltfs } from './models';
-import { normalAt } from './terrain';
-import { navLineBlocked, navShoreDir, navSpawnRank, NAV_FAR } from './nav';
-import { settleAgentY } from './steer';
+import { heightAt, normalAt } from './terrain';
+import { navLineBlocked, navMayChase, navShoreDir, navSpawnRank, NAV_FAR } from './nav';
 import { addCircle, moveCircle, resolve } from './collide';
 import { angleDiff, clamp } from './util';
 import { snares, type Snare } from './entities';
@@ -19,9 +18,11 @@ const HOP = 'rabbit_ANIM_Rabbit_1Hop';
 const GALLOP = 'rabbit_ANIM_Rabbit_Gallop';
 const DEATH = 'rabbit_ANIM_Rabbit_Death';
 const ONCE = new Set([HOP, LIE, DEATH]);
-const GALLOP_MS = 3.4;
-const HOP_M = 0.65;
-const MAX_STEP = 3.6;
+const GALLOP_MS = 2.8;
+const HOP_MS = 0.95;
+const HOP_LO = 0.22;
+const HOP_HI = 0.78;
+const FRAME_CAP = 0.14;
 const BODY = 0.32;
 
 /** Keep the vertical bounce and the rotations; the code owns the ground move. */
@@ -48,8 +49,10 @@ export class RabbitAnim {
   mixer: THREE.AnimationMixer;
   acts: Partial<Record<string, THREE.AnimationAction>> = {};
   cur = '';
+  rootBone: THREE.Object3D | null = null;
   constructor(root: THREE.Object3D, clips: THREE.AnimationClip[]) {
     this.mixer = new THREE.AnimationMixer(root);
+    this.rootBone = root.getObjectByName('root') ?? null;
     for (const name of [SNIFF, ALERT, LIE, HOP, GALLOP, DEATH]) {
       const src = THREE.AnimationClip.findByName(clips, name);
       if (!src) continue;
@@ -88,7 +91,14 @@ export class RabbitAnim {
     this.cur = '';
     this.play(name, 0.05);
   }
-  update(dt: number) { this.mixer.update(dt); }
+  update(dt: number) {
+    const bone = this.rootBone;
+    const lock = this.cur === HOP || this.cur === GALLOP;
+    const x = bone?.position.x ?? 0;
+    const z = bone?.position.z ?? 0;
+    this.mixer.update(dt);
+    if (lock && bone) { bone.position.x = x; bone.position.z = z; }
+  }
 }
 
 export function buildRabbit(): { obj: THREE.Group; ranim: RabbitAnim } | null {
@@ -212,27 +222,33 @@ function beginFlee(a: Animal, tx: number, tz: number) {
   begin(a, 'flee', 2.4);
 }
 
+function airMeters(t0: number, t1: number) {
+  const a = Math.min(t0, t1);
+  const b = Math.max(t0, t1);
+  const s = Math.max(a, HOP_LO);
+  const e = Math.min(b, HOP_HI);
+  return Math.max(0, e - s) * HOP_MS;
+}
+
 function commit(a: Animal, face: number, dist: number, dt: number) {
   const ox = a.pos.x, oz = a.pos.z;
   a.heading += angleDiff(a.heading, face) * Math.min(1, dt * 7);
-  if (dist > 0.001) {
-    const cap = Math.min(dist, MAX_STEP * Math.min(dt, 0.05));
-    let nx = ox + Math.sin(a.heading) * cap;
-    let nz = oz + Math.cos(a.heading) * cap;
-    if (navLineBlocked('fauna', ox, oz, nx, nz)) {
-      const shore = navShoreDir('fauna', ox, oz);
-      if (shore && shore.dist < NAV_FAR && (shore.x || shore.z)) {
-        const s = Math.hypot(shore.x, shore.z) || 1;
-        nx = ox + (shore.x / s) * cap;
-        nz = oz + (shore.z / s) * cap;
-        if (navLineBlocked('fauna', ox, oz, nx, nz)) { nx = ox; nz = oz; }
-      } else { nx = ox; nz = oz; }
+  const step = Math.min(Math.max(0, dist), FRAME_CAP);
+  if (step > 1e-5) {
+    const nx = ox + Math.sin(a.heading) * step;
+    const nz = oz + Math.cos(a.heading) * step;
+    const legal = !navLineBlocked('fauna', ox, oz, nx, nz) && navMayChase('fauna', ox, oz, nx, nz, 4, 8);
+    if (legal) {
+      a.pos.x = nx;
+      a.pos.z = nz;
+      resolve(a.pos, BODY);
+      if (navLineBlocked('fauna', ox, oz, a.pos.x, a.pos.z) || !navMayChase('fauna', ox, oz, a.pos.x, a.pos.z, 4, 8)) {
+        a.pos.x = ox;
+        a.pos.z = oz;
+      }
     }
-    a.pos.x = nx; a.pos.z = nz;
-    resolve(a.pos, BODY);
-    if (navLineBlocked('fauna', ox, oz, a.pos.x, a.pos.z)) { a.pos.x = ox; a.pos.z = oz; }
   }
-  settleAgentY(a.pos, dt, 0, 0, false);
+  a.pos.y = heightAt(a.pos.x, a.pos.z);
   if (a.col) { a.col.active = true; moveCircle(a.col, a.pos.x, a.pos.z); }
   const n = normalAt(a.pos.x, a.pos.z);
   a.obj.rotation.z = (a.hitFlash ?? 0) > 0 ? Math.sin(a.timer * 40) * 0.08 : 0;
@@ -247,7 +263,7 @@ function holdTrap(a: Animal, r: RabbitAnim) {
   if (s.caught) a.trapSeen = 1;
   if (a.trapSeen && !s.caught) return true;
   a.pos.x = s.pos.x; a.pos.z = s.pos.z;
-  settleAgentY(a.pos, 0.016, 0, 0, false);
+  a.pos.y = heightAt(a.pos.x, a.pos.z);
   if (a.col) a.col.active = false;
   const blob = s.obj.getObjectByName('catch');
   if (blob) blob.visible = false;
@@ -259,7 +275,7 @@ function holdTrap(a: Animal, r: RabbitAnim) {
   return false;
 }
 
-function graze(a: Animal, r: RabbitAnim) {
+function graze(a: Animal) {
   const snare = a.snareGo as Snare | undefined;
   if (snare && snares.includes(snare) && !snare.caught) {
     const d = Math.hypot(snare.pos.x - a.pos.x, snare.pos.z - a.pos.z);
@@ -268,7 +284,7 @@ function graze(a: Animal, r: RabbitAnim) {
       a.snare = snare;
       a.snareGo = null;
       begin(a, 'trapped', 0);
-      return { clip: DEATH, face: a.heading, step: 0 };
+      return { clip: DEATH, face: a.heading };
     }
     a.gait = 'hop';
     a.hops = 4;
@@ -281,32 +297,8 @@ function graze(a: Animal, r: RabbitAnim) {
     }
   }
   if (a.gait === 'hop') {
-    const act = r.acts[HOP];
-    const dur = act?.getClip().duration || 1;
-    const phase = act && r.cur === HOP ? act.time / dur : 0;
-    const prev = a.hopK ?? 0;
-    const k = clamp((phase - 0.2) / 0.6, 0, 1);
-    const moved = Math.max(0, k - prev) * HOP_M;
-    a.hopK = k;
     const face = yaw((a.tx ?? a.pos.x) - a.pos.x, (a.tz ?? a.pos.z) - a.pos.z);
-    if (act && (act.paused || phase > 0.98)) {
-      a.hopK = 0;
-      a.restartHop = 1;
-      if (!a.snareGo) {
-        a.hops = (a.hops ?? 1) - 1;
-        if ((a.hops ?? 0) <= 0) {
-          a.restartHop = 0;
-          a.gait = Math.random() < 0.45 ? 'lie' : 'sniff';
-          a.timer = a.gait === 'lie' ? 4 + Math.random() * 3 : 3 + Math.random() * 2;
-        } else {
-          const spot = greenAhead(a, a.heading + (Math.random() - 0.5) * 1.4, 1.1 + Math.random() * 0.6);
-          a.tx = spot.x; a.tz = spot.z;
-        }
-      }
-      const stay = a.gait === 'hop';
-      return { clip: stay ? HOP : a.gait === 'lie' ? LIE : SNIFF, face, step: stay ? moved : 0 };
-    }
-    return { clip: HOP, face, step: moved };
+    return { clip: HOP, face };
   }
   if (a.timer <= 0) {
     const roll = Math.random();
@@ -326,9 +318,13 @@ function graze(a: Animal, r: RabbitAnim) {
       }
     }
   }
-  if (a.gait === 'look') return { clip: ALERT, face: a.heading, step: 0 };
-  if (a.gait === 'lie') return { clip: LIE, face: a.heading, step: 0 };
-  return { clip: SNIFF, face: a.heading, step: 0 };
+  if (a.gait === 'hop') {
+    const face = yaw((a.tx ?? a.pos.x) - a.pos.x, (a.tz ?? a.pos.z) - a.pos.z);
+    return { clip: HOP, face };
+  }
+  if (a.gait === 'look') return { clip: ALERT, face: a.heading };
+  if (a.gait === 'lie') return { clip: LIE, face: a.heading };
+  return { clip: SNIFF, face: a.heading };
 }
 
 /** Graze, a short alert, then a zig-zag gallop. Returns true when the trapped body should be removed. */
@@ -349,7 +345,6 @@ export function stepRabbit(a: Animal, dt: number, player: Pace, all: Animal[]) {
 
   let clip = SNIFF;
   let face = a.heading;
-  let step = 0;
   if (a.state === 'alert') {
     clip = ALERT;
     face = yaw(t.tx - a.pos.x, t.tz - a.pos.z);
@@ -374,25 +369,40 @@ export function stepRabbit(a: Animal, dt: number, player: Pace, all: Animal[]) {
       const base = yaw(a.tx - a.pos.x, a.tz - a.pos.z);
       face = base + (a.zigSign || 1) * 35 * Math.PI / 180;
       clip = GALLOP;
-      step = GALLOP_MS * dt;
     }
   }
   if (a.state === 'graze' || a.state === 'idle') {
-    const g = graze(a, r);
-    clip = g.clip; face = g.face; step = g.step;
+    const g = graze(a);
+    clip = g.clip; face = g.face;
     if (a.state === 'trapped') return holdTrap(a, r);
   }
-  const moved = commit(a, face, step, dt);
-  const real = dt > 1e-4 ? moved / dt : 0;
   if (a.restartHop && clip === HOP) { a.restartHop = 0; r.replay(HOP); }
   else r.play(clip, a.state === 'flee' ? 0.1 : 0.16);
   const act = r.acts[r.cur];
-  if (act) {
-    if (r.cur === GALLOP) act.setEffectiveTimeScale(clamp(real / GALLOP_MS, 0, 1.15));
-    else act.setEffectiveTimeScale(1);
-  }
+  if (act) act.setEffectiveTimeScale(1);
+  const dur = act?.getClip().duration || 1;
+  const t0 = act ? act.time : 0;
   r.update(dt);
-  if (real > 2.2) stamp(a.pos.x, a.pos.z, 0.12, 0.7);
+  const t1 = act ? act.time : t0;
+  let step = 0;
+  if (r.cur === GALLOP) step = Math.min(GALLOP_MS * dt, FRAME_CAP);
+  else if (r.cur === HOP) step = Math.min(airMeters(t0, t1), FRAME_CAP);
+  if (r.cur === HOP && act && (act.paused || t1 >= dur - 0.02)) {
+    if (!a.snareGo) {
+      a.hops = (a.hops ?? 1) - 1;
+      if ((a.hops ?? 0) <= 0) {
+        a.gait = Math.random() < 0.45 ? 'lie' : 'sniff';
+        a.timer = a.gait === 'lie' ? 4 + Math.random() * 3 : 3 + Math.random() * 2;
+      } else {
+        a.restartHop = 1;
+        const spot = greenAhead(a, a.heading + (Math.random() - 0.5) * 1.4, 1.1 + Math.random() * 0.6);
+        a.tx = spot.x; a.tz = spot.z;
+      }
+    } else a.restartHop = 1;
+  }
+  a.speed = 0;
+  const moved = commit(a, face, step, dt);
+  if (moved > 0.05) stamp(a.pos.x, a.pos.z, 0.12, 0.7);
   a.pushed = a.state;
   return false;
 }
