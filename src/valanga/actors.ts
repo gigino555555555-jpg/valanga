@@ -316,7 +316,6 @@ export function spawnWolfPack(px, pz, toward = null, zone = false) {
 			w.beacon = { x: aim.x + vx / L * 9.2, z: aim.z + vz / L * 9.2 };
 		}
 	}
-	sfx.howl(1.5);
 	notify("Ululati vicini... un branco di lupi ti ha fiutato.", "bad");
 }
 const _fr = new THREE.Frustum();

@@ -77,14 +77,23 @@ export class WolfAnim {
     if (name === this.cur) return;
     const next = this.acts[name];
     if (!next) return;
+    const prev = this.acts[this.cur];
     const once = ONCE.has(name);
-    next.reset();
+    const sync = !!prev && (
+      (this.cur === 'wolf_walk_fight_forward' && name === 'wolf_run_fight_forward')
+      || (this.cur === 'wolf_run_fight_forward' && name === 'wolf_walk_fight_forward')
+    );
     next.setLoop(once ? THREE.LoopOnce : THREE.LoopRepeat, once ? 1 : Infinity);
     next.clampWhenFinished = once;
     next.enabled = true;
     next.setEffectiveWeight(1);
+    if (!sync) next.reset();
     next.play();
-    const prev = this.acts[this.cur];
+    if (sync && prev) {
+      const pd = prev.getClip().duration || 1;
+      const nd = next.getClip().duration || 1;
+      next.time = (prev.time / pd) * nd;
+    }
     if (prev && prev !== next) prev.crossFadeTo(next, fade, false);
     else next.fadeIn(fade);
     this.cur = name;
@@ -312,11 +321,25 @@ function ringPoint(a: Animal, all: Animal[], focus: { pos: THREE.Vector3; headin
   return { ang, rad, x: cx + Math.sin(ang) * rad, z: cz + Math.cos(ang) * rad, cx, cz };
 }
 
+const packHowl = new Set<number>();
+const loneHowl = new WeakSet<Animal>();
+function heraldPacks(all: Animal[], px: number, pz: number) {
+  for (const w of living(all)) {
+    const d = Math.hypot(w.pos.x - px, w.pos.z - pz);
+    if (d > 52) continue;
+    if (typeof w.pack === 'number') {
+      if (packHowl.has(w.pack)) continue;
+      if (sfx.howl(d)) packHowl.add(w.pack);
+    } else if (!loneHowl.has(w) && sfx.howl(d)) loneHowl.add(w);
+  }
+}
+
 export function directPack(dt: number, all: Animal[], focus: { pos: THREE.Vector3; heading: number; torch: boolean; inCar: boolean }) {
   ringSpin += dt * 0.12;
   if (packCd > 0) packCd -= dt;
   if (huntBan > 0) huntBan = Math.max(0, huntBan - gameDelta(dt));
   liftHuntBan(focus, all);
+  if (!faunaSuspended()) heraldPacks(all, focus.pos.x, focus.pos.z);
   if (faunaSuspended()) { if (packAttack) release(packAttack, false); return; }
   if (focus.inCar) { if (packAttack) release(packAttack, attackCd()); return; }
   if (huntBan > 0) {
@@ -547,6 +570,7 @@ function wolfSnow(a: Animal, clip: string, moved: number, dt: number, dist: numb
  * One attacker, a fan of flank slots, and a hard stop on red ground.
  */
 export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: number, dz: number, _fire: boolean, all: Animal[]) {
+  if (dt <= 1e-5) return;
   const w = a.wanim as WolfAnim | undefined;
   if (!w || a.dead) return;
   const ox = a.pos.x, oz = a.pos.z;
@@ -722,11 +746,14 @@ export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: 
       a.lap = 0;
       const cut = segmentNear(a.pos.x, a.pos.z, slot.x, slot.z, focus.pos.x, focus.pos.z, 2.2);
       face = cut ? ringTangent(a.pos.x, a.pos.z, slot.cx, slot.cz, slot.ang) : yawOf(slot.x - a.pos.x, slot.z - a.pos.z);
-      speed = to > 4 ? RUN_MS : WALK_MS;
-      clip = speed > 3 ? 'wolf_run_fight_forward' : 'wolf_walk_fight_forward';
+      const run = a.gait === 1 ? to >= 3.2 : to > 5.2;
+      a.gait = run ? 1 : 0;
+      speed = run ? RUN_MS : WALK_MS;
+      clip = run ? 'wolf_run_fight_forward' : 'wolf_walk_fight_forward';
     } else {
       if (!a.lap) { a.lap = 1; a.timer = smell ? 1.05 + Math.random() * 0.55 : 2.5 + Math.random() * 1.5; }
       a.state = 'circle';
+      a.gait = 0;
       face = ringTangent(a.pos.x, a.pos.z, slot.cx, slot.cz, slot.ang);
       speed = WALK_MS;
       clip = 'wolf_walk_fight_forward';
@@ -777,7 +804,9 @@ export function stepWolf(a: Animal, dt: number, focus: Focus, dist: number, dx: 
   commitStep(a, ox, oz, dt);
   const moved = Math.hypot(a.pos.x - ox, a.pos.z - oz);
   const realSpeed = dt > 1e-4 ? moved / dt : 0;
-  if ((clip === 'wolf_walk_fight_forward' || clip === 'wolf_walk_fight_back' || clip === 'wolf_run_fight_forward') && realSpeed < 0.25) clip = holdClip(a);
+  const skating = (clip === 'wolf_walk_fight_forward' || clip === 'wolf_walk_fight_back' || clip === 'wolf_run_fight_forward') && realSpeed < 0.10;
+  a.stuckT = skating ? (a.stuckT ?? 0) + dt : 0;
+  if (a.stuckT >= 0.15) clip = holdClip(a);
   if (a.col) { a.col.active = true; moveCircle(a.col, a.pos.x, a.pos.z); }
   const flying = a.state === 'leap' && (a.hop ?? 0) < LEAP_AIR_AT && (a.hop ?? 0) >= LEAP_START;
   settleAgentY(a.pos, dt, 0, arc, flying);
