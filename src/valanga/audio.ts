@@ -95,7 +95,7 @@ export class Sfx {
   }
   private playClip(name: string, vol: number, opt?: { spread?: number; low?: number; rev?: number }) {
     const buf = this.clips.get(name);
-    if (!buf || !this.ctx) return;
+    if (!buf || !this.ctx) return false;
     const C = this.ctx, t = this.t();
     const s = C.createBufferSource(); s.buffer = buf;
     const spread = opt?.spread ?? 0;
@@ -119,6 +119,7 @@ export class Sfx {
       send.connect(this.rev);
     }
     s.start(t);
+    return true;
   }
   setAmb(_wind: number, inside: boolean, fire: number, engine: number, speed: number, stormBed = 0, muffled = false) {
     if (!this.ctx) return;
@@ -286,7 +287,11 @@ export class Sfx {
   }
   ignite() { this.noise(0.8, 500, 0.4, 'lowpass', false, 0.5); }
   sizzle() { this.noise(0.32, 2800, 0.16, 'highpass', false, 1.7); this.noise(0.18, 1600, 0.1, 'bandpass', false, 2.4); this.tone(880, 1500, 0.1, 0.035, 'triangle'); }
-  howl(_dist = 1) { this.playClip('howl', 0.45); }
+  howl(dist = 28) {
+    const d = typeof dist === 'number' && isFinite(dist) ? Math.max(0, dist) : 28;
+    const vol = Math.max(0.62, Math.min(0.95, 1.08 - d / 95));
+    return this.playClip('howl', vol, { rev: 0.2 });
+  }
   wolfAttack() { this.playClip('attack', 0.45); }
   wolfHit() { this.playClip('hit', 0.45); }
   wolfDie() { this.playClip('die', 0.45); }
