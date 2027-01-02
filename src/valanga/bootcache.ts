@@ -4,12 +4,12 @@ import { ICON_FILES } from './icons';
 import { EDITOR_ASSETS, MAP_PREVIEWS } from './mapassets';
 import { BUILDING_LIB } from './buildings';
 import { level } from './leveldata';
-import { COLPO_GLB, RAIDER_GLB } from './models';
+import { COLPO_GLB, RAIDER_GLB, RABBIT_GLB } from './models';
 
 export const assetCache = new Map<string, ArrayBuffer | HTMLImageElement>();
 
 const HERO_ANIMS = ['Idle', 'Walk', 'Jog', 'Sprint', 'Carry', 'Chop', 'Attack', 'Axe', 'Drive', 'PickUp', 'Death', 'Wake', 'Torch', 'Hit', 'Bandage', 'Eat', 'Fix', 'Tired', 'Aim', 'Shoot', 'Interact', 'Stagger', 'DeepWalk', 'ClimbUp', 'ClimbDown', 'ClimbTop'];
-const CHARS = ['hero', 'wolf', 'deer', 'bear', 'boar', 'rabbit'];
+const CHARS = ['hero', 'wolf', 'deer', 'bear', 'boar'];
 const PBR = ['bark014', 'planks025c', 'rock022', 'woodsiding006'];
 
 function collect(): string[] {
@@ -21,6 +21,7 @@ function collect(): string[] {
   add('assets/ui/menu_bg.jpg');
   for (const f of ICON_FILES) add('assets/ui/items/' + f);
   for (const c of CHARS) add(`assets/characters/${c}/${c}.glb`);
+  add(RABBIT_GLB);
   add(RAIDER_GLB);
   add(COLPO_GLB);
   add('assets/props/vehicles/offroad.glb');

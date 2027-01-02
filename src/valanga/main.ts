@@ -354,7 +354,7 @@ async function boot() {
     if (playing) {
       tickNav(dt, P.pos.x, P.pos.z);
       updatePlayer(playDt);
-      updateAnimals(playDt, { pos: P.pos, heading: P.heading, hurt, noise: P.noise, torch: G.torchLit, inCar: P.inCar, carPos: car.pos, carSpeed: Math.abs(car.speed) });
+      updateAnimals(playDt, { pos: P.pos, heading: P.heading, hurt, noise: P.noise, torch: G.torchLit, inCar: P.inCar, carPos: car.pos, carSpeed: Math.abs(car.speed), speed: P.speed, aiming: P.aiming });
       updateRaiders(playDt, { pos: P.pos, hurt, wound, inCar: P.inCar, speed: P.speed, aiming: P.aiming, lock: P.lock });
       updateEnts(dt, P.pos.x, P.pos.z, P.inCar);
       updateFires(dt);

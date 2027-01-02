@@ -15,6 +15,7 @@ import { cookFire } from './cook';
 import { spots } from './world';
 import { stamp, tossClumps } from './snowlayer';
 import { buildWolf, armWolf, stepWolf, directPack, noteWolfDeath, noteWolfHit, dropWolf } from './wolf';
+import { buildRabbit, armRabbit, stepRabbit, noteRabbitDeath } from './rabbit';
 import { faunaSuspended } from './blizzard';
 import { bestCover, advanceCover, atSpot, peekSide, visionClear, clipShot, bulletImpact, shotTracer, pushOffTrunks } from './cover';
 const R = mulberry32(31);
@@ -28,7 +29,7 @@ export const ACFG: Record<string, any> = {
 		flee: 9,
 		aggro: 0,
 		dmg: 0,
-		yields: [["raw", 1]],
+		yields: [["raw", 1], ["hide", 1]],
 		name: "Coniglio"
 	},
 	deer: {
@@ -85,12 +86,20 @@ export function spawnAnimal(type, x, z) {
 	const c = ACFG[type];
 	let obj = null;
 	let wanim = null;
+	let ranim = null;
 	if (type === "wolf") {
 		const built = buildWolf();
 		if (built) {
 			obj = built.obj;
 			wanim = built.wanim;
 			obj.scale.setScalar(0.92);
+		}
+	}
+	if (type === "rabbit") {
+		const built = buildRabbit();
+		if (built) {
+			obj = built.obj;
+			ranim = built.ranim;
 		}
 	}
 	if (!obj) {
@@ -100,7 +109,7 @@ export function spawnAnimal(type, x, z) {
 	G.scene.add(obj);
 	let anim = null;
 	const g = gltfs[type];
-	if (!wanim && g && g.animations.length) {
+	if (!wanim && !ranim && g && g.animations.length) {
 		const set = {};
 		for (const a of g.animations) set[a.name] = a;
 		anim = new Anim(obj, set);
@@ -112,6 +121,7 @@ export function spawnAnimal(type, x, z) {
 		obj,
 		anim,
 		wanim,
+		ranim,
 		pos: obj.position,
 		heading: R() * 6.28,
 		speed: 0,
@@ -134,6 +144,7 @@ export function spawnAnimal(type, x, z) {
 	obj.position.set(x, heightAt(x, z), z);
 	animals.push(a);
 	if (wanim) armWolf(a);
+	if (ranim) armRabbit(a);
 	return a;
 }
 export function removeAnimal(a) {
@@ -203,6 +214,7 @@ export function damageAnimal(a, dmg, from, zone) {
 		if (a.anim) a.anim.mixer.timeScale = 0;
 		if (a.type === "wolf") sfx.wolfDie();
 		if (a.wanim) noteWolfDeath(a);
+		if (a.ranim) noteRabbitDeath(a);
 		G.killed++;
 		notify(`${ACFG[a.type].name} abbattuto. [E] per scuoiarlo`, "good");
 		return;
@@ -375,10 +387,44 @@ function faunaMayStart(a, px, pz, need) {
 	}
 	return true;
 }
+let preyChase = false;
+function wolfPrey(player) {
+	let best = null, bestD = 16;
+	for (const w of animals) {
+		if (w.type !== "wolf" || w.dead || !w.wanim) continue;
+		const dp = Math.hypot(player.pos.x - w.pos.x, player.pos.z - w.pos.z);
+		for (const p of animals) {
+			if (p.dead || p.state === "trapped" || (p.type !== "rabbit" && p.type !== "deer")) continue;
+			const d = Math.hypot(p.pos.x - w.pos.x, p.pos.z - w.pos.z);
+			if (d < 16 && d + 0.4 < dp && d < bestD) { best = p; bestD = d; }
+		}
+	}
+	if (best) {
+		preyChase = true;
+		return {
+			pos: best.pos, inCar: false, torch: false, heading: best.heading || 0,
+			hurt: (d) => damageAnimal(best, d, best.pos), dmg: ACFG.wolf.dmg, prey: true
+		};
+	}
+	if (preyChase) {
+		preyChase = false;
+		for (const w of animals) {
+			if (w.type !== "wolf" || w.dead || !w.wanim) continue;
+			const dp = Math.hypot(player.pos.x - w.pos.x, player.pos.z - w.pos.z);
+			const lost = player.inCar || dp >= 22;
+			if (w.state === "attack" || w.state === "stalk" || w.state === "leap" || w.state === "stalk_hold") {
+				w.state = "circle"; w.atk = undefined; w.hop = 0;
+			}
+			if (lost && !w.beacon) w.beacon = { x: w.home.x, z: w.home.z };
+		}
+	}
+	return null;
+}
 /** shared AI for animals; player is passed as target */
 export function updateAnimals(dt, player) {
 	frameFrustum();
-	directPack(dt, animals, { pos: player.pos, heading: player.heading, torch: !!player.torch, inCar: !!player.inCar });
+	const prey = wolfPrey(player);
+	directPack(dt, animals, prey || { pos: player.pos, heading: player.heading, torch: !!player.torch, inCar: !!player.inCar });
 	for (let i = animals.length - 1; i >= 0; i--) {
 		const a = animals[i];
 		const c = ACFG[a.type];
@@ -398,6 +444,7 @@ export function updateAnimals(dt, player) {
 		if (a.dead) {
 			a.timer += dt;
 			if (a.wanim) a.wanim.update(dt);
+			else if (a.ranim) a.ranim.update(dt);
 			else {
 				a.obj.rotation.z = Math.min(Math.PI / 2, a.timer * 4);
 				a.obj.position.y = heightAt(a.pos.x, a.pos.z) + Math.min(1, a.timer * 4) * .12 * c.scale;
@@ -429,15 +476,19 @@ export function updateAnimals(dt, player) {
 		if ((a.stun ?? 0) > 0) a.stun = Math.max(0, a.stun - dt);
 		if (a.wanim) {
 			if (storm) { a.stormRun = true; a.state = "flee"; a.timer = 1e6; a.atk = undefined; }
-			stepWolf(a, dt, {
-				pos: player.pos,
-				inCar: !!player.inCar,
-				torch: !!player.torch,
-				heading: player.heading,
-				hurt: player.hurt,
-				dmg: c.dmg
-			}, dist, dx, dz, !!(player.torch || fireNear(player.pos.x, player.pos.z, 8)), animals);
+			const focus = prey || {
+				pos: player.pos, inCar: !!player.inCar, torch: !!player.torch, heading: player.heading,
+				hurt: player.hurt, dmg: ACFG.wolf.dmg
+			};
+			const fdx = focus.pos.x - a.pos.x, fdz = focus.pos.z - a.pos.z;
+			stepWolf(a, dt, focus, Math.hypot(fdx, fdz), fdx, fdz, prey ? false : !!(player.torch || fireNear(player.pos.x, player.pos.z, 8)), animals);
 			if ((a.stun ?? 0) > 0) a.obj.rotation.z = Math.sin(G.t * 28) * 0.08;
+			if (storm && (offCamera(a) || dist > 96)) parkStorm(a);
+			continue;
+		}
+		if (a.ranim) {
+			if (storm) a.stormRun = true;
+			if (stepRabbit(a, dt, player, animals)) { removeAnimal(a); continue; }
 			if (storm && (offCamera(a) || dist > 96)) parkStorm(a);
 			continue;
 		}
@@ -457,7 +508,15 @@ export function updateAnimals(dt, player) {
 		} else switch (a.type) {
 			case "rabbit":
 			case "deer": {
-				if (a.state !== "flee" && sees && !player.inCar) {
+				let fox = null, fd = 16;
+				if (a.type === "deer") {
+					for (const w of animals) {
+						if (w.type !== "wolf" || w.dead) continue;
+						const d = Math.hypot(w.pos.x - a.pos.x, w.pos.z - a.pos.z);
+						if (d < fd) { fd = d; fox = w; }
+					}
+				}
+				if (a.state !== "flee" && ((sees && !player.inCar) || fox)) {
 					a.state = "flee";
 					a.timer = 5 + R() * 3;
 				}
@@ -466,8 +525,10 @@ export function updateAnimals(dt, player) {
 					a.timer = 4;
 				}
 				if (a.state === "flee") {
-					tx = a.pos.x - dx * 3 + Math.sin(G.t * 3 + i) * (a.type === "rabbit" ? 6 : 1);
-					tz = a.pos.z - dz * 3;
+					const sx = fox && fd < dist ? fox.pos.x : player.pos.x;
+					const sz = fox && fd < dist ? fox.pos.z : player.pos.z;
+					tx = a.pos.x + (a.pos.x - sx) * 3 + Math.sin(G.t * 3 + i) * (a.type === "rabbit" ? 6 : 1);
+					tz = a.pos.z + (a.pos.z - sz) * 3;
 					want = c.run;
 					if (a.timer <= 0) a.state = "idle";
 				} else wander(a, dt);

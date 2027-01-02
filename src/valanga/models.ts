@@ -64,6 +64,8 @@ function aimFacesWalk() {
 export const RAIDER_GLB = encodeURI('assets nuovi/Raider nuovo.glb');
 /** axe swing, animation only. The mesh inside the file is thrown away. */
 export const COLPO_GLB = encodeURI('assets nuovi/colpo di ascia.glb');
+/** served from public/attachments, same file as attachments/coniglio.glb */
+export const RABBIT_GLB = encodeURI('attachments/coniglio.glb');
 /**
  * Mixamo names on Raider nuovo → the 28 hero joints.
  * GLTFLoader strips `:` `.` `/` `[]` from node names, so `mixamorig:Hips`
@@ -281,11 +283,12 @@ export function tuneRaiderAnim(anim: Anim) {
   }
 }
 export async function loadAll(onProgress: (f: number) => void) {
-  const chars = ['hero', 'wolf', 'deer', 'bear', 'boar', 'rabbit'];
+  const chars = ['hero', 'wolf', 'deer', 'bear', 'boar'];
   const jobs: Promise<void>[] = [];
-  let done = 0; const total = chars.length + 10;
+  let done = 0; const total = chars.length + 11;
   const tick = () => onProgress(++done / total);
   for (const c of chars) jobs.push(loader.loadAsync(`assets/characters/${c}/${c}.glb`).then((g) => { gltfs[c] = g; }).catch(() => { gltfs[c] = null; }).finally(tick));
+  jobs.push(loader.loadAsync(RABBIT_GLB).then((g) => { gltfs.rabbit = g; }).catch(() => { gltfs.rabbit = null; }).finally(tick));
   jobs.push(loader.loadAsync(RAIDER_GLB).then((g) => { gltfs.raider = g; }).catch(() => { gltfs.raider = null; }).finally(tick));
   jobs.push(loader.loadAsync(COLPO_GLB).then((g) => { colpoClip = clipFromColpo(g); }).catch(() => { colpoClip = null; }).finally(tick));
   jobs.push(loader.loadAsync('assets/props/vehicles/offroad.glb').then((g) => { gltfs.offroad = g; }).catch(() => { gltfs.offroad = null; }).finally(tick));
